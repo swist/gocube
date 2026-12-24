@@ -99,6 +99,8 @@ func smallType(v Value) bool {
 		return false
 	case VPrim:
 		return !strings.HasPrefix(v.Op, "type ")
+	case VData:
+		return v.D.Mutex == "" // or a generic func could copy the mutex
 	case VPath:
 		return smallType(v.Type)
 	case VPi:

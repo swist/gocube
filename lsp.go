@@ -486,6 +486,7 @@ var builtinDoc = map[string]string{
 	"checked":            "**checked**: a func that may change memory it owns, and is kept in the Go.",
 	"owns":               "**owns(p)**: only whoever has this may write to `*p`, so nobody else is using it. It implies `p != nil`.\n\nIn separation logic: `p ↦ _`.",
 	"reads":              "**reads(p)**: `*p` may be read, and doesn't change. It comes back by itself after the call.",
+	"shared":             "**shared(p)**: `*p` has a mutex, and may be used by whoever locks it. The caller mustn't have it locked.\n\nIn separation logic: `is_lock`.",
 	"old":                "**old(x)**: `x`, with the memory as it was when the function was called.",
 	"preserves":          "**preserves**: a requires and an ensures in one.",
 	"data":               "**data**: a type given by its constructors. It becomes a Go struct. Constructors that are paths are erased.",

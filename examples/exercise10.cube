@@ -1,0 +1,28 @@
+//go:build ignore
+
+package main
+
+import (
+	"fmt"
+	"sync"
+)
+
+pure type Account struct {
+	mu      sync.Mutex
+	Balance int
+} requires 0 <= Balance
+
+// The checker finds two bugs in Withdraw, one after the other. Fix both.
+checked func Withdraw(acc *Account, n int) bool
+	requires shared(acc) && 0 <= n
+{
+	acc.mu.Lock()
+	if acc.Balance == 0 {
+		return false
+	}
+	acc.Balance -= n
+	acc.mu.Unlock()
+	return true
+}
+
+func main() { fmt.Println(Withdraw(&Account{Balance: 5}, 3)) }

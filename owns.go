@@ -48,6 +48,12 @@ type Memory struct {
 	Started []*routine   // those that a Wait will wait for
 	Uses    map[int]bool // the memory used so far, by ID: true if it was more than reading
 	Again   bool         // the code was checked before
+
+	// For mutexes, see locks.go.
+	Shared   []share      // what we may lock. This is a fact, so it's never used up
+	Deferred []gone       // what will be unlocked at the end
+	Outer    map[int]bool // inside a goroutine: what the code around it held, by ID
+	Locks    *[]gone      // inside a goroutine: what it locks
 }
 
 // cell is memory for one value.
@@ -57,14 +63,16 @@ type cell struct {
 	Read     bool  // only to read
 	Lent     bool  // while taking: somebody is going to read it
 	ID       int
+	Locked   token.Pos   // where its mutex was locked, if that was in this func
 	Readers  []token.Pos // where goroutines were started that may be reading it
 }
 
 // gone says who took a pointer, for error messages.
 type gone struct {
-	ptr Value
-	who string // or nobody, for a goroutine
-	at  token.Pos
+	ptr      Value
+	who      string // or nobody, for a goroutine
+	at       token.Pos
+	unlocked bool
 }
 
 func (g *Global) checked() bool { return g.Decl != nil && g.Decl.Kind == "checked" }
@@ -93,7 +101,7 @@ func (ck *Checker) checked(d *Decl, c Ctx, doms []Term, kinds []kind) {
 			fail(d.TParams[i].Type.Pos(), "a checked func can only have ordinary types in [ ] for now")
 		}
 	}
-	for _, n := range []string{"owns", "reads", "old"} {
+	for _, n := range []string{"owns", "reads", "shared", "old"} {
 		if ck.Globals[n] != nil {
 			fail(d.At, "%s is declared in this package, so contracts can't use its usual meaning", n)
 		}
@@ -144,8 +152,15 @@ func (ck *Checker) checked(d *Decl, c Ctx, doms []Term, kinds []kind) {
 			if d.Result != nil {
 				f = f.add(Local{Name: "result", Type: result, ID: f.level()}, eval(c.Env, t))
 			}
+			c = c.runDeferred(at)
 			c.settled(at, nil)
-			f.take(d.Ensures, at, "what is ensured here", d.Name, readable(c.Held))
+			f.Held, f.Gone = c.Held, c.Gone
+			f = f.take(d.Ensures, at, "what is ensured here", d.Name, readable(c.Held))
+			for _, m := range f.Held {
+				if hasMutex(m.Type) && !m.Read {
+					f.stillLocked(at, m)
+				}
+			}
 			return done
 		}
 		if e == nil {
@@ -210,7 +225,7 @@ func (c Ctx) claim(e Expr) (kind string, x Expr, ptr, elem Value) {
 		return "", nil, nil, nil
 	}
 	id, ok := call.Fn.(*Ident)
-	if !ok || id.Name != "owns" && id.Name != "reads" || c.lookup(id.Name) >= 0 {
+	if !ok || id.Name != "owns" && id.Name != "reads" && id.Name != "shared" || c.lookup(id.Name) >= 0 {
 		return "", nil, nil, nil
 	}
 	if len(call.Args) != 1 {
@@ -220,7 +235,11 @@ func (c Ctx) claim(e Expr) (kind string, x Expr, ptr, elem Value) {
 	if !isPointer(ty) {
 		fail(call.Args[0].Pos(), "%s needs a pointer, but this has type %s", id.Name, c.show(ty))
 	}
-	return id.Name, call.Args[0], eval(c.Env, t), ty.(VPrim).Args[0]
+	elem = ty.(VPrim).Args[0]
+	if id.Name == "shared" && !hasMutex(elem) {
+		fail(call.Args[0].Pos(), "shared needs a pointer to a struct with a sync.Mutex, but this has type %s", c.show(ty))
+	}
+	return id.Name, call.Args[0], eval(c.Env, t), elem
 }
 
 // give assumes a contract. What it owns is added to what is held. from says
@@ -232,6 +251,11 @@ func (c Ctx) give(es []Expr, from string) Ctx {
 		kind, x, ptr, elem := c.claim(e)
 		if kind == "" {
 			c = c.learnValue(eval(c.Env, c.check(e, vBool)))
+			continue
+		}
+		if kind == "shared" {
+			c = c.share(ptr, elem)
+			c = c.assume(prim("same", ptr, prim("nil", elem)), false)
 			continue
 		}
 		read := kind == "reads"
@@ -361,7 +385,7 @@ func (c Ctx) take(es []Expr, at token.Pos, what, who string, seen []cell) Ctx {
 	in.Held, in.Spec = seen, true
 	rest := append([]cell(nil), c.Held...)
 	for _, e := range conjuncts(es) {
-		kind, _, ptr, _ := in.claim(e)
+		kind, _, ptr, elem := in.claim(e)
 		if kind == "" {
 			v := eval(in.Env, in.check(e, vBool))
 			in.mustProve(at, what, v)
@@ -370,6 +394,10 @@ func (c Ctx) take(es []Expr, at token.Pos, what, who string, seen []cell) Ctx {
 		}
 		from := in
 		from.Held = rest
+		if kind == "shared" {
+			from.mayLock(at, ptr, elem, what, who)
+			continue
+		}
 		i := from.find(ptr)
 		if i < 0 && in.find(ptr) >= len(seen) {
 			fail(at, "can't prove %s: %s(%s)\n    the same call already uses %s, and what is owned can't be used twice", what, kind, c.show(ptr), c.show(ptr))
@@ -392,7 +420,7 @@ func (c Ctx) take(es []Expr, at token.Pos, what, who string, seen []cell) Ctx {
 				fail(at, "can't prove %s: owns(%s)\n    the same call also reads it, and nobody else may use what is owned", what, c.show(ptr))
 			}
 			rest = append(rest[:i], rest[i+1:]...)
-			c.Gone = append(c.Gone[:len(c.Gone):len(c.Gone)], gone{ptr, who, at})
+			c.Gone = append(c.Gone[:len(c.Gone):len(c.Gone)], gone{ptr: ptr, who: who, at: at})
 		}
 		c.used(m, kind == "owns")
 		in.Held = append(in.Held[:len(in.Held):len(in.Held)], m)
@@ -440,11 +468,18 @@ func (c Ctx) notHeld(at token.Pos, ptr Value, what string) {
 		if !equal(c.level(), g.ptr, ptr) && !c.proves(prim("same", g.ptr, ptr)) {
 			continue
 		}
-		if race = g.who == ""; race {
+		race = g.who == ""
+		if g.unlocked {
+			why = "\n    " + c.show(ptr) + " was unlocked" + c.onLine(g.at) + ", so somebody else may be using it"
+		} else if race {
 			why = "\n    the goroutine started" + c.onLine(g.at) + " has " + c.show(ptr) + ", and may still be using it"
 		} else {
 			why = "\n    " + g.who + " took " + c.show(ptr) + c.onLine(g.at) + ", and its ensures doesn't give it back"
 		}
+	}
+	if s, ok := c.isShared(ptr); ok && why == "" {
+		race = true
+		why = "\n    " + c.show(ptr) + " is shared, so lock " + c.show(ptr) + "." + mutexOf(s.Type) + " first"
 	}
 	if race {
 		fail(at, "possible race: can't prove %s%s", what, why)
@@ -475,10 +510,13 @@ func (c Ctx) deref(e *Deref) (Term, Value) {
 	c.Need = nil
 	t, ty := c.infer(e.X)
 	if u, ok := ty.(VUniv); ok {
-		if u.Level > 0 || !smallType(eval(c.Env, t)) {
+		if u.Level > 0 || !smallType(eval(c.Env, t)) && !hasMutex(eval(c.Env, t)) {
 			fail(e.At, "a pointer can only point to an ordinary type")
 		}
 		return TPrim{"*", []Term{t}}, VUniv{0}
+	}
+	if isPointer(ty) && hasMutex(ty.(VPrim).Args[0]) {
+		fail(e.At, "this would copy the mutex too, so use the fields one by one")
 	}
 	if !isPointer(ty) {
 		fail(e.At, "* needs a pointer, but this has type %s", c.show(ty))
@@ -493,7 +531,7 @@ func (c Ctx) old(e *Call) (Term, Value) {
 		return nil, nil
 	}
 	switch id.Name {
-	case "owns", "reads":
+	case "owns", "reads", "shared":
 		if c.Spec {
 			fail(id.At, "%s can only be joined to other conditions with &&, in a requires or ensures", id.Name)
 		}
@@ -560,12 +598,16 @@ func (c Ctx) effect(e Expr, want Value, then func(Ctx, Term, Value) Term) Term {
 		}
 	}
 	if a, ok := e.(*AddressOf); ok && c.Owner {
-		if _, ok := a.X.(*StructLit); !ok {
+		lit, ok := a.X.(*StructLit)
+		if !ok {
 			fail(a.At, "& only works on a new struct for now, as in &T{...}")
 		}
-		t, elem := c.infer(a.X)
+		t, elem := c.structLit(lit)
 		ty := prim("*", elem)
 		fits(ty)
+		if hasMutex(elem) {
+			return c.newShared(elem, ty, then)
+		}
 		// Nobody can have this pointer yet.
 		out := c.hidden("&"+c.show(elem), ty)
 		p := out.Env[c.level()]
@@ -636,7 +678,11 @@ func (c Ctx) do(s *Do, next func(Ctx) Term) Term {
 	if t := c.groupCall(s.Call, next); t != nil {
 		return t
 	}
+	if t := c.mutexCall(s.Call, next); t != nil {
+		return t
+	}
 	if g, _, _ := c.callee(s.Call); g == nil {
+		c.infer(s.Call) // reports what is wrong with it, if anything is
 		fail(s.Call.Pos(), "this call does nothing, because a pure func only gives a result")
 	}
 	if !c.Owner {
@@ -817,6 +863,14 @@ func (c Ctx) ownerLoop(s *For, after func(Ctx) Term) Term {
 		}
 		if !sameRoutines(c2.Started, top.Started) {
 			fail(s.At, "a goroutine that is started in a loop must be waited for in the same round, for now")
+		}
+		if len(c2.Deferred) != len(top.Deferred) {
+			fail(s.At, "defer only runs when the whole func ends, so it can't be used in a loop here")
+		}
+		for _, m := range c2.Held {
+			if hasMutex(m.Type) && !m.Read && !c2.among(top.Held, m) {
+				c2.stillLocked(s.Body.End, m)
+			}
 		}
 		for _, m := range top.Held {
 			if i := c2.find(m.Ptr); i < 0 || c2.Held[i].Read != m.Read {

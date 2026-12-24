@@ -1,6 +1,6 @@
 # Memory and goroutines
 
-How checked code deals with memory that changes. Lessons 10 and 11 work today. **Everything under "Later" is a plan, and its syntax isn't settled.**
+How checked code deals with memory that changes. Lessons 10 to 12 work today. **Everything under "Later" is a plan, and its syntax isn't settled.**
 
 ## The shape
 
@@ -16,8 +16,8 @@ How checked code deals with memory that changes. Lessons 10 and 11 work today. *
 | `&T{...}` | | the new memory | works |
 | `go f(p)`, `wg.Go(...)` | what the body uses | | works |
 | `wg.Wait()` | | what the goroutines leave behind | works |
-| `mu.Lock()` | | what `mu` guards | later |
-| `mu.Unlock()` | what `mu` guards | | later |
+| `mu.Lock()` | | what `mu` guards | works |
+| `mu.Unlock()` | what `mu` guards | | works |
 | `ch <- x` | what `ch` promises about `x` | | later |
 | `x := <-ch` | | what `ch` promises about `x` | later |
 
@@ -39,11 +39,18 @@ How checked code deals with memory that changes. Lessons 10 and 11 work today. *
 - **A goroutine in a `WaitGroup` has to be waited for** before the function returns. With `go`, nobody can wait, so what it took never comes back.
 - **Variables that a goroutine uses can't change.** So they need no ownership.
 
+## Choices made for mutexes
+
+- **A mutex guards all other fields of its struct**, and the struct's `requires` is what they promise. So it needs no new syntax. The price is that fields can't be left out, and that the promise has to hold after every assignment.
+- **`shared(p)` is a fact, `owns(p)` means locked.** A new struct with a mutex is shared at once, so nobody has to say when sharing begins.
+- **`shared(p)` in a `requires` also means "not locked by the caller".** That catches a func that locks what its caller has locked. It refuses some calls that would be fine.
+- **An unlock can't be forgotten**, although other memory can.
+
 ## Later
 
 **A `WaitGroup` that is passed on**, and one goroutine per element. The first needs a contract for what a group still owes, and the second needs slices you can write to.
 
-**Mutexes.** The struct says what its lock guards, for example `mu guards n, items requires n == len(items)`. Then `owns` has to work per field, because everybody uses `mu` itself. `Unlock` must prove the condition again.
+**More about mutexes.** Letting a struct say which fields its mutex guards, for example `mu guards n, items`. Then `owns` has to work per field. Also how a shared value changes over time, such as a counter that only goes up.
 
 **Channels.** A channel's type says what comes with each value, as `Lock` does for a mutex. Closing needs the right to send, so that nobody sends afterwards.
 
@@ -51,7 +58,7 @@ How checked code deals with memory that changes. Lessons 10 and 11 work today. *
 
 **Linked structures.** A name for "all the memory of this list", defined by recursion.
 
-**Deadlocks.** None of this rules them out. That takes an order on locks, and comes last.
+**Deadlocks.** Locking something twice is found, but two goroutines that lock in a different order aren't. That takes an order on locks, and comes last.
 
 ## What others do
 

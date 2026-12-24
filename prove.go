@@ -102,11 +102,22 @@ func refute(level int, todo, atoms []Fact, bits uint, cases *int) bool {
 	for _, f := range atoms {
 		known = structsIn(level, f.V, known)
 	}
+	var minus []Value
+	for _, f := range atoms {
+		minus = differencesIn(level, f.V, minus)
+	}
 	add := func(f Fact) {
 		atoms = append(atoms, f)
 		n := len(known)
 		if n < 100 {
 			known = structsIn(level, f.V, known)
+		}
+		k := len(minus)
+		if k < 20 {
+			minus = differencesIn(level, f.V, minus)
+		}
+		for _, v := range minus[k:] {
+			todo = append(todo, Fact{differenceRule(v), true})
 		}
 		for _, e := range known[n:] {
 			for _, r := range e.D.requires(e.Params, e.X) {
@@ -167,6 +178,32 @@ func refute(level int, todo, atoms []Fact, bits uint, cases *int) bool {
 	}
 	return refute(level, append(one, split[1:]...), atoms, bits, cases) &&
 		refute(level, append(two, split[1:]...), atoms, bits, cases)
+}
+
+// differencesIn adds the terms x - y in v to known, except where y is a constant.
+func differencesIn(level int, v Value, known []Value) []Value {
+	p, ok := v.(VPrim)
+	if !ok {
+		return known
+	}
+	for _, a := range p.Args {
+		known = differencesIn(level, a, known)
+	}
+	if p.Op != "-" || slices.ContainsFunc(known, func(k Value) bool { return equal(level, k, v) }) {
+		return known
+	}
+	return append(known, v)
+}
+
+// differenceRule says that if 0 <= y and y <= x, then 0 <= x - y and x - y <= x.
+// Nothing can wrap around then.
+func differenceRule(v Value) Value {
+	x, y := v.(VPrim).Args[0], v.(VPrim).Args[1]
+	zero, no := VLit{int64(0)}, func() Value { return VLit{false} }
+	both := func(a, b Value) Value { return choose(a, func() Value { return b }, no) }
+	return choose(both(prim("<=", zero, y), prim("<=", y, x)),
+		func() Value { return both(prim("<=", zero, v), prim("<=", v, x)) },
+		func() Value { return VLit{true} })
 }
 
 // cancel turns x + y == x + z into y == z. That is right even if both sums wrap.

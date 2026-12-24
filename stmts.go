@@ -47,6 +47,9 @@ func (c Ctx) stmts(list []Stmt, then func(Ctx) Term) Term {
 	case *Go:
 		return c.goStmt(s, next)
 
+	case *Defer:
+		return c.deferUnlock(s, next)
+
 	case *Var:
 		return c.group(s, next)
 

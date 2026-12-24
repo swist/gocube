@@ -70,7 +70,7 @@ To compare them, 1,500 random programs with goroutines and aliases were run thro
 
 ## Limits
 
-- **No locks and channels yet.** Without them, goroutines can only share by splitting up the work and waiting.
+- **Goroutines can only split up the work here.** Sharing comes with locks in [lesson 12](LESSON-12.md). Channels aren't supported yet.
 - **A `WaitGroup` stays in its function.** You can't pass it on, and only `Go` and `Wait` work.
 - **A goroutine that is started in a loop must be waited for in the same round.** One goroutine per element of a slice needs ownership of slice elements first.
 - **A goroutine can't use a variable that changes**, not even a loop's `i`, which would be safe. Copy it first: `n := i`. To get a result out, write it through a pointer.
