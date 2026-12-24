@@ -59,7 +59,7 @@ func TestInferRejects(t *testing.T) {
 		"any as a type of itself":     {`proof P(x int) any { return Identity(int) }`, "can't work out"},
 		"any inside a type":           {`proof P(f func(int) any) func(int) any { return Identity(f) }`, "can't work out"},
 		"the interval as a type":      {`proof P[A any](x A) Path(A, x, x) { return func(along Interval) A { return First(x, along) } }`, "can't work out"},
-		"calling a type":              {`pure func G() int { return int(3) }`, "too many arguments"},
+		"calling a type":              {`pure func G() int { return int(3, 4) }`, "too many arguments"},
 		"nothing to go on":            {`pure func G() int { return First(3, None()) }`, "can't work out the type arguments of None"},
 		"nothing to go on, deep down": {`pure func G() int { return First(3, ` + strings.Repeat("Identity(", 60) + "None()" + strings.Repeat(")", 60) + `) }`, "type arguments of None"},
 		"arguments that disagree":     {`pure func G() int { return OrElse(Some(true), 3) }`, "type mismatch"},

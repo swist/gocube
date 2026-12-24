@@ -489,6 +489,8 @@ var builtinDoc = map[string]string{
 	"shared":             "**shared(p)**: `*p` has a mutex, and may be used by whoever locks it. The caller mustn't have it locked.\n\nIn separation logic: `is_lock`.",
 	"old":                "**old(x)**: `x`, with the memory as it was when the function was called.",
 	"preserves":          "**preserves**: a requires and an ensures in one.",
+	"trusted":            "**trusted**: believed without a proof. Only the signature is compared with the real one, by the Go compiler.\n\nIn Lean: `axiom`.",
+	"assert":             "**assert**: checked here, then erased.\n\nIn Lean: `have : P := by omega`.",
 	"data":               "**data**: a type given by its constructors. It becomes a Go struct. Constructors that are paths are erased.",
 	"requires":           "**requires**: must be true before the call. Checked code has to show it, plain Go doesn't.",
 	"ensures":            "**ensures**: true after the call. `result` is what it returned.",

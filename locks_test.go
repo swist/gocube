@@ -105,7 +105,7 @@ func TestLocksReject(t *testing.T) {
 		"in requires":        {`pure type T struct { mu sync.Mutex; X int } requires mu == mu`, "isn't a value"},
 		"two in one":         {`pure type T struct { a sync.Mutex; b sync.Mutex; X int }`, "only have one mutex"},
 		"shared without one": {`checked func F(p *Account) requires shared(p) { }`, "sync.Mutex"},
-		"RWMutex":            {`pure type T struct { a sync.RWMutex }`, "isn't supported"},
+		"another lock":       {`pure type T struct { a sync.Once }`, "isn't supported"},
 		"TryLock":            {shared + `c.mu.TryLock() }`, "only Lock and Unlock"},
 		"defer something":    {shared + `defer Get(c) }`, "only works for unlocking"},
 		"pure lock":          {`pure func F(c *Counter) int { c.mu.Lock(); return 1 }`, "only a checked func"},

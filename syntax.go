@@ -12,6 +12,7 @@ package main
 //	pure type T[A any] = func(int) A             kept, and the checker sees it
 //	data Option[A any] { None(); Some(x A) }     becomes a Go struct and funcs
 //	checked func F(p *T) { p.X = 1 }             kept, and may change memory: see owns.go
+//	trusted func os.Getpid() int                  erased, and believed: see trusted.go
 
 import (
 	"fmt"
@@ -81,6 +82,21 @@ type (
 		At   token.Pos
 		Body *Block
 	}
+	Str struct { // a string literal
+		At  token.Pos
+		Lit string
+	}
+	SliceLit struct { // []T{x, y}
+		Type *Slice
+		Vals []Expr
+	}
+	Tuple struct { // in return x, y
+		List []Expr
+	}
+	Known struct { // something that was worked out already, see hoist.go
+		At    token.Pos
+		V, Ty Value
+	}
 	StructLit struct { // Slot{Length: 3, Index: 1}
 		Type   Expr
 		Names  []*Ident // empty if the values are in order, without names
@@ -102,6 +118,10 @@ func (e *FuncType) Pos() token.Pos  { return e.At }
 func (e *FuncLit) Pos() token.Pos   { return e.Type.At }
 func (e *Routine) Pos() token.Pos   { return e.At }
 func (e *StructLit) Pos() token.Pos { return e.Type.Pos() }
+func (e *Str) Pos() token.Pos       { return e.At }
+func (e *SliceLit) Pos() token.Pos  { return e.Type.At }
+func (e *Tuple) Pos() token.Pos     { return e.List[0].Pos() }
+func (e *Known) Pos() token.Pos     { return e.At }
 
 type Param struct {
 	Name string
@@ -129,7 +149,7 @@ type (
 	}
 	Store struct { // p.X = v or *p = v
 		At    token.Pos
-		Place Expr // made of Ident, Sel and Deref
+		Place Expr // made of Ident, Sel and Deref, or xs[i]
 		Value Expr
 	}
 	Do struct{ Call Expr } // a call on its own line
@@ -145,6 +165,10 @@ type (
 		At   token.Pos
 		Name *Ident
 		Type Expr
+	}
+	Assert struct { // assert x > 0, which is erased
+		At token.Pos
+		X  Expr
 	}
 	If struct {
 		At   token.Pos
@@ -195,7 +219,7 @@ type Con struct {
 }
 
 type Decl struct {
-	Kind string // pure, checked, proof, type, data, bundle, struct or value
+	Kind string // pure, checked, trusted, proof, type, data, bundle, struct or value
 	Cons []*Con // for data
 	// Token indexes, for generating copies: the start, the name, the type
 	// parameters' brackets, and one past the end.
@@ -206,8 +230,12 @@ type Decl struct {
 	Name    string
 	TParams []Param // the [A any] part
 	Params  []Param
-	Result  Expr // nil for a checked func without one
-	Body    *Block
+	Result  Expr    // nil for a checked func without one, or with several
+	Results []Param // of a checked func
+	Method  bool    // the first of Params is the receiver, and Name is Type.Method
+	Sort    string  // func, type or var, for something trusted
+	Pure    bool    // for a trusted func: it always gives the same answer
+	Body    *Block  // nil if it's trusted
 
 	Requires, Ensures []Expr
 
@@ -267,6 +295,9 @@ func (p *parser) got(k token.Token) bool {
 }
 func (p *parser) want(k token.Token) tok {
 	t := p.next()
+	if k == token.RBRACK && t.kind == token.COLON {
+		fail(t.pos, "a slice of a slice isn't supported in checked code yet. Copy the part that you need with a loop")
+	}
 	if t.kind != k {
 		what := t.kind.String()
 		if t.kind == token.SEMICOLON && t.lit == "\n" {
@@ -297,7 +328,7 @@ func parseFile(file *token.File, src []byte, cons map[string]*Con) (decls []*Dec
 	depth, start := 0, true
 	for p.peek().kind != token.EOF {
 		t := p.peek()
-		if depth == 0 && start && t.kind == token.IDENT && (t.lit == "pure" || t.lit == "checked" || t.lit == "proof" || t.lit == "data") && p.isDecl() {
+		if depth == 0 && start && t.kind == token.IDENT && (t.lit == "pure" || t.lit == "checked" || t.lit == "trusted" || t.lit == "proof" || t.lit == "data") && p.isDecl() {
 			p.next()
 			d := &Decl{At: t.pos, Kind: t.lit, Proof: t.lit == "proof", First: p.i}
 			from := file.Offset(t.pos)
@@ -310,9 +341,12 @@ func parseFile(file *token.File, src []byte, cons map[string]*Con) (decls []*Dec
 			}
 			if d.Kind == "checked" {
 				p.want(token.FUNC)
-				if t := p.peek(); t.kind == token.LPAREN {
-					fail(t.pos, "a checked func can't be a method yet, so make the receiver its first parameter")
-				}
+			}
+			if d.Kind == "trusted" {
+				p.trusted(d, from)
+				d.Last = p.i
+				decls = append(decls, d)
+				continue
 			}
 			mark := len(p.erase)
 			p.erase = append(p.erase, span{from: from, to: to})
@@ -351,8 +385,9 @@ func (p *parser) isDecl() bool {
 }
 
 func (p *parser) decl(d *Decl) (end token.Pos) {
+	p.receiver(d)
 	d.NameTok = p.i
-	d.Name = p.want(token.IDENT).lit
+	d.Name += p.want(token.IDENT).lit
 	if d.Open = p.i; p.got(token.LBRACK) {
 		d.TParams = p.params(token.RBRACK)
 		d.Close = p.i
@@ -366,7 +401,11 @@ func (p *parser) decl(d *Decl) (end token.Pos) {
 		if p.got(token.STRUCT) {
 			return p.bundle(d)
 		}
-		p.want(token.ASSIGN) // an alias, so that F[A] and what it means are the same type
+		// An alias, so that F[A] and what it means are the same type. For type
+		// Offset int it's enough that Go tells them apart.
+		if !p.got(token.ASSIGN) && len(d.TParams) > 0 {
+			p.want(token.ASSIGN)
+		}
 		d.Result = p.expr()
 		end = p.toks[p.i-1].pos
 		p.endDecl()
@@ -375,8 +414,10 @@ func (p *parser) decl(d *Decl) (end token.Pos) {
 		return p.data(d)
 	}
 	p.want(token.LPAREN)
-	d.Params = p.params(token.RPAREN)
-	if d.Kind != "checked" || p.hasResult() {
+	d.Params = append(d.Params, p.params(token.RPAREN)...)
+	if d.Kind == "checked" {
+		p.results(d)
+	} else {
 		d.Result = p.typ()
 	}
 	at := p.peek().pos
@@ -547,6 +588,27 @@ func (p *parser) inside(header bool) func() {
 	return func() { p.header = old }
 }
 
+// elemType parses the T of []T, where a { doesn't belong to T.
+func (p *parser) elemType() Expr {
+	defer p.inside(true)()
+	return p.parse(true)
+}
+
+// assertion parses assert x > 0. A func of your own called assert still works.
+func (p *parser) assertion() Stmt {
+	t := p.peek()
+	if t.kind != token.IDENT || t.lit != "assert" {
+		return nil
+	}
+	if k := p.toks[p.i+1].kind; k != token.IDENT && k != token.INT && k != token.NOT {
+		return nil
+	}
+	p.next()
+	x := p.expr()
+	p.erase = append(p.erase, span{from: p.file.Offset(t.pos), to: p.lastEnd()})
+	return &Assert{t.pos, x}
+}
+
 // contract parses clauses such as `requires x > 0`, each starting with one of
 // the given words. They are erased, together with the { that follows them. That
 // { has to move up, because Go wants it on the line before the clauses.
@@ -599,7 +661,15 @@ func (p *parser) stmt() Stmt {
 		if k := p.peek().kind; k == token.SEMICOLON || k == token.RBRACE {
 			return &Return{At: t.pos}
 		}
-		return &Return{t.pos, p.expr()}
+		x := p.expr()
+		if p.peek().kind != token.COMMA {
+			return &Return{t.pos, x}
+		}
+		list := []Expr{x}
+		for p.got(token.COMMA) {
+			list = append(list, p.expr())
+		}
+		return &Return{t.pos, &Tuple{list}}
 	case token.BREAK, token.CONTINUE:
 		p.next()
 		return &Jump{t.pos, t.kind}
@@ -626,6 +696,9 @@ func (p *parser) stmt() Stmt {
 	case token.SWITCH:
 		return p.dataSwitch()
 	}
+	if s := p.assertion(); s != nil {
+		return s
+	}
 	if !p.assigns() {
 		return p.store()
 	}
@@ -647,7 +720,15 @@ func (p *parser) store() Stmt {
 	case token.VAR:
 		p.next()
 		id := p.want(token.IDENT)
-		return &Var{t.pos, &Ident{At: id.pos, Name: id.lit}, p.expr()}
+		name := &Ident{At: id.pos, Name: id.lit}
+		if p.got(token.ASSIGN) {
+			return &Assign{At: t.pos, Define: true, Names: []*Ident{name}, Values: []Expr{p.expr()}}
+		}
+		v := &Var{t.pos, name, p.typ()}
+		if k := p.peek(); k.kind == token.ASSIGN {
+			fail(k.pos, "write %s := ... here, or leave out the type", id.lit)
+		}
+		return v
 	case token.DEFER:
 		p.next()
 		call, ok := p.expr().(*Call)
@@ -679,8 +760,11 @@ func (p *parser) store() Stmt {
 			continue
 		case *Ident:
 		case *Call:
+			if _, ok := v.Fn.(*Ident); ok && v.Bracket && y == x && len(v.Args) == 1 {
+				break
+			}
 			if v.Bracket {
-				fail(v.Pos(), "the elements of a slice can't be assigned to yet")
+				fail(v.Pos(), "only the elements of a variable can be assigned to for now, as in xs[i] = x")
 			}
 			fail(v.Pos(), "give this call a line of its own first")
 		default:
@@ -800,7 +884,7 @@ func (p *parser) simple() Stmt {
 				break
 			}
 		}
-		if len(s.Values) != len(names) {
+		if _, call := s.Values[0].(*Call); len(s.Values) != len(names) && !(call && len(s.Values) == 1) {
 			fail(op.pos, "%d variables but %d values", len(names), len(s.Values))
 		}
 		return s
@@ -945,7 +1029,23 @@ func (p *parser) parse(isType bool) Expr {
 		e = &Num{t.pos, n}
 	case token.LBRACK:
 		p.want(token.RBRACK)
-		return &Slice{t.pos, p.parse(isType)}
+		s := &Slice{t.pos, p.elemType()}
+		if isType || p.header || p.peek().kind != token.LBRACE {
+			return s
+		}
+		defer p.inside(false)()
+		p.next()
+		lit := &SliceLit{Type: s}
+		for p.peek().kind != token.RBRACE {
+			lit.Vals = append(lit.Vals, p.expr())
+			if !p.got(token.COMMA) {
+				break
+			}
+		}
+		p.want(token.RBRACE)
+		return lit
+	case token.STRING:
+		return &Str{t.pos, t.lit}
 	case token.MUL:
 		return &Deref{t.pos, p.parse(isType)}
 	case token.AND:
@@ -976,6 +1076,10 @@ func (p *parser) parse(isType bool) Expr {
 		}
 		e = &FuncLit{ft, p.block()}
 	default:
+		switch t.kind {
+		case token.MAP, token.CHAN, token.INTERFACE, token.SELECT, token.ARROW, token.ELLIPSIS, token.FLOAT, token.CHAR:
+			fail(t.pos, "%s isn't supported in checked code yet. Put it in an ordinary func, and say what you believe about that: trusted func ...", t.kind)
+		}
 		fail(t.pos, "expected an expression, found %s", t.kind)
 	}
 	for {
@@ -1017,10 +1121,14 @@ func (p *parser) parse(isType bool) Expr {
 	}
 }
 
-// isName reports whether e is Name or Name[...], which a struct literal starts with.
+// isName reports whether e is Name, Name[...] or pkg.Name, which a struct literal
+// starts with.
 func isName(e Expr) bool {
 	if c, ok := e.(*Call); ok && c.Bracket {
 		e = c.Fn
+	}
+	if s, ok := e.(*Sel); ok {
+		e = s.X
 	}
 	_, ok := e.(*Ident)
 	return ok

@@ -1,0 +1,313 @@
+package main
+
+// trusted.go: code that nobody checks, such as Go's own library.
+//
+//	trusted type time.Time
+//	trusted var context.Canceled error
+//		ensures context.Canceled != nil
+//	trusted pure func errors.Is(err, target error) bool
+//		ensures err != target || result
+//	trusted func (ctx context.Context) Err() error
+//
+// The checker believes what these say, and knows nothing else about them. They
+// are what you have to read when you want to know what a proof rests on, next to
+// the checker itself. A pure one always gives the same answer to the same
+// arguments, so contracts can use it. Any other may answer differently each time.
+//
+// All of it is erased. What's left is a line that makes the Go compiler compare
+// the signature with the real one.
+
+import (
+	"go/token"
+	"strconv"
+	"strings"
+)
+
+// opaque starts the name of everything that the theory can't look into.
+const opaque = "trusted:"
+
+func (p *parser) trusted(d *Decl, from int) {
+	if t := p.peek(); t.kind == token.IDENT && t.lit == "pure" {
+		p.next()
+		d.Pure = true
+	}
+	check := ""
+	switch t := p.next(); t.kind {
+	case token.TYPE:
+		d.Sort = "type"
+		d.Name = p.qualifiedName()
+		d.NameTok = p.i - 1
+		check = "var _ " + d.Name
+	case token.VAR:
+		d.Sort = "var"
+		d.Name = p.qualifiedName()
+		at := p.i
+		d.NameTok = p.i - 1
+		d.Result = p.typ()
+		check = "var _ " + p.between(at) + " = " + d.Name
+		d.Ensures = p.contract("ensures")["ensures"]
+	case token.FUNC:
+		d.Sort = "func"
+		p.receiver(d)
+		recv := ""
+		if d.Method {
+			recv = "(" + strings.TrimSpace(d.Params[0].Text) + ")."
+			d.Name += p.want(token.IDENT).lit
+		} else {
+			d.Name = p.qualifiedName()
+		}
+		d.NameTok = p.i - 1
+		tparams := p.i
+		if p.got(token.LBRACK) {
+			d.TParams = p.params(token.RBRACK)
+		}
+		brackets := p.between(tparams)
+		p.want(token.LPAREN)
+		d.Params = append(d.Params, p.params(token.RPAREN)...)
+		var ins, outs []string
+		for _, x := range d.Params {
+			ins = append(ins, x.Text)
+		}
+		p.results(d)
+		for _, x := range d.Results {
+			outs = append(outs, x.Text)
+		}
+		short := d.Name
+		if d.Method {
+			short = short[strings.LastIndex(short, ".")+1:]
+		}
+		check = "var _ func(" + strings.Join(ins, ", ") + ") (" + strings.Join(outs, ", ") + ") = " + recv + short
+		if len(d.TParams) > 0 {
+			check = "func _" + brackets + "() { " + check + " }"
+		}
+		c := p.contract("requires", "ensures", "preserves")
+		d.Requires, d.Ensures = c["requires"], c["ensures"]
+		if t := p.peek(); t.kind == token.LBRACE {
+			fail(t.pos, "a trusted func has no body here, because nobody checks it")
+		}
+		if d.Pure {
+			if len(d.Results) != 1 {
+				fail(t.pos, "a pure func needs one result")
+			}
+			d.Result = d.Results[0].Type
+		}
+	default:
+		fail(t.pos, "expected func, type or var after trusted")
+	}
+	to := p.lastEnd()
+	p.erase = append(p.erase, span{from, to, strings.ReplaceAll(check, "\n", " ") + " "})
+	p.endDecl()
+}
+
+// between gives the source from token i up to here, on one line.
+func (p *parser) between(i int) string {
+	return strings.TrimSpace(string(p.src[p.file.Offset(p.toks[i].pos):p.file.Offset(p.peek().pos)]))
+}
+
+// lastEnd is the offset just after the last token.
+func (p *parser) lastEnd() int {
+	t := p.toks[p.i-1]
+	if t.lit != "" {
+		return p.file.Offset(t.pos) + len(t.lit)
+	}
+	return p.file.Offset(t.pos) + len(t.kind.String())
+}
+
+// qualifiedName parses Name or pkg.Name.
+func (p *parser) qualifiedName() string {
+	name := p.want(token.IDENT).lit
+	if p.got(token.PERIOD) {
+		name += "." + p.want(token.IDENT).lit
+	}
+	return name
+}
+
+// receiver parses the (l *Log) of a method. The method is then called Log.Name,
+// and l is its first parameter.
+func (p *parser) receiver(d *Decl) {
+	t := p.peek()
+	if t.kind != token.LPAREN || d.Kind != "pure" && d.Kind != "checked" && d.Kind != "trusted" {
+		return
+	}
+	p.next()
+	d.Params = p.params(token.RPAREN)
+	if len(d.Params) != 1 {
+		fail(t.pos, "a method has one receiver")
+	}
+	x := d.Params[0].Type
+	if ptr, ok := x.(*Deref); ok {
+		x = ptr.X
+	}
+	switch x := x.(type) {
+	case *Ident:
+		d.Name = x.Name + "."
+	case *Sel:
+		if pkg, ok := x.X.(*Ident); ok && d.Kind == "trusted" {
+			d.Name = pkg.Name + "." + x.Name + "."
+		}
+	}
+	if d.Name == "" {
+		fail(t.pos, "methods only work on types without parameters for now")
+	}
+	d.Method = true
+}
+
+// results parses the results of a checked func: none, one, or several in ( ).
+func (p *parser) results(d *Decl) {
+	if t := p.peek(); t.kind == token.LPAREN {
+		p.next()
+		d.Results = p.params(token.RPAREN)
+	} else if p.hasResult() && t.kind != token.EOF {
+		at := p.i
+		x := p.typ()
+		d.Results = []Param{{Name: "_", Type: x, Text: p.between(at)}}
+	}
+}
+
+// resultNames says what contracts call the results. Without names of their own,
+// the first one is result. But the last one is err, if it is an error.
+func resultNames(d *Decl) []string {
+	taken := map[string]bool{}
+	for _, p := range d.Params {
+		taken[p.Name] = true
+	}
+	var names []string
+	for i, r := range d.Results {
+		name := r.Name
+		if name == "_" {
+			id, ok := r.Type.(*Ident)
+			switch {
+			case i == len(d.Results)-1 && ok && id.Name == "error" && !taken["err"]:
+				name = "err"
+			case i == 0:
+				name = "result"
+			default:
+				name = "result" + strconv.Itoa(i+1)
+			}
+		}
+		names = append(names, name)
+	}
+	return names
+}
+
+// ---- Checking
+
+// trust adds a type or a variable that is only believed.
+func (ck *Checker) trust(d *Decl) {
+	c := ck.newCtx(d)
+	if d.Sort == "type" {
+		ck.Globals[d.Name] = &Global{Type: VUniv{0}, Val: VPrim{Op: opaque + d.Name}, Decl: d}
+		return
+	}
+	t, _ := c.typ(d.Result)
+	v := VPrim{Op: opaque + d.Name}
+	ck.Globals[d.Name] = &Global{Type: eval(nil, t), Val: v, Decl: d}
+	c.Spec = true
+	for _, e := range d.Ensures {
+		ck.Axioms = append(ck.Axioms, Fact{eval(nil, c.check(e, vBool)), true})
+	}
+}
+
+// answer is what a trusted pure func gives: a value that only it knows.
+func answer(name string, arity int, args []Value) Value {
+	if len(args) == arity {
+		return VPrim{opaque + name, args}
+	}
+	return VLam{"x", func(x Value) Value {
+		return answer(name, arity, append(args[:len(args):len(args)], x))
+	}}
+}
+
+// isNilable reports whether a type has the value nil that == can look for.
+func isNilable(ty Value) bool {
+	p, ok := ty.(VPrim)
+	return ok && (p.Op == "*" || p.Op == "error" || strings.HasPrefix(p.Op, opaque))
+}
+
+// qualified recognises errors.Is and time.Time, if they are declared as trusted.
+func (c Ctx) qualified(e *Sel) *Ident {
+	id, ok := e.X.(*Ident)
+	if !ok || c.lookup(id.Name) >= 0 || c.Globals[id.Name+"."+e.Name] == nil {
+		return nil
+	}
+	if g := c.Globals[id.Name+"."+e.Name]; g.Decl == nil || g.Decl.Method {
+		return nil
+	}
+	return &Ident{At: id.At, Name: id.Name + "." + e.Name}
+}
+
+// ---- Methods
+
+// typeName is the name that methods of a type go by.
+func typeName(ty Value) string {
+	if p, ok := ty.(VPrim); ok && p.Op == "*" {
+		ty = p.Args[0]
+	}
+	switch t := ty.(type) {
+	case VData:
+		return t.D.Name
+	case VPrim:
+		if name, ok := strings.CutPrefix(t.Op, opaque); ok {
+			return name
+		}
+		return t.Op
+	}
+	return ""
+}
+
+// hasMethod reports whether any type has a method of this name.
+func (ck *Checker) hasMethod(name string) bool {
+	for _, g := range ck.Globals {
+		if g.Decl != nil && g.Decl.Method && strings.HasSuffix(g.Decl.Name, "."+name) {
+			return true
+		}
+	}
+	return false
+}
+
+// method turns x.M(y) into a call of the func T.M with the arguments x and y, and
+// pkg.F(y) into one of pkg.F. For other calls it returns e.
+func (c Ctx) method(e *Call) *Call {
+	sel, ok := e.Fn.(*Sel)
+	if !ok || e.Bracket {
+		return e
+	}
+	if q := c.qualified(sel); q != nil {
+		return &Call{Fn: q, Args: e.Args, End: e.End}
+	}
+	if sel.Name != "Error" && !c.hasMethod(sel.Name) {
+		return e
+	}
+	if m, ok := sel.X.(*Sel); ok && c.isMutexField(m) {
+		return e
+	}
+	quiet := c
+	quiet.Uses, quiet.Need = nil, nil
+	x, ty := quiet.peek(sel.X)
+	name := typeName(ty) + "." + sel.Name
+	g := c.Globals[name]
+	if g == nil || g.Decl == nil || !g.Decl.Method {
+		return e
+	}
+	if name == "error.Error" {
+		c.mustProve(sel.At, "that this error isn't nil", negate(prim("same", eval(c.Env, x), null(ty))))
+	}
+	recv := sel.X
+	_, wantPtr := g.Decl.Params[0].Type.(*Deref)
+	switch {
+	case wantPtr && !isPointer(ty):
+		fail(sel.At, "%s needs a pointer, and this is a plain value. Make it with & first", sel.Name)
+	case !wantPtr && isPointer(ty):
+		recv = &Deref{sel.X.Pos(), sel.X}
+	}
+	return &Call{Fn: &Ident{At: sel.At, Name: name}, Args: append([]Expr{recv}, e.Args...), End: e.End}
+}
+
+// errorMethod is the one method that every error has.
+var errorMethod = &Global{
+	Type:  VPi{"err", VPrim{Op: "error"}, func(Value) Value { return VPrim{Op: "string"} }},
+	Val:   answer("error.Error", 1, nil),
+	Arity: 1,
+	Decl: &Decl{Kind: "trusted", Sort: "func", Pure: true, Method: true, Name: "error.Error",
+		Params: []Param{{Name: "err", Type: &Ident{Name: "error"}}}},
+}

@@ -79,8 +79,10 @@ func (s *source) scan() error {
 		case token.IDENT:
 			s.uses[t.lit] = true
 			switch next := toks[i+1]; {
-			case start && len(open) == 0 && (t.lit == "pure" || t.lit == "checked") && next.kind != token.EOF && toks[i+2].kind == token.IDENT:
-				s.defines[toks[i+2].lit] = true
+			case start && len(open) == 0 && (t.lit == "pure" || t.lit == "checked" || t.lit == "trusted"):
+				if name := declared(toks[i+1:]); name != "" {
+					s.defines[name] = true
+				}
 			case start && len(open) == 0 && (t.lit == "proof" || t.lit == "data") && next.kind == token.IDENT:
 				s.defines[next.lit] = true
 				data = t.lit == "data"
@@ -104,6 +106,33 @@ func (s *source) scan() error {
 		return &posError{fset.Position(last.pos), fmt.Sprintf("this %s is never closed", last.kind)}
 	}
 	return nil
+}
+
+// declared finds the name in func F, func (x T) F, type T or func pkg.F.
+func declared(toks []tok) string {
+	i := 0
+	if toks[i].kind == token.IDENT && toks[i].lit == "pure" {
+		i++
+	}
+	if k := toks[i].kind; k != token.FUNC && k != token.TYPE && k != token.VAR {
+		return ""
+	}
+	if i++; toks[i].kind == token.LPAREN {
+		for toks[i].kind != token.RPAREN {
+			if toks[i].kind == token.EOF {
+				return ""
+			}
+			i++
+		}
+		i++
+	}
+	if toks[i].kind != token.IDENT {
+		return ""
+	}
+	if toks[i+1].kind == token.PERIOD && toks[i+2].kind == token.IDENT {
+		i += 2
+	}
+	return toks[i].lit
 }
 
 func isTest(path string) bool { return strings.HasSuffix(path, "_test.cube") }
@@ -166,17 +195,75 @@ func processPackage(dir string, files []*source, taken map[string]bool) ([]*Decl
 	files, circle := inOrder(files)
 	decls, out, err := processWith(filepath.Join(dir, "package"), join(files), taken)
 	if err != nil {
-		if circle != nil {
-			err = fmt.Errorf("%w\n%s and %s use each other's declarations. A checked declaration can only use earlier ones, so that may be why",
+		if circle != nil && strings.Contains(err.Error(), "undefined") {
+			err = fmt.Errorf("%w\n%s and %s use each other's declarations. Those can only go one way, except in checked funcs, so that may be why",
 				err, filepath.Base(circle[0].path), filepath.Base(circle[1].path))
 		}
 		return nil, err
 	}
 	pieces := splitFiles(string(out))
+	if err := sameImports(dir, decls, pieces); err != nil {
+		return nil, err
+	}
 	for i, f := range files {
 		f.out = []byte(header(f.path) + "\n" + strings.TrimRight(pieces[i].text, "\n") + "\n")
 	}
 	return decls, nil
+}
+
+// sameImports makes sure that every file means the same package by the names in
+// trusted declarations: errors.New in one could be another one elsewhere.
+func sameImports(dir string, decls []*Decl, pieces []piece) error {
+	trusted := map[string]bool{} // errors.New, and time.Time for its methods
+	for _, d := range decls {
+		if parts := strings.Split(d.Name, "."); d.Kind == "trusted" && len(parts) > 1 && !(d.Method && len(parts) == 2) {
+			trusted[parts[0]+"."+parts[1]] = true
+		}
+	}
+	version := regexp.MustCompile(`/v[0-9]+$`)
+	type from struct{ path, file string }
+	found := map[string]from{}
+	for _, p := range pieces {
+		f, err := goparser.ParseFile(token.NewFileSet(), p.name, p.text, goparser.SkipObjectResolution)
+		if err != nil {
+			return err
+		}
+		imports := map[string]string{}
+		for _, imp := range f.Imports {
+			path := strings.Trim(imp.Path.Value, "`\"")
+			name := version.ReplaceAllString(path, "")
+			name = name[strings.LastIndex(name, "/")+1:]
+			if imp.Name != nil {
+				name = imp.Name.Name
+			}
+			imports[name] = path
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			s, ok := n.(*ast.SelectorExpr)
+			if !ok || err != nil {
+				return err == nil
+			}
+			id, ok := s.X.(*ast.Ident)
+			if !ok || !trusted[id.Name+"."+s.Sel.Name] {
+				return true
+			}
+			path, ok := imports[id.Name]
+			old, seen := found[id.Name]
+			switch {
+			case !ok:
+				err = fmt.Errorf("%s: it isn't clear which import %s is, so give it that name: import %s \"...\"", filepath.Join(dir, p.name), id.Name, id.Name)
+			case !seen:
+				found[id.Name] = from{path, p.name}
+			case old.path != path:
+				err = fmt.Errorf("%s: %s is %s here and %s in %s, so what is trusted about one could be wrong for the other", filepath.Join(dir, p.name), id.Name, path, old.path, old.file)
+			}
+			return err == nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type piece struct{ name, text string }
@@ -310,14 +397,21 @@ func buildDir(dir string, write bool) (summary string, err error) {
 		return "", err
 	}
 	var files []*source
-	count := map[bool]int{}
+	proofs, funcs, rest := 0, 0, 0
 	for _, name := range slices.Sorted(maps.Keys(f.packages)) {
 		decls, err := processPackage(dir, f.packages[name], f.taken[name])
 		if err != nil {
 			return "", err
 		}
 		for _, d := range decls {
-			count[d.Proof]++
+			switch {
+			case d.Proof:
+				proofs++
+			case d.Kind == "checked":
+				funcs++
+			default:
+				rest++
+			}
 		}
 		files = append(files, f.packages[name]...)
 	}
@@ -336,7 +430,7 @@ func buildDir(dir string, write bool) (summary string, err error) {
 	if len(files) == 0 {
 		return "", nil
 	}
-	return fmt.Sprintf("ok  %s  (%s, %s)", dir, plural(count[true], "proof"), plural(count[false], "other declaration")), nil
+	return fmt.Sprintf("ok  %s  (%s, %s, %s)", dir, plural(proofs, "proof"), plural(funcs, "checked func"), plural(rest, "other declaration")), nil
 }
 
 // unixLines undoes what git may do to line ends on Windows.

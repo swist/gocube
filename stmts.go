@@ -12,7 +12,7 @@ import "go/token"
 
 // body checks the body of a function. ret checks what is returned.
 func (c Ctx) body(b *Block, want Value, ret func(Ctx, Expr) Term) Term {
-	c.Return, c.Want, c.Break, c.Continue = ret, want, nil, nil
+	c.Return, c.Want, c.Break, c.Continue, c.Body = ret, want, nil, nil, b
 	return c.stmts(b.List, func(c Ctx) Term {
 		if c.Owner {
 			return ret(c, nil)
@@ -26,14 +26,31 @@ func (c Ctx) stmts(list []Stmt, then func(Ctx) Term) Term {
 	if len(list) == 0 {
 		return then(c)
 	}
+	if c.Owner {
+		return c.orSplit(func(c Ctx) Term { return c.stmt(list, then) })
+	}
+	return c.stmt(list, then)
+}
+
+func (c Ctx) stmt(list []Stmt, then func(Ctx) Term) Term {
 	next := func(c Ctx) Term { return c.stmts(list[1:], then) }
 
 	switch s := list[0].(type) {
+	case *Assert:
+		in := c
+		in.Spec = c.Owner
+		v := eval(c.Env, in.check(s.X, vBool))
+		c.mustProve(s.X.Pos(), "this", v)
+		return next(c.assume(v, true))
+
 	case *Return:
 		if s.X == nil && !c.Owner {
 			fail(s.At, "this return needs a value")
 		}
-		return c.Return(c, s.X)
+		if s.X == nil {
+			return c.Return(c, nil)
+		}
+		return c.hoist(s.X, true, c.Return)
 
 	case *Assign:
 		return c.assign(s, next)
@@ -66,17 +83,19 @@ func (c Ctx) stmts(list []Stmt, then func(Ctx) Term) Term {
 	case *If:
 		return c.block(prefix(s.Init), func(in Ctx) Term {
 			out := func(c2 Ctx) Term { return next(c2.leave(c)) }
-			cond := in.check(s.Cond, vBool)
-			cv := eval(in.Env, cond)
-			if b, ok := cv.(VVar); ok && !c.Pure {
-				// A proof about b: in each branch, it's about true or false.
+			return in.hoist(s.Cond, false, func(in Ctx, x Expr) Term {
+				cond := in.check(x, vBool)
+				cv := eval(in.Env, cond)
+				if b, ok := cv.(VVar); ok && !c.Pure {
+					// A proof about b: in each branch, it's about true or false.
+					return TIf{cond,
+						in.replace(b.Level, VLit{true}).assume(cv, true).inner().stmts(s.Then.List, out),
+						in.replace(b.Level, VLit{false}).assume(cv, false).inner().stmts(s.Else, out)}
+				}
 				return TIf{cond,
-					in.replace(b.Level, VLit{true}).assume(cv, true).inner().stmts(s.Then.List, out),
-					in.replace(b.Level, VLit{false}).assume(cv, false).inner().stmts(s.Else, out)}
-			}
-			return TIf{cond,
-				in.assume(cv, true).inner().stmts(s.Then.List, out),
-				in.assume(cv, false).inner().stmts(s.Else, out)}
+					in.assume(cv, true).sharpen().inner().stmts(s.Then.List, out),
+					in.assume(cv, false).sharpen().inner().stmts(s.Else, out)}
+			})
 		})
 
 	case *Block:
@@ -86,7 +105,11 @@ func (c Ctx) stmts(list []Stmt, then func(Ctx) Term) Term {
 		return c.dataSwitch(s, next)
 
 	case *Range:
-		return c.rangeLoop(s, next)
+		return c.hoist(s.Over, false, func(c Ctx, x Expr) Term {
+			r := *s
+			r.Over = x
+			return c.rangeLoop(&r, next)
+		})
 
 	case *For:
 		return c.block(prefix(s.Init), func(in Ctx) Term {
@@ -129,22 +152,50 @@ func (c Ctx) block(list []Stmt, then func(Ctx) Term) Term {
 }
 
 func (c Ctx) assign(s *Assign, next func(Ctx) Term) Term {
-	if c.Owner && len(s.Names) == 1 && c.effectful(s.Values[0]) {
+	if c.Owner && c.hoists(&Tuple{s.Values}) {
+		if len(s.Values) == 1 {
+			return c.hoist(s.Values[0], true, func(c Ctx, x Expr) Term {
+				if _, known := x.(*Known); !known && c.effectful(x) {
+					return c.assignEffect(&Assign{s.At, s.Define, s.Names, []Expr{x}}, next)
+				}
+				return c.assignPlain(&Assign{s.At, s.Define, s.Names, []Expr{x}}, next)
+			})
+		}
+		return c.hoistAll(s.Values, func(c Ctx, es []Expr) Term {
+			return c.assignPlain(&Assign{s.At, s.Define, s.Names, es}, next)
+		})
+	}
+	if c.Owner && len(s.Values) == 1 && c.effectful(s.Values[0]) {
 		return c.assignEffect(s, next)
+	}
+	return c.assignPlain(s, next)
+}
+
+func (c Ctx) assignPlain(s *Assign, next func(Ctx) Term) Term {
+	if len(s.Values) != len(s.Names) {
+		fail(s.At, "%s, but one value", plural(len(s.Names), "variable"))
 	}
 	out := c
 	var vals []Term
 	for i, id := range s.Names {
 		if id.Name == "_" {
+			c.infer(s.Values[i])
 			fail(id.At, "_ isn't supported here")
 		}
 		v := c.target(id, s.Define)
+		value := s.Values[i]
+		if appended(value) != nil && !s.Define {
+			var known Ctx
+			known, value = c.appendTo(id, value)
+			out.Facts = append(out.Facts[:len(out.Facts):len(out.Facts)], known.Facts[len(c.Facts):]...)
+		}
+		v.New = isNew(s.Values[i]) || appended(s.Values[i]) != nil
 		var t Term
 		if s.Define {
 			v.ID = out.level()
-			t, v.Type = c.infer(s.Values[i])
+			t, v.Type = c.infer(value)
 		} else {
-			t = c.check(s.Values[i], v.Type)
+			t = c.check(value, v.Type)
 		}
 		vals = append(vals, t)
 		out = out.add(v, eval(c.Env, t))
@@ -161,7 +212,7 @@ func (c Ctx) target(id *Ident, define bool) Local {
 		if old >= 0 && c.Locals[old].ID >= c.Scope {
 			fail(id.At, "%s is already declared in this block, so use = instead", id.Name)
 		}
-		return Local{Name: id.Name}
+		return Local{Name: id.Name, At: id.At}
 	}
 	if old < 0 {
 		fail(id.At, "undefined variable: %s", id.Name)
@@ -169,7 +220,10 @@ func (c Ctx) target(id *Ident, define bool) Local {
 	if old < c.Literal {
 		fail(id.At, "a func literal can't change %s, which belongs to the function around it", id.Name)
 	}
-	return Local{Name: id.Name, Type: c.Locals[old].Type, ID: c.Locals[old].ID}
+	if l := c.Locals[old]; l.Borrow != "" {
+		fail(id.At, "%s is borrowed from the caller, so it has to stay the same slice", id.Name)
+	}
+	return Local{Name: id.Name, Type: c.Locals[old].Type, ID: c.Locals[old].ID, At: c.Locals[old].At}
 }
 
 // add puts one more variable in scope, with a known value.
@@ -189,24 +243,65 @@ func (c Ctx) current(id int) int {
 	}
 }
 
-// assigned lists the variables that = changes, anywhere inside.
-func assigned(list []Stmt) (ids []*Ident) {
+// assigned lists the variables that change, anywhere inside: by =, or because a call
+// may write to their elements. Those in params are declared around the list.
+func (c Ctx) assigned(list []Stmt, params ...string) []*Ident {
+	ids := assigned(list, params...)
+	visit(&Block{List: list}, func(n any) {
+		call, ok := n.(*Call)
+		if !ok || call.Bracket {
+			return
+		}
+		for k, a := range call.Args {
+			if x, ok := a.(*Ident); ok && c.borrows(call.Fn, k) == "owns" {
+				ids = append(ids, x)
+			}
+		}
+	})
+	return ids
+}
+
+func assigned(list []Stmt, params ...string) (ids []*Ident) {
+	declared := map[string]bool{}
+	for _, n := range params {
+		declared[n] = true
+	}
 	for _, s := range list {
 		switch s := s.(type) {
 		case *Assign:
-			if !s.Define {
-				ids = append(ids, s.Names...)
+			for _, id := range s.Names {
+				if !s.Define || declared[id.Name] { // x, err := also changes an err that is there
+					ids = append(ids, id)
+				}
+				declared[id.Name] = true
 			}
+		case *Var:
+			declared[s.Name.Name] = true
 		case *Store: // p.X = 1 changes p, unless p is a pointer
 			for x := s.Place; x != nil; {
 				switch v := x.(type) {
 				case *Sel:
 					x = v.X
 					continue
+				case *Call: // xs[i] = 1
+					x = v.Fn
+					continue
 				case *Ident:
+					if _, element := s.Place.(*Call); element {
+						ids = append(ids, &Ident{At: v.At, Name: v.Name})
+						break
+					}
 					ids = append(ids, &Ident{At: v.At, Name: v.Name, Inside: x != s.Place})
 				}
 				break
+			}
+		case *Do: // copy(xs, ys)
+			if call, ok := s.Call.(*Call); ok && !call.Bracket {
+				if f, ok := call.Fn.(*Ident); ok && f.Name == "copy" && len(call.Args) > 0 {
+					if x, ok := call.Args[0].(*Ident); ok {
+						ids = append(ids, x)
+					}
+				}
 			}
 		case *Block:
 			ids = append(ids, assigned(s.List)...)
@@ -233,7 +328,7 @@ func assigned(list []Stmt) (ids []*Ident) {
 
 // changes gives the IDs of the variables that a loop changes.
 func (c Ctx) changes(s *For) (vars []int) {
-	for _, id := range assigned([]Stmt{s}) {
+	for _, id := range c.assigned([]Stmt{s}) {
 		i := c.lookup(id.Name)
 		if i >= 0 && id.Inside && isPointer(c.Locals[i].Type) {
 			continue // the memory changes, and the pointer to it doesn't
@@ -265,6 +360,9 @@ func (c Ctx) loop(s *For, after func(Ctx) Term) Term {
 	for _, id := range vars {
 		l := c.Locals[c.current(id)]
 		top = top.add(l, top.fresh(l.Name))
+		if isSlice(l.Type) && keepsLength(s, l.Name) {
+			top = top.assume(prim("==", prim("len", top.Env[top.level()-1]), prim("len", c.Env[c.current(id)])), true)
+		}
 	}
 	// with gives the variables other values: those they have in some Ctx.
 	with := func(c2 Ctx) Env {
@@ -404,7 +502,7 @@ func (c Ctx) rangeLoop(s *Range, next func(Ctx) Term) Term {
 	if s.Key != nil && s.Key.Name != "_" {
 		key = s.Key
 	}
-	for _, a := range assigned(s.Loop.Body.List) {
+	for _, a := range c.assigned(s.Loop.Body.List) {
 		if a.Name == key.Name {
 			fail(a.At, "%s counts the rounds of a range loop, so it can't be changed here", a.Name)
 		}
@@ -412,7 +510,8 @@ func (c Ctx) rangeLoop(s *Range, next func(Ctx) Term) Term {
 	over := id("·over")
 	var end Expr = over
 	loop := *s.Loop
-	if _, ty := c.infer(s.Over); !equal(c.level(), ty, vInt) {
+	t, ty := c.peek(s.Over)
+	if !equal(c.level(), ty, vInt) {
 		if p, ok := ty.(VPrim); !ok || p.Op != "[]" {
 			fail(s.Over.Pos(), "range needs a slice or an int, but this has type %s", c.show(ty))
 		}
@@ -430,7 +529,7 @@ func (c Ctx) rangeLoop(s *Range, next func(Ctx) Term) Term {
 	} else if s.Value != nil {
 		fail(s.Value.At, "ranging over an int gives only one value")
 	}
-	loop.Init = &Assign{At: at, Define: true, Names: []*Ident{over, key}, Values: []Expr{s.Over, zero}}
+	loop.Init = &Assign{At: at, Define: true, Names: []*Ident{over, key}, Values: []Expr{&Known{s.Over.Pos(), eval(c.Env, t), ty}, zero}}
 	loop.Cond = bin(key, token.LSS, end)
 	loop.Post = &Assign{At: at, Names: []*Ident{key}, Values: []Expr{bin(key, token.ADD, &Num{at, 1})}}
 	loop.Invariants = append([]Expr{bin(bin(zero, token.LEQ, key), token.LAND,

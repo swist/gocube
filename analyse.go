@@ -55,7 +55,7 @@ func analyse(dir string, files []*source, taken map[string]bool) (a analysis) {
 	file := fset.AddFile(filepath.Join(dir, "package"), -1, len(src))
 	report := func(e *Error, soft bool) {
 		msg := e.Msg
-		if circle != nil {
+		if circle != nil && strings.HasPrefix(msg, "undefined") {
 			msg += fmt.Sprintf("\n%s and %s use each other's declarations, so that may be why", filepath.Base(circle[0].path), filepath.Base(circle[1].path))
 		}
 		a.problems = append(a.problems, problem{fset.Position(e.Pos), msg, soft})
@@ -75,10 +75,13 @@ func analyse(dir string, files []*source, taken map[string]bool) (a analysis) {
 	ck := newChecker()
 	ck.File = file
 	ck.Taken = taken
-	failed := map[string]bool{}
+	ck.growing(decls)
 	for _, d := range decls {
 		a.places = append(a.places, p.places(d, fset)...)
-		names := []string{d.Name}
+	}
+	failed := map[string]bool{}
+	for _, d := range usedFirst(decls, p.toks) {
+		names := []string{d.Name, shortName(d.Name)}
 		for _, c := range d.Cons {
 			names = append(names, c.Name)
 		}
@@ -103,6 +106,12 @@ func analyse(dir string, files []*source, taken map[string]bool) (a analysis) {
 		for _, n := range names {
 			failed[n] = true
 			delete(ck.Globals, n)
+		}
+	}
+	// Funcs only rely on each other's contracts, so each body can have its own error.
+	for _, body := range ck.Bodies {
+		if e := try(body); e != nil {
+			report(e, false)
 		}
 	}
 	if len(a.problems) > 0 {
@@ -143,7 +152,7 @@ func (p *parser) places(d *Decl, fset *token.FileSet) []place {
 		}
 	}
 	doc := p.docAbove(d.At)
-	out := []place{{fset.Position(p.toks[d.NameTok].pos), d.Name, d.Kind, text(d.At, end), doc, false}}
+	out := []place{{fset.Position(p.toks[d.NameTok].pos), shortName(d.Name), d.Kind, text(d.At, end), doc, false}}
 	for _, c := range d.Cons {
 		s := text(c.At, p.toks[d.Last].pos)
 		for i := d.NameTok; i < d.Last; i++ { // up to the end of its line
@@ -156,6 +165,9 @@ func (p *parser) places(d *Decl, fset *token.FileSet) []place {
 	}
 	return out
 }
+
+// shortName leaves out what is in front of a dot: the type of a method, or a package.
+func shortName(name string) string { return name[strings.LastIndex(name, ".")+1:] }
 
 // docAbove reads the // lines directly above pos.
 func (p *parser) docAbove(pos token.Pos) string {

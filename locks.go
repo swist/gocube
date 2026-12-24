@@ -20,16 +20,22 @@ package main
 //
 // In papers, shared(c) is is_lock(c, R), where R is what the lock guards.
 
-import "go/token"
+import (
+	"go/token"
+	"slices"
+)
 
 var mutexType = VPrim{Op: "sync.Mutex"}
 
 // share is something that we may lock.
-type share struct{ Ptr, Type Value }
+type share struct {
+	Ptr, Type Value
+	Unless    Value // if this is true, we may not after all
+}
 
 func isMutex(ty Value) bool {
 	p, ok := ty.(VPrim)
-	return ok && p.Op == mutexType.Op
+	return ok && (p.Op == mutexType.Op || p.Op == "sync.RWMutex")
 }
 
 func hasMutex(ty Value) bool { return mutexOf(ty) != "" }
@@ -58,15 +64,15 @@ func (c Ctx) plainField(e *Sel, x Term, data VData) (Term, Value) {
 	return t, ty
 }
 
-func (c Ctx) share(ptr, ty Value) Ctx {
+func (c Ctx) share(ptr, ty, unless Value) Ctx {
 	n := len(c.Shared)
-	c.Shared = append(c.Shared[:n:n], share{ptr, ty})
+	c.Shared = append(c.Shared[:n:n], share{ptr, ty, unless})
 	return c
 }
 
 func (c Ctx) isShared(ptr Value) (share, bool) {
 	for _, s := range c.Shared {
-		if equal(c.level(), s.Ptr, ptr) || c.proves(prim("same", s.Ptr, ptr)) {
+		if (equal(c.level(), s.Ptr, ptr) || c.proves(prim("same", s.Ptr, ptr))) && (s.Unless == nil || c.proves(negate(s.Unless))) {
 			return s, true
 		}
 	}
@@ -83,18 +89,29 @@ func (c Ctx) among(list []cell, m cell) bool {
 	return false
 }
 
-// newShared makes a struct with a mutex. From the start, it has to be locked.
-func (c Ctx) newShared(elem, ty Value, then func(Ctx, Term, Value) Term) Term {
+// mustUnlock reports whether m is there because of a lock.
+func (m cell) mustUnlock() bool {
+	return hasMutex(m.Type) && (!m.Read || m.Locked.IsValid())
+}
+
+// newShared makes a struct with a mutex. From the start, it has to be locked. So
+// what it requires has to be true from the start too.
+func (c Ctx) newShared(at token.Pos, v, elem, ty Value, then func(Ctx, Term, Value) Term) Term {
 	out := c.hidden("&"+c.show(elem), ty)
 	p := out.Env[c.level()]
 	out = out.assume(prim("same", p, null(ty)), false)
 	for _, s := range c.Shared {
-		out = out.assume(prim("same", p, s.Ptr), false)
+		out = out.assume(either(s.Unless, negate(prim("same", p, s.Ptr))), true)
 	}
 	for _, m := range c.Held {
-		out = out.assume(prim("same", p, m.Ptr), false)
+		out = out.assume(either(m.Unless, negate(prim("same", p, m.Ptr))), true)
 	}
-	return then(out.share(p, elem), out.quote(p), ty)
+	out = out.hold(cell{Ptr: p, Val: v, Type: elem})
+	i := len(out.Held) - 1
+	id := out.Held[i].ID
+	out = out.close(i, at, "what "+c.show(elem)+" requires", c.show(elem), nil)
+	out.Held = slices.DeleteFunc(append([]cell(nil), out.Held...), func(m cell) bool { return m.ID == id })
+	return then(out.share(p, elem, nil), out.quote(p), ty)
 }
 
 // mutexCall handles c.mu.Lock() and c.mu.Unlock(). For other calls it returns nil.
@@ -104,11 +121,19 @@ func (c Ctx) mutexCall(e Expr, next func(Ctx) Term) Term {
 	case "":
 		return nil
 	case "Lock":
-		return next(c.lock(at, ptr, elem))
+		return next(c.lock(at, ptr, elem, false))
 	case "Unlock":
-		return next(c.unlock(at, ptr, elem))
+		return next(c.unlock(at, ptr, elem, false))
+	case "RLock", "RUnlock":
+		if !elem.(VData).D.RW {
+			fail(at, "%s needs a sync.RWMutex", name)
+		}
+		if name == "RLock" {
+			return next(c.lock(at, ptr, elem, true))
+		}
+		return next(c.unlock(at, ptr, elem, true))
 	}
-	fail(at, "a mutex has no %s here, only Lock and Unlock", name)
+	fail(at, "a mutex has no %s here, only Lock and Unlock, and RLock and RUnlock for a sync.RWMutex", name)
 	return nil
 }
 
@@ -136,7 +161,18 @@ func (c Ctx) mutexMethod(e Expr) (name string, at token.Pos, ptr, elem Value) {
 	return method.Name, method.At, eval(c.Env, t), ty.(VPrim).Args[0]
 }
 
-func (c Ctx) lock(at token.Pos, ptr, elem Value) Ctx {
+// isMutexField reports whether e is the mutex of a struct, as in l.mu.
+func (c Ctx) isMutexField(e *Sel) bool {
+	found := false
+	c.Uses = nil
+	try(func() {
+		_, ty := c.peek(e.X)
+		found = isPointer(ty) && mutexOf(ty.(VPrim).Args[0]) == e.Name
+	})
+	return found
+}
+
+func (c Ctx) lock(at token.Pos, ptr, elem Value, read bool) Ctx {
 	mu := c.show(ptr) + "." + mutexOf(elem)
 	if i := c.find(ptr); i >= 0 {
 		m := c.Held[i]
@@ -145,12 +181,14 @@ func (c Ctx) lock(at token.Pos, ptr, elem Value) Ctx {
 		}
 		// The code around this goroutine has it, and we wait until it doesn't.
 		c.Held = append(append([]cell(nil), c.Held[:i]...), c.Held[i+1:]...)
+		c = c.withoutParts(m.ID)
 	} else if _, ok := c.isShared(ptr); !ok {
 		fail(at, "can't prove that %s is ready to be locked. Say so with requires shared(%s)", mu, c.show(ptr))
 	}
 	c.locks(ptr, at)
 	c = c.hidden("("+c.show(ptr)+" when locked)", elem)
-	return c.hold(cell{Ptr: ptr, Val: c.Env[c.level()-1], Type: elem, Locked: at})
+	c = c.hold(cell{Ptr: ptr, Val: c.Env[c.level()-1], Type: elem, Locked: at, Read: read})
+	return c.open(c.Held[len(c.Held)-1], "", nil)
 }
 
 func (c Ctx) lockedOn(m cell) string {
@@ -160,7 +198,7 @@ func (c Ctx) lockedOn(m cell) string {
 	return ", since it was locked" + c.onLine(m.Locked)
 }
 
-func (c Ctx) unlock(at token.Pos, ptr, elem Value) Ctx {
+func (c Ctx) unlock(at token.Pos, ptr, elem Value, read bool) Ctx {
 	i := c.find(ptr)
 	mu := c.show(ptr) + "." + mutexOf(elem)
 	if i < 0 {
@@ -177,16 +215,30 @@ func (c Ctx) unlock(at token.Pos, ptr, elem Value) Ctx {
 		fail(at, "%s isn't locked here, and unlocking it would crash the program%s", mu, why)
 	}
 	m := c.Held[i]
-	if m.Read {
+	if m.Read && !m.Locked.IsValid() {
 		fail(at, "this func may only read %s, so it can't unlock it", c.show(ptr))
+	}
+	if m.Read != read {
+		fail(at, "%s was locked with %s%s, so this is the wrong way to unlock it", mu, map[bool]string{false: "Lock", true: "RLock"}[m.Read], c.onLine(m.Locked))
 	}
 	if len(m.Readers) > 0 {
 		c.race(at, m, "can't unlock "+mu+" here")
 	}
-	c.used(m, true)
+	c.used(m, !read)
+	if read {
+		for _, x := range c.Held {
+			if x.Parent == m.ID && len(x.Readers) > 0 {
+				c.race(at, x, "can't unlock "+mu+" here")
+			}
+		}
+		c = c.withoutParts(m.ID)
+	} else {
+		c = c.close(i, at, "what "+c.show(elem)+" requires, before this unlocks it", "Unlock", nil)
+		i = c.find(ptr)
+	}
 	c.Held = append(append([]cell(nil), c.Held[:i]...), c.Held[i+1:]...)
 	c.Gone = append(c.Gone[:len(c.Gone):len(c.Gone)], gone{ptr: ptr, at: at, unlocked: true})
-	return c.share(ptr, elem)
+	return c.share(ptr, elem, nil)
 }
 
 // mayLock proves shared(ptr) for a func that is called.
@@ -228,11 +280,11 @@ func (c Ctx) stillLocked(at token.Pos, m cell) {
 // deferUnlock handles defer c.mu.Unlock().
 func (c Ctx) deferUnlock(s *Defer, next func(Ctx) Term) Term {
 	name, at, ptr, _ := c.mutexMethod(s.Call)
-	if name != "Unlock" {
+	if name != "Unlock" && name != "RUnlock" {
 		fail(s.At, "defer only works for unlocking, for now: defer c.mu.Unlock()")
 	}
 	n := len(c.Deferred)
-	c.Deferred = append(c.Deferred[:n:n], gone{ptr: ptr, at: at})
+	c.Deferred = append(c.Deferred[:n:n], gone{ptr: ptr, at: at, read: name == "RUnlock"})
 	return next(c)
 }
 
@@ -244,7 +296,7 @@ func (c Ctx) runDeferred(at token.Pos) Ctx {
 		if j < 0 {
 			fail(d.at, "this unlocks something that isn't locked any more when the func ends")
 		}
-		c = c.unlock(d.at, d.ptr, c.Held[j].Type)
+		c = c.unlock(d.at, d.ptr, c.Held[j].Type, d.read)
 	}
 	c.Deferred = nil
 	return c

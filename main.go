@@ -66,8 +66,12 @@ func pass(name string, src []byte, taken map[string]bool, again bool) (decls []*
 	if again { // it passed once already
 		note = "with its type arguments written out, this fails, which is a bug in gocube: "
 	}
-	for _, d := range decls {
+	ck.growing(decls)
+	for _, d := range usedFirst(decls, p.toks) {
 		ck.decl(d)
+	}
+	for _, body := range ck.Bodies {
+		body()
 	}
 	note = ""
 	if len(ck.Missing) > 0 {
@@ -87,6 +91,44 @@ func pass(name string, src []byte, taken map[string]bool, again bool) (decls []*
 		pieces[0].text += buildFunc
 	}
 	return decls, joinFiles(pieces), nil, nil
+}
+
+// usedFirst puts declarations after the ones that they use, as Go doesn't mind the
+// order. Those that use each other stay as they are, and then only the bodies of
+// checked funcs can do that.
+func usedFirst(decls []*Decl, toks []tok) (out []*Decl) {
+	names := map[string][]*Decl{}
+	for _, d := range decls {
+		short := shortName(d.Name)
+		names[short] = append(names[short], d)
+	}
+	seen := map[*Decl]bool{}
+	var add func(d *Decl)
+	add = func(d *Decl) {
+		if seen[d] {
+			return
+		}
+		seen[d] = true
+		for i := d.First; i < d.Last; i++ {
+			if toks[i].kind != token.IDENT {
+				continue
+			}
+			for _, u := range names[toks[i].lit] {
+				if after := toks[max(i-1, 0)].kind == token.PERIOD; after && !u.Method && u.Kind != "trusted" {
+					continue // a field
+				}
+				if u.Kind == "checked" {
+					continue // only bodies can use it, and those come last
+				}
+				add(u)
+			}
+		}
+		out = append(out, d)
+	}
+	for _, d := range decls {
+		add(d)
+	}
+	return out
 }
 
 // checkErased makes sure the output is Go, and that the unchecked part of the
@@ -118,7 +160,7 @@ func checkErased(name string, out []byte, build, sync bool) error {
 func checkSync(name string, f *ast.File) error {
 	used, imported := false, false
 	ast.Inspect(f, func(n ast.Node) bool {
-		if s, ok := n.(*ast.SelectorExpr); ok && (s.Sel.Name == "WaitGroup" || s.Sel.Name == "Mutex") {
+		if s, ok := n.(*ast.SelectorExpr); ok && (s.Sel.Name == "WaitGroup" || s.Sel.Name == "Mutex" || s.Sel.Name == "RWMutex") {
 			id, ok := s.X.(*ast.Ident)
 			used = used || ok && id.Name == "sync"
 		}

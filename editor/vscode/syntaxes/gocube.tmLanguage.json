@@ -16,12 +16,12 @@
           "match": "^\\s*(data)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
           "captures": { "1": { "name": "keyword.other.gocube" }, "2": { "name": "entity.name.type.gocube" } }
         },
-        { "match": "^\\s*(pure|checked)(?=\\s+(func|type|var)\\b)", "captures": { "1": { "name": "keyword.other.gocube" } } },
-        { "match": "^\\s*(requires|ensures|preserves|invariant|decreases)(?=\\s)", "captures": { "1": { "name": "keyword.other.gocube" } } },
+        { "match": "^\\s*(pure|checked|trusted(?:\\s+pure)?)(?=\\s+(func|type|var)\\b)", "captures": { "1": { "name": "keyword.other.gocube" } } },
+        { "match": "^\\s*(requires|ensures|preserves|invariant|decreases|assert)(?=\\s)", "captures": { "1": { "name": "keyword.other.gocube" } } },
         { "match": "\\bproof(?=\\s*[\\[(])", "name": "keyword.other.gocube" },
         { "match": "(?<!\\.)\\b(Interval|Path)\\b", "name": "support.type.gocube" },
         {
-          "match": "(?<!\\.)\\b(Transport|CloseBox|When|PathFromConversion|ByArithmetic|Build|owns|reads|old)(?=\\s*[\\[(])",
+          "match": "(?<!\\.)\\b(Transport|CloseBox|When|PathFromConversion|ByArithmetic|Build|owns|reads|shared|old)(?=\\s*[\\[(])",
           "name": "support.function.gocube"
         }
       ]

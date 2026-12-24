@@ -9,9 +9,13 @@ package main
 // contradiction in every case.
 
 import (
+	"fmt"
 	"go/token"
+	"maps"
 	"math/big"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -36,24 +40,159 @@ func (c Ctx) mustProve(pos token.Pos, what string, goal Value) {
 		return
 	}
 	var known []string
-	for _, f := range c.Facts {
+	facts := c.Facts[min(len(c.Axioms), len(c.Facts)):]
+	about := facts
+	if len(facts) > 12 { // too much to read, so only show what could matter
+		for _, near := range c.relevant(facts, goal) {
+			if about = near; len(near) > 0 {
+				break
+			}
+		}
+	}
+	for _, f := range about {
 		v := f.V
 		if !f.Is {
 			v = negate(v)
 		}
-		if s := c.show(v); !slices.Contains(known, s) {
+		if s := c.show(v); s != "true" && !slices.Contains(known, s) {
 			known = append(known, s)
 		}
 	}
 	if known == nil {
 		known = []string{"nothing"}
 	}
+	if n := len(facts) - len(about); n > 0 {
+		known = append(known, fmt.Sprintf("and %s about other things", plural(n, "fact")))
+	}
 	fail(pos, "can't prove %s\n    need  %s\n    know  %s", what, c.show(goal), strings.Join(known, "\n          "))
 }
 
 func (c Ctx) proves(goal Value) bool {
-	todo := append(append([]Fact(nil), c.Facts...), *c.Learned...)
-	todo = append(todo, Fact{goal, false})
+	if l, ok := goal.(VLit); ok && l.V == true {
+		return true
+	}
+	// The same question comes up often, because every look at p.X has to find p.
+	k := asked{n: len(c.Facts), learned: c.Learned, m: len(*c.Learned), level: c.level()}
+	if k.n > 0 {
+		k.last = &c.Facts[k.n-1]
+	}
+	for _, a := range c.Answers[k] {
+		if equal(c.level(), a.V, goal) {
+			return a.Is
+		}
+	}
+	yes := c.work(goal)
+	c.Answers[k] = append(c.Answers[k], Fact{goal, yes})
+	return yes
+}
+
+// asked says what was known when something had to be proved. Facts are never changed,
+// only added, so the place of the last one says which they are.
+type asked struct {
+	last    *Fact
+	learned *[]Fact
+	n, m    int
+	level   int
+}
+
+func (c Ctx) work(goal Value) bool {
+	facts := append(append([]Fact(nil), c.Facts...), *c.Learned...)
+	// Most of what is known has nothing to do with the goal. So first try only what
+	// is about the same unknowns, and then what is about the unknowns in that.
+	if len(facts) > 8 {
+		for _, some := range c.relevant(facts, goal) {
+			if len(some) < len(facts) && c.follows(some, goal) {
+				return true
+			}
+		}
+	}
+	return c.follows(facts, goal)
+}
+
+// relevant lists the facts that share an unknown with the goal, then also those
+// that share one with these, and so on.
+func (c Ctx) relevant(facts []Fact, goal Value) (out [][]Fact) {
+	near := map[string]bool{}
+	unknownsIn(goal, near)
+	used := make([]bool, len(facts))
+	for range 3 {
+		more := map[string]bool{}
+		for i, f := range facts {
+			if used[i] {
+				continue
+			}
+			in := map[string]bool{}
+			unknownsIn(f.V, in)
+			for k := range in {
+				if near[k] {
+					used[i] = true
+					maps.Copy(more, in)
+					break
+				}
+			}
+		}
+		if len(more) == 0 {
+			break
+		}
+		var some []Fact
+		for i, f := range facts {
+			if used[i] {
+				some = append(some, f)
+			}
+		}
+		out = append(out, some)
+		maps.Copy(near, more)
+	}
+	return out
+}
+
+// unknownsIn adds a name to the set for each unknown in v. A field of an unknown
+// struct counts as one of its own.
+func unknownsIn(v Value, set map[string]bool) {
+	switch v := v.(type) {
+	case VVar:
+		set[strconv.Itoa(v.Level)] = true
+	case VPrim:
+		if len(v.Args) == 0 && strings.HasPrefix(v.Op, opaque) {
+			set[v.Op] = true
+		}
+		for _, a := range v.Args {
+			unknownsIn(a, set)
+		}
+	case VIf:
+		unknownsIn(v.Cond, set)
+		unknownsIn(v.Then, set)
+		unknownsIn(v.Else, set)
+	case VCon:
+		for _, a := range v.Args {
+			unknownsIn(a, set)
+		}
+	case VApp:
+		unknownsIn(v.Fn, set)
+		unknownsIn(v.Arg, set)
+	case VLam:
+		unknownsIn(v.Body(VVar{1 << 30, "x"}), set)
+	case VElim:
+		path := ""
+		var x Value = v
+		for {
+			e, ok := x.(VElim)
+			if !ok || e.Field == 0 {
+				break
+			}
+			path, x = "."+strconv.Itoa(e.Field)+path, e.X
+		}
+		if root, ok := x.(VVar); ok {
+			set[strconv.Itoa(root.Level)+path] = true
+			return
+		}
+		unknownsIn(v.X, set)
+	}
+}
+
+// follows does the work for proves.
+func (c Ctx) follows(facts []Fact, goal Value) bool {
+	todo := append(facts[:len(facts):len(facts)], Fact{goal, false})
 	// int has 32 or 64 bits depending on the machine: it must hold on both.
 	for _, bits := range []uint{32, 64} {
 		cases := 5000
@@ -95,6 +234,7 @@ func refute(level int, todo, atoms []Fact, bits uint, cases *int) bool {
 	}
 	todo = append([]Fact(nil), todo...)
 	atoms = atoms[:len(atoms):len(atoms)]
+	old := len(atoms) // these don't contradict each other, as was found before
 	var split []Fact
 	// A struct that an atom mentions meets what its type requires. Only atoms
 	// count: under a condition that is false, xs[i] may not be there at all.
@@ -108,6 +248,39 @@ func refute(level int, todo, atoms []Fact, bits uint, cases *int) bool {
 	}
 	add := func(f Fact) {
 		atoms = append(atoms, f)
+		if p, ok := f.V.(VPrim); ok && f.Is && p.Op == "same" { // equal slices have equal lengths
+			for k, x := range p.Args {
+				if !stuck(x) || occurs(level, x, p.Args[1-k]) {
+					continue
+				}
+				// Everywhere else, one takes the place of the other.
+				swap := func(fs []Fact) (same, changed []Fact) {
+					for _, f := range fs {
+						if occurs(level, x, f.V) {
+							changed = append(changed, Fact{exchange(level, f.V, x, p.Args[1-k]), f.Is})
+						} else {
+							same = append(same, f)
+						}
+					}
+					return same, changed
+				}
+				var a, b, c []Fact
+				before, _ := swap(atoms[:old])
+				old = len(before)
+				atoms, a = swap(atoms[:len(atoms)-1])
+				todo, b = swap(todo)
+				split, c = swap(split)
+				todo = append(append(append(todo, a...), b...), c...)
+				atoms = append(atoms, f)
+				break
+			}
+			for k, x := range p.Args {
+				if b, ok := x.(VPrim); ok && b.Op == "build" {
+					n := prim("len", b)
+					todo = append(todo, Fact{prim("<=", VLit{int64(0)}, n), true}, Fact{prim("==", prim("len", p.Args[1-k]), n), true})
+				}
+			}
+		}
 		n := len(known)
 		if n < 100 {
 			known = structsIn(level, f.V, known)
@@ -160,11 +333,11 @@ func refute(level int, todo, atoms []Fact, bits uint, cases *int) bool {
 			add(f)
 		}
 	}
-	if conflict(level, atoms, bits) {
+	if conflict(level, atoms, old, bits) {
 		return true
 	}
 	if len(split) == 0 {
-		return false
+		return linearConflict(level, atoms, bits)
 	}
 	var one, two []Fact
 	switch f := split[0]; v := f.V.(type) {
@@ -178,6 +351,85 @@ func refute(level int, todo, atoms []Fact, bits uint, cases *int) bool {
 	}
 	return refute(level, append(one, split[1:]...), atoms, bits, cases) &&
 		refute(level, append(two, split[1:]...), atoms, bits, cases)
+}
+
+// stuck reports whether v is an unknown, or a part of one.
+func stuck(v Value) bool {
+	switch v := v.(type) {
+	case VVar:
+		return true
+	case VElim:
+		return v.D.Struct
+	case VPrim:
+		return v.Op == "at"
+	}
+	return false
+}
+
+// occurs reports whether x is somewhere in v. Like exchange, it doesn't look into
+// everything, which only means that less can be proved.
+func occurs(level int, x, v Value) bool {
+	switch u := v.(type) {
+	case VPrim:
+		for _, a := range u.Args {
+			if occurs(level, x, a) {
+				return true
+			}
+		}
+		if u.Op != "at" {
+			return false
+		}
+	case VIf:
+		return occurs(level, x, u.Cond) || occurs(level, x, u.Then) || occurs(level, x, u.Else)
+	case VCon:
+		for _, a := range u.Args {
+			if occurs(level, x, a) {
+				return true
+			}
+		}
+		return false
+	case VElim:
+		if !u.D.Struct {
+			return false
+		}
+		if occurs(level, x, u.X) {
+			return true
+		}
+	case VVar:
+	default:
+		return false
+	}
+	return reflect.TypeOf(x) == reflect.TypeOf(v) && equal(level, x, v)
+}
+
+// exchange puts y in the place of x in v.
+func exchange(level int, v, x, y Value) Value {
+	if !occurs(level, x, v) {
+		return v
+	}
+	each := func(vs []Value) []Value {
+		out := make([]Value, len(vs))
+		for i, v := range vs {
+			out[i] = exchange(level, v, x, y)
+		}
+		return out
+	}
+	if reflect.TypeOf(x) == reflect.TypeOf(v) && equal(level, x, v) {
+		return y
+	}
+	switch v := v.(type) {
+	case VPrim:
+		return prim(v.Op, each(v.Args)...)
+	case VIf:
+		return choose(exchange(level, v.Cond, x, y),
+			func() Value { return exchange(level, v.Then, x, y) }, func() Value { return exchange(level, v.Else, x, y) })
+	case VCon:
+		v.Args = each(v.Args)
+		return v
+	case VElim:
+		return elim(v, exchange(level, v.X, x, y))
+	}
+	return v
 }
 
 // differencesIn adds the terms x - y in v to known, except where y is a constant.
@@ -281,14 +533,32 @@ type arith struct {
 	lo, hi *big.Int
 }
 
-func conflict(level int, atoms []Fact, bits uint) bool {
+// conflict looks for a contradiction among the atoms. There is none among the first
+// old ones.
+func conflict(level int, atoms []Fact, old int, bits uint) bool {
+	compares, aliases := false, false
+	for i, f := range atoms[old:] {
+		if p, ok := f.V.(VPrim); ok && (p.Op == "<" || p.Op == "<=" || p.Op == "==") {
+			compares = true
+			continue
+		} else if ok && p.Op == "same" {
+			aliases = true
+		}
+		for _, g := range atoms[:old+i] {
+			if f.Is != g.Is && equal(level, f.V, g.V) {
+				return true
+			}
+		}
+	}
+	return aliases && aliasConflict(level, atoms) || compares && compareConflict(level, atoms, bits)
+}
+
+// compareConflict looks at the comparisons among the atoms.
+func compareConflict(level int, atoms []Fact, bits uint) bool {
 	one := big.NewInt(1)
 	half := new(big.Int).Lsh(one, bits-1)
-	if aliasConflict(level, atoms) {
-		return true
-	}
 	a := &arith{level: level, lo: new(big.Int).Neg(half), hi: new(big.Int).Sub(half, one)}
-	for i, f := range atoms {
+	for _, f := range atoms {
 		if p, ok := f.V.(VPrim); ok && (p.Op == "<" || p.Op == "<=" || p.Op == "==") {
 			x, y := p.Args[0], p.Args[1]
 			switch {
@@ -304,24 +574,16 @@ func conflict(level int, atoms []Fact, bits uint) bool {
 			default: // not x <= y
 				a.leq(y, x, -1)
 			}
-			continue
-		}
-		for _, g := range atoms[:i] {
-			if f.Is != g.Is && equal(level, f.V, g.V) {
-				return true
-			}
 		}
 	}
-	if len(a.sums) > 16 {
-		return false // too many cases: give up, which is always safe
-	}
-	return a.impossible(a.bounds, a.sums, new(big.Int).Lsh(one, bits))
+	// With too many cases it gives up, which is always safe.
+	return len(a.sums) <= 16 && a.impossible(a.bounds, a.sums, new(big.Int).Lsh(one, bits))
 }
 
 // aliasConflict looks for pointers that are different, and yet the same according
 // to the other atoms.
 func aliasConflict(level int, atoms []Fact) bool {
-	var groups [][]Value
+	var groups [][]Value // each has values that are the same
 	find := func(v Value) int {
 		for i, g := range groups {
 			for _, w := range g {
@@ -330,8 +592,7 @@ func aliasConflict(level int, atoms []Fact) bool {
 				}
 			}
 		}
-		groups = append(groups, []Value{v})
-		return len(groups) - 1
+		return -1
 	}
 	each := func(is bool, f func(x, y Value)) {
 		for _, a := range atoms {
@@ -341,13 +602,26 @@ func aliasConflict(level int, atoms []Fact) bool {
 		}
 	}
 	each(true, func(x, y Value) {
-		if i, j := find(x), find(y); i != j {
+		var place [2]int
+		for k, v := range []Value{x, y} {
+			if place[k] = find(v); place[k] < 0 {
+				groups = append(groups, []Value{v})
+				place[k] = len(groups) - 1
+			}
+		}
+		if i, j := place[0], place[1]; i != j {
 			groups[i] = append(groups[i], groups[j]...)
 			groups[j] = nil
 		}
 	})
 	bad := false
-	each(false, func(x, y Value) { bad = bad || find(x) == find(y) })
+	each(false, func(x, y Value) {
+		if bad {
+			return
+		}
+		i := find(x)
+		bad = i >= 0 && i == find(y) || i < 0 && equal(level, x, y)
+	})
 	return bad
 }
 

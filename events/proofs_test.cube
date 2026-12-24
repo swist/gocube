@@ -1,0 +1,45 @@
+package events
+
+import "context"
+
+// What goes in comes out, and it's the same data.
+checked func appendThenGet(ctx context.Context, l *Log, data []byte) (e Event, err error)
+	preserves owns(l)
+	requires reads(data)
+	ensures err != nil || e.Data == data
+{
+	number, err := l.append(ctx, data)
+	if err != nil {
+		return Event{}, err
+	}
+	return l.get(ctx, number)
+}
+
+// It can only fail for one of the reasons that you'd expect.
+checked func getAfterAppend(ctx context.Context, l *Log, data []byte)
+	preserves owns(l)
+	requires reads(data)
+{
+	number, err := l.append(ctx, data)
+	if err != nil {
+		return
+	}
+	_, err = l.get(ctx, number)
+	assert err == nil || isDone(err)
+}
+
+// A later append doesn't touch an earlier event.
+checked func appendTwice(ctx context.Context, l *Log, a, b []byte) (e Event, err error)
+	preserves owns(l)
+	requires reads(a) && reads(b)
+	ensures err != nil || e.Data == a
+{
+	number, err := l.append(ctx, a)
+	if err != nil {
+		return Event{}, err
+	}
+	if _, err := l.append(ctx, b); err != nil {
+		return Event{}, err
+	}
+	return l.get(ctx, number)
+}

@@ -15,7 +15,10 @@ package main
 // and two structs are equal if their fields are. The hidden proof needs no
 // comparing, because two proofs that a bool is true are always equal.
 
-import "go/token"
+import (
+	"go/token"
+	"strings"
+)
 
 // plain reports whether a struct is ordinary data. Without a requires, one that
 // holds proofs or functions is a bundle, which exists only at compile time.
@@ -82,14 +85,36 @@ func (ck *Checker) structure(d *Decl) {
 				fail(f.At, "a struct can only have one mutex for now, because it guards all the other fields")
 			}
 			data.Mutex = f.Name
+			data.RW = eval(c.Env, t).(VPrim).Op == "sync.RWMutex"
 		}
 		in = in.bind(f.Name, eval(c.Env, t))
 	}
 	data.Cons = []*DataCon{con}
-	for _, r := range d.Requires {
+	facts := d.Requires
+	if owning(facts) || data.Mutex != "" && n == 0 {
+		if n > 0 {
+			fail(d.At, "a struct with type parameters can't say what it owns yet")
+		}
+		facts = nil
+		for _, r := range conjuncts(d.Requires) {
+			// What is only about the fields themselves always holds. The rest is
+			// about memory, and holds whenever somebody else gets the struct. So does
+			// everything in a struct with a mutex: nobody else can look before Unlock.
+			if owning([]Expr{r}) || data.Mutex != "" || try(func() { in.check(r, vBool) }) != nil {
+				data.Guards = append(data.Guards, r)
+			} else {
+				facts = append(facts, r)
+			}
+		}
+	}
+	for _, r := range facts {
 		t := in.check(r, vBool)
 		data.Requires = append(data.Requires, t)
 		in = in.assume(eval(in.Env, t), true)
+	}
+	if len(data.Guards) > 0 {
+		in.Owner, in.Spec = true, true
+		in.give(data.Guards, "") // does it make sense?
 	}
 	var typ, val Term = TUniv{0}, TData{data, self}
 	for i := n - 1; i >= 0; i-- {
@@ -102,6 +127,12 @@ func (ck *Checker) structure(d *Decl) {
 // structLit checks Slot{Length: 3, Index: 1}.
 func (c Ctx) structLit(e *StructLit) (Term, Value) {
 	t, _ := c.infer(e.Type)
+	if p, ok := eval(c.Env, t).(VPrim); ok && strings.HasPrefix(p.Op, opaque) {
+		if len(e.Values) > 0 {
+			fail(e.Pos(), "%s is trusted, so its fields aren't known here. Only %s{} works", c.show(p), c.show(p))
+		}
+		return c.quote(c.zero(p)), p
+	}
 	data, ok := eval(c.Env, t).(VData)
 	if !ok || !data.D.Struct {
 		fail(e.Pos(), "this isn't a struct declared above with pure type")
@@ -109,7 +140,7 @@ func (c Ctx) structLit(e *StructLit) (Term, Value) {
 	d := data.D
 	values := make([]Expr, len(d.Names))
 	if len(e.Names) == 0 {
-		if len(e.Values) != len(d.Names) {
+		if len(e.Values) != len(d.Names) && len(e.Values) > 0 {
 			fail(e.Pos(), "%s has %s, not %d. In checked code, give all of them", d.Name, plural(len(d.Names), "field"), len(e.Values))
 		}
 		copy(values, e.Values)
@@ -131,7 +162,15 @@ func (c Ctx) structLit(e *StructLit) (Term, Value) {
 			continue
 		}
 		if v == nil {
-			fail(e.End, "%s is missing. Go would make it zero, but in checked code you have to say so", d.Names[k])
+			z := c.zero(eval(data.Args, d.Cons[0].Fields[k]))
+			if z == nil {
+				fail(e.End, "%s is missing, and its zero value isn't allowed or not known here", d.Names[k])
+			}
+			args[k] = c.quote(z)
+			continue
+		}
+		if c.Grows[d.Names[k]] && isSlice(eval(data.Args, d.Cons[0].Fields[k])) && !c.Spec && !isNew(v) {
+			fail(v.Pos(), "%s grows with append, so it has to start with a slice of its own: make(...)", d.Names[k])
 		}
 		args[k] = c.check(v, eval(data.Args, d.Cons[0].Fields[k]))
 	}
@@ -169,6 +208,7 @@ func structField(d *Data, args []Value, k int, x Value) Value {
 		D:      d,
 		Motive: VLam{"x", func(Value) Value { return eval(args, d.Cons[0].Fields[k]) }},
 		Cases:  []Value{eval(nil, pick(d, k))},
+		Field:  k + 1,
 		Params: args,
 	}, x)
 }
@@ -201,6 +241,7 @@ func (c Ctx) structField(e *Sel, x Term, data VData) (Term, Value) {
 		D:      data.D,
 		Motive: TLam{"x", quote(c.level()+1, ty)},
 		Cases:  []Term{pick(data.D, k)},
+		Field:  k + 1,
 		X:      x,
 		Params: quoteAll(c.level(), data.Args),
 	}, ty

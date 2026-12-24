@@ -169,7 +169,7 @@ proof G(x int) func(int, int) int { return F }`, "must be called directly"},
 		{"inner variable is gone", `pure func F(n int) int { if n > 0 { t := 1; n = t }; return t }`, "undefined"},
 		{"declared twice", `pure func F(n int) int { n := 1; return n }`, "already declared"},
 		{"no return", `pure func F(n int) int { n++ }`, "without a return"},
-		{"element assignment", `pure func F(xs []int) int requires len(xs) > 0 { xs[0] = 1; return 0 }`, "elements of a slice"},
+		{"element assignment", `pure func F(xs []int) int requires len(xs) > 0 { xs[0] = 1; return 0 }`, "others may have it"},
 		{"ensures after a caller broke requires", `pure func F(n int) int requires n > 0 ensures result > 0 { return n }
 pure func G(n int) int ensures n > 0 { if n > 5 { return F(n) }; return n }`, "what is ensured"},
 		{"blank is not a name", `pure func P[A any](_ A) A { return _ }`, "undefined"},

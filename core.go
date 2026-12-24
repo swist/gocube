@@ -92,6 +92,7 @@ type (
 		Cases  []Term
 		X      Term
 		Params []Term // for a field of a struct: the struct's type arguments
+		Field  int    // and which one it is, counted from 1
 	}
 )
 
@@ -159,6 +160,7 @@ type (
 		Cases  []Value
 		X      Value
 		Params []Value
+		Field  int
 	}
 
 	VLoop struct { // stuck: not all of Args are here, or Cond isn't known yet
@@ -181,6 +183,8 @@ type Data struct {
 	Names    []string // of its fields
 	Requires []Term   // conditions on its type parameters and fields
 	Mutex    string   // the field that is a sync.Mutex, if there is one
+	RW       bool     // whether that is a sync.RWMutex
+	Guards   []Expr   // conditions about memory that the fields point to, see owns.go
 }
 
 type DataCon struct {
@@ -299,7 +303,7 @@ func eval(env Env, t Term) Value {
 		}
 		return compose(eval(env, t.Type), eval(env, t.From), eval(env, t.To), eval(env, t.Cap), sides)
 	case TElim:
-		return elim(VElim{D: t.D, Motive: eval(env, t.Motive), Cases: evalAll(env, t.Cases), Params: evalAll(env, t.Params)}, eval(env, t.X))
+		return elim(VElim{D: t.D, Field: t.Field, Motive: eval(env, t.Motive), Cases: evalAll(env, t.Cases), Params: evalAll(env, t.Params)}, eval(env, t.X))
 	case TLet:
 		inner := env[:len(env):len(env)]
 		for _, v := range t.Vals {
@@ -373,7 +377,29 @@ func choose(cond Value, then, els func() Value) Value {
 		}
 		return els()
 	}
-	return VIf{cond, then(), els()}
+	t, e := then(), els()
+	if t, ok := t.(VLit); ok && t.V == true {
+		if e, ok := e.(VLit); ok && e.V == false {
+			return cond
+		}
+	}
+	return VIf{cond, t, e}
+}
+
+// identical reports whether two values are obviously the same.
+func identical(x, y Value) bool {
+	switch x := x.(type) {
+	case VVar:
+		y, ok := y.(VVar)
+		return ok && x.Level == y.Level
+	case VElim:
+		y, ok := y.(VElim)
+		return ok && x.Field > 0 && x.Field == y.Field && x.D == y.D && identical(x.X, y.X)
+	case VPrim:
+		y, ok := y.(VPrim)
+		return ok && x.Op == "nil" && y.Op == "nil"
+	}
+	return false
 }
 
 // prim evaluates a built-in:
@@ -385,7 +411,9 @@ func choose(cond Value, then, els func() Value) Value {
 //	build                Build(n, f), a new slice
 //	type T               the bundle T, see bundle.go
 //	<  <=  ==            comparison of ints; the others are written with these
-//	same                 == for pointers
+//	same                 == for pointers, and for anything in a contract
+//	zero                 the zero value of a type
+//	trusted:X            X, which is only trusted
 func prim(op string, args ...Value) Value {
 	if op == "arith" { // ByArithmetic(a, b), a path between equal ints
 		if l, ok := args[0].(VLit); ok {
@@ -404,7 +432,22 @@ func prim(op string, args ...Value) Value {
 			return apply(b.Args[1], args[1])
 		}
 	}
-	if len(args) != 2 || op == "at" || op == "build" || strings.HasPrefix(op, "type ") {
+	// So does looking at a slice, or asking something that is only trusted.
+	if op == "len" || op == "at" || strings.HasPrefix(op, opaque) {
+		for k := range args {
+			if c, ok := args[k].(VIf); ok {
+				in := func(v Value) func() Value {
+					return func() Value {
+						inner := append([]Value(nil), args...)
+						inner[k] = v
+						return prim(op, inner...)
+					}
+				}
+				return choose(c.Cond, in(c.Then), in(c.Else))
+			}
+		}
+	}
+	if len(args) != 2 || op == "at" || op == "build" || op == "results" || strings.HasPrefix(op, "type ") || strings.HasPrefix(op, opaque) {
 		return VPrim{op, args}
 	}
 	// An operation on an unfinished if happens inside both branches. This lets
@@ -421,8 +464,17 @@ func prim(op string, args ...Value) Value {
 			return choose(c.Cond, in(c.Then), in(c.Else))
 		}
 	}
+	if (op == "same" || op == "==") && identical(args[0], args[1]) {
+		return VLit{true}
+	}
 	lx, ok1 := args[0].(VLit)
 	ly, ok2 := args[1].(VLit)
+	if op == "same" {
+		if ok1 && ok2 {
+			return VLit{lx.V == ly.V}
+		}
+		return VPrim{op, args}
+	}
 	if ok1 && ok2 {
 		x, y := lx.V.(int64), ly.V.(int64)
 		switch op {
@@ -675,6 +727,9 @@ func equal(level int, a, b Value) bool {
 		return ok && equalComp(level, a, b)
 	case VElim:
 		b, ok := b.(VElim)
+		if ok && a.Field > 0 && b.Field > 0 {
+			return a.D == b.D && a.Field == b.Field && equal(level, a.X, b.X)
+		}
 		return ok && a.D == b.D && equal(level, a.X, b.X) &&
 			equalAll(level, a.Cases, b.Cases) && equal(level, a.Motive, b.Motive)
 	case VLoop:

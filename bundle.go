@@ -37,7 +37,7 @@ type Bundle struct {
 }
 
 func newChecker() *Checker {
-	return &Checker{Globals: map[string]*Global{}, Bundles: map[string]*Bundle{}, Missing: map[token.Pos]string{}}
+	return &Checker{Globals: map[string]*Global{"error.Error": errorMethod}, Bundles: map[string]*Bundle{}, Missing: map[token.Pos]string{}, Grows: map[string]bool{}, Answers: map[asked][]Fact{}}
 }
 
 // ---- Parsing
@@ -51,6 +51,7 @@ func (p *parser) bundle(d *Decl) token.Pos {
 			p.toks[p.i].kind = token.FUNC
 		}
 		f.X = p.typ()
+		p.got(token.STRING) // a tag
 	})
 	from := p.i
 	if d.Requires = p.contract("requires")["requires"]; p.i > from {
@@ -212,14 +213,17 @@ func (c Ctx) isBundle(v Value) bool {
 }
 
 func (c Ctx) field(e *Sel) (Term, Value) {
+	if q := c.qualified(e); q != nil {
+		return c.infer(q)
+	}
 	if id, ok := e.X.(*Ident); ok && id.Name == "sync" && c.lookup("sync") < 0 {
-		if e.Name != "Mutex" {
+		if e.Name != "Mutex" && e.Name != "RWMutex" {
 			fail(e.At, "sync.%s isn't supported here", e.Name)
 		}
 		c.Sync = true
-		return TPrim{Op: mutexType.Op}, VUniv{0}
+		return TPrim{Op: "sync." + e.Name}, VUniv{0}
 	}
-	x, ty := c.infer(e.X)
+	x, ty := c.peek(e.X)
 	if data, ok := ty.(VData); ok && data.D.Struct {
 		return c.plainField(e, x, data)
 	}

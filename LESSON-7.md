@@ -49,9 +49,9 @@ With `//go:generate gocube build .` in one of your `.go` files, `go generate` wo
 
 ## Limits
 
-- Checked code can only call checked code from the same package. It can't call your `.go` files, or import checked code from another package. The plain Go part of a `.cube` file can call anything.
+- Checked code can call checked code from the same package. For anything else, such as your `.go` files and other packages, you first have to say what you believe about it: see `trusted` in [lesson 13](LESSON-13.md). The plain Go part of a `.cube` file can call anything.
 - Plain Go isn't held to `requires`. If `receipt.go` calls `PriceAt(nil, 2)`, it panics. `First` checks for itself, so it's safe from anywhere.
-- Two files can't use each other's checked declarations, because each declaration may only use earlier ones.
+- Types and pure funcs can't use each other in a circle. Checked funcs can.
 - Build tags don't work in `.cube` files, except `//go:build ignore`. A file that starts with it stands on its own, like the ones in `examples/`.
 - `go test -cover` gives percentages, but `go tool cover -html` can't read `.cube` files.
 

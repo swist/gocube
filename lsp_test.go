@@ -207,6 +207,59 @@ pure func Four(n Nat) Nat { return n }
 	}
 }
 
+// Methods, contracts, and several errors in one file.
+func TestServerRealGo(t *testing.T) {
+	dir := module(t, map[string]string{})
+	e := newEditor(t)
+	a := filepath.Join(dir, "a.cube")
+	write(t, dir, "a.cube", "package m\n")
+	src := `package m
+
+import "errors"
+
+// New is from Go.
+trusted func errors.New(text string) error
+	ensures err != nil
+
+checked func (p *Point) Move(n int)
+	preserves owns(p)
+	ensures p.X == n
+{
+	p.X = n
+}
+
+checked func Two(p *Point) error {
+	p.Move(2)
+	return errors.New("two")
+}
+
+checked func Three(p *Point) requires reads(p) { p.Move(3) }
+
+pure type Point struct{ X int }
+`
+	e.openFile(a, src)
+	e.expect(a, "16:3-7 can't prove what Point.Move requires: owns(p)", "20:51-55 can't prove what Point.Move requires: owns(p)")
+	e.change(a, strings.NewReplacer("error {", "error preserves owns(p) {", "requires reads(p)", "preserves owns(p)").Replace(src))
+	e.expect(a)
+	at := func(line, char int) map[string]any {
+		return map[string]any{"textDocument": map[string]any{"uri": "file://" + a}, "position": map[string]any{"line": line, "character": char}}
+	}
+	if got := e.ask("textDocument/hover", at(16, 5)); !strings.Contains(got, "ensures p.X == n") {
+		t.Error("hover on Move:", got)
+	}
+	if got := e.ask("textDocument/hover", at(17, 17)); !strings.Contains(got, "trusted func errors.New") || !strings.Contains(got, "New is from Go") {
+		t.Error("hover on errors.New:", got)
+	}
+	if got := e.ask("textDocument/definition", at(16, 5)); !strings.Contains(got, `"start":{"character":24,"line":8}`) {
+		t.Error("definition of Move:", got)
+	}
+	e.ask("shutdown", nil)
+	e.send(map[string]any{"method": "exit"})
+	if err := <-e.done; err != nil {
+		t.Error(err)
+	}
+}
+
 func TestURIs(t *testing.T) {
 	if got := uriPath("file:///home/a%20b/x.cube"); got != filepath.FromSlash("/home/a b/x.cube") {
 		t.Error(got)
