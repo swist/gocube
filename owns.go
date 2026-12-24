@@ -43,6 +43,11 @@ type Memory struct {
 	Held  []cell  // what we hold: no two of these overlap, except to read
 	Entry *[]cell // what was held when the function was called, for old
 	Gone  []gone
+
+	// For goroutines, see routines.go.
+	Started []*routine   // those that a Wait will wait for
+	Uses    map[int]bool // the memory used so far, by ID: true if it was more than reading
+	Again   bool         // the code was checked before
 }
 
 // cell is memory for one value.
@@ -51,12 +56,14 @@ type cell struct {
 	Type     Value // of Val
 	Read     bool  // only to read
 	Lent     bool  // while taking: somebody is going to read it
+	ID       int
+	Readers  []token.Pos // where goroutines were started that may be reading it
 }
 
 // gone says who took a pointer, for error messages.
 type gone struct {
 	ptr Value
-	who string
+	who string // or nobody, for a goroutine
 	at  token.Pos
 }
 
@@ -137,6 +144,7 @@ func (ck *Checker) checked(d *Decl, c Ctx, doms []Term, kinds []kind) {
 			if d.Result != nil {
 				f = f.add(Local{Name: "result", Type: result, ID: f.level()}, eval(c.Env, t))
 			}
+			c.settled(at, nil)
 			f.take(d.Ensures, at, "what is ensured here", d.Name, readable(c.Held))
 			return done
 		}
@@ -337,6 +345,10 @@ func (c Ctx) hold(m cell) Ctx {
 			c = c.assume(prim("same", m.Ptr, o.Ptr), false)
 		}
 	}
+	if m.ID == 0 {
+		c.Cells++
+		m.ID = c.Cells
+	}
 	n := len(c.Held)
 	c.Held = append(c.Held[:n:n], m)
 	return c
@@ -373,12 +385,16 @@ func (c Ctx) take(es []Expr, at token.Pos, what, who string, seen []cell) Ctx {
 			if m.Read {
 				fail(at, "can't prove %s: owns(%s)\n    this func may only read it, because its requires says reads and not owns", what, c.show(ptr))
 			}
+			if len(m.Readers) > 0 {
+				c.race(at, m, "can't prove "+what+": owns("+c.show(ptr)+")")
+			}
 			if m.Lent {
 				fail(at, "can't prove %s: owns(%s)\n    the same call also reads it, and nobody else may use what is owned", what, c.show(ptr))
 			}
 			rest = append(rest[:i], rest[i+1:]...)
 			c.Gone = append(c.Gone[:len(c.Gone):len(c.Gone)], gone{ptr, who, at})
 		}
+		c.used(m, kind == "owns")
 		in.Held = append(in.Held[:len(in.Held):len(in.Held)], m)
 	}
 	for i := range rest {
@@ -419,11 +435,19 @@ func (c Ctx) notHeld(at token.Pos, ptr Value, what string) {
 	if held == nil {
 		held = []string{"nothing"}
 	}
-	why := ""
+	why, race := "", false
 	for _, g := range c.Gone {
-		if equal(c.level(), g.ptr, ptr) {
+		if !equal(c.level(), g.ptr, ptr) && !c.proves(prim("same", g.ptr, ptr)) {
+			continue
+		}
+		if race = g.who == ""; race {
+			why = "\n    the goroutine started" + c.onLine(g.at) + " has " + c.show(ptr) + ", and may still be using it"
+		} else {
 			why = "\n    " + g.who + " took " + c.show(ptr) + c.onLine(g.at) + ", and its ensures doesn't give it back"
 		}
+	}
+	if race {
+		fail(at, "possible race: can't prove %s%s", what, why)
 	}
 	fail(at, "can't prove %s\n    holds  %s%s", what, strings.Join(held, "\n           "), why)
 }
@@ -442,6 +466,7 @@ func (c Ctx) load(x Expr, p, ty Value) (Term, Value) {
 	if i < 0 {
 		c.notHeld(x.Pos(), p, "that "+c.show(p)+" may be read here")
 	}
+	c.used(c.Held[i], false)
 	return c.quote(c.Held[i].Val), ty.(VPrim).Args[0]
 }
 
@@ -480,7 +505,7 @@ func (c Ctx) old(e *Call) (Term, Value) {
 		if len(e.Args) != 1 {
 			fail(id.At, "old needs one argument, as in old(p.X)")
 		}
-		c.Held, c.Entry, c.Gone = *c.Entry, nil, nil
+		c.Held, c.Entry, c.Gone, c.Uses = *c.Entry, nil, nil, nil
 		return c.infer(e.Args[0])
 	}
 	return nil, nil
@@ -608,6 +633,9 @@ func (c Ctx) call(e *Call, g *Global, id *Ident, args []argument, need Value) (C
 // ---- Statements
 
 func (c Ctx) do(s *Do, next func(Ctx) Term) Term {
+	if t := c.groupCall(s.Call, next); t != nil {
+		return t
+	}
 	if g, _, _ := c.callee(s.Call); g == nil {
 		fail(s.Call.Pos(), "this call does nothing, because a pure func only gives a result")
 	}
@@ -678,6 +706,10 @@ func (c Ctx) owned(x Expr, p Value) int {
 	if c.Held[i].Read {
 		fail(x.Pos(), "this func may only read %s. To write, it needs owns(%s) in its requires", c.show(p), c.show(p))
 	}
+	if len(c.Held[i].Readers) > 0 {
+		c.race(x.Pos(), c.Held[i], "can't prove that "+c.show(p)+" may be written to here")
+	}
+	c.used(c.Held[i], true)
 	return i
 }
 
@@ -763,7 +795,7 @@ func (c Ctx) ownerLoop(s *For, after func(Ctx) Term) Term {
 	if c.writes([]Stmt{s}) {
 		top.Held = append([]cell(nil), top.Held...)
 		for i, m := range top.Held {
-			if !m.Read {
+			if !m.Read && len(m.Readers) == 0 { // a goroutine that reads it keeps it as it is
 				top = top.hidden("("+top.show(m.Ptr)+" in the loop)", m.Type)
 				top.Held[i].Val = top.Env[top.level()-1]
 			}
@@ -783,9 +815,14 @@ func (c Ctx) ownerLoop(s *For, after func(Ctx) Term) Term {
 		for _, e := range s.Invariants {
 			c2.mustProve(e.Pos(), "that a round of the loop keeps this invariant", check(c2, e, vBool))
 		}
+		if !sameRoutines(c2.Started, top.Started) {
+			fail(s.At, "a goroutine that is started in a loop must be waited for in the same round, for now")
+		}
 		for _, m := range top.Held {
 			if i := c2.find(m.Ptr); i < 0 || c2.Held[i].Read != m.Read {
 				c2.notHeld(s.At, m.Ptr, "that the next round of this loop still holds "+c2.show(m.Ptr))
+			} else if now := c2.Held[i]; len(now.Readers) != len(m.Readers) {
+				c2.race(s.At, now, "can't prove that the next round of this loop still owns "+c2.show(m.Ptr))
 			}
 		}
 		if s.Decreases != nil {
@@ -806,7 +843,7 @@ func (c Ctx) writes(list []Stmt) bool {
 	for _, s := range list {
 		var found bool
 		switch s := s.(type) {
-		case *Store, *Do:
+		case *Store, *Do, *Go:
 			found = true
 		case *Assign:
 			for _, v := range s.Values {

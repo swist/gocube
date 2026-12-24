@@ -44,6 +44,12 @@ func (c Ctx) stmts(list []Stmt, then func(Ctx) Term) Term {
 	case *Do:
 		return c.do(s, next)
 
+	case *Go:
+		return c.goStmt(s, next)
+
+	case *Var:
+		return c.group(s, next)
+
 	case *Jump:
 		jump := c.Break
 		if s.Go == token.CONTINUE {

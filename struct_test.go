@@ -2,6 +2,7 @@ package main
 
 import (
 	"go/ast"
+	"go/importer"
 	goparser "go/parser"
 	"go/token"
 	"go/types"
@@ -120,6 +121,9 @@ func TestStructGo(t *testing.T) {
 	}
 }
 
+// goLibrary finds what the tests import, such as sync.
+var goLibrary = importer.ForCompiler(token.NewFileSet(), "source", nil)
+
 // goCheck checks src, and then the Go that comes out.
 func goCheck(src string) error {
 	_, out, err := process("t.cube", []byte(src))
@@ -131,6 +135,6 @@ func goCheck(src string) error {
 	if err != nil {
 		return err
 	}
-	_, err = new(types.Config).Check("p", fset, []*ast.File{f}, nil)
+	_, err = (&types.Config{Importer: goLibrary}).Check("p", fset, []*ast.File{f}, nil)
 	return err
 }

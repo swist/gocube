@@ -397,7 +397,7 @@ func (c Ctx) instantiate(e Expr, t Term, got, want Value) (Term, Value) {
 // writeOut notes the answers for a pure func. given is how many arguments are
 // already there in [ ].
 func (c Ctx) writeOut(e, head Expr, us unknownTypes, given int) {
-	if !c.Pure || c.Spec {
+	if !c.Pure || c.Spec || c.Again {
 		return // this isn't kept
 	}
 	var texts []string

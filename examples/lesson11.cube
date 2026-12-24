@@ -1,0 +1,101 @@
+//go:build ignore
+
+package main
+
+import (
+	"fmt"
+	"sync"
+)
+
+// ---- 1. Two goroutines, no race
+
+pure type Account struct {
+	Balance int
+}
+
+checked func Deposit(acc *Account, n int)
+	preserves owns(acc)
+	ensures acc.Balance == old(acc.Balance) + n
+{
+	acc.Balance += n
+}
+
+checked func PayBoth(mine, yours *Account)
+	preserves owns(mine) && owns(yours)
+	ensures mine.Balance == old(mine.Balance) + 5
+	ensures yours.Balance == old(yours.Balance) + 7
+{
+	var wg sync.WaitGroup
+	wg.Go(func() { Deposit(mine, 5) })
+	wg.Go(func() { Deposit(yours, 7) })
+	// Using mine here would be refused.
+	wg.Wait()
+}
+
+// ---- 2. Many may read, as long as nobody writes
+
+checked func Compare(acc, low, high *Account, limit int)
+	requires reads(acc)
+	preserves owns(low) && owns(high)
+	ensures low.Balance + high.Balance == acc.Balance
+{
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		if acc.Balance < limit {
+			low.Balance = acc.Balance
+		} else {
+			low.Balance = 0
+		}
+	})
+	wg.Go(func() {
+		if acc.Balance < limit {
+			high.Balance = 0
+		} else {
+			high.Balance = acc.Balance
+		}
+	})
+	wg.Wait()
+}
+
+// ---- 3. The parallel version equals the simple one
+
+pure func Sum(xs []int) int {
+	total := 0
+	for _, x := range xs {
+		total += x
+	}
+	return total
+}
+
+pure func SumBoth(left, right []int) int { return Sum(left) + Sum(right) }
+
+checked func ParallelSum(left, right []int) int
+	ensures result == SumBoth(left, right)
+{
+	l := &Account{Balance: 0}
+	r := &Account{Balance: 0}
+	var wg sync.WaitGroup
+	wg.Go(func() { l.Balance = Sum(left) })
+	wg.Go(func() { r.Balance = Sum(right) })
+	wg.Wait()
+	return l.Balance + r.Balance
+}
+
+// ---- 4. Giving it away for good
+
+checked func Forget(acc *Account)
+	requires owns(acc)
+{
+	go Deposit(acc, 1) // nobody waits, so nobody else may use acc again
+}
+
+func main() {
+	mine, yours := &Account{10}, &Account{20}
+	PayBoth(mine, yours)
+	fmt.Println(mine.Balance, yours.Balance)
+	low, high := &Account{}, &Account{}
+	Compare(mine, low, high, 12)
+	fmt.Println(low.Balance, high.Balance)
+	fmt.Println(ParallelSum([]int{1, 2, 3}, []int{4, 5}))
+	Forget(yours)
+}

@@ -1,6 +1,6 @@
-# Memory, and later goroutines
+# Memory and goroutines
 
-How checked code deals with memory that changes. Lesson 10 is step 1 and works today. **Everything under "Later" is a plan, and its syntax isn't settled.**
+How checked code deals with memory that changes. Lessons 10 and 11 work today. **Everything under "Later" is a plan, and its syntax isn't settled.**
 
 ## The shape
 
@@ -14,8 +14,8 @@ How checked code deals with memory that changes. Lesson 10 is step 1 and works t
 | call `f(p)` | what `f` requires | what `f` ensures | works |
 | `return` | what is ensured | | works |
 | `&T{...}` | | the new memory | works |
-| `go f(p)` | what `f` requires | | later |
-| `wg.Wait()` | | what the goroutines ensure | later |
+| `go f(p)`, `wg.Go(...)` | what the body uses | | works |
+| `wg.Wait()` | | what the goroutines leave behind | works |
 | `mu.Lock()` | | what `mu` guards | later |
 | `mu.Unlock()` | what `mu` guards | | later |
 | `ch <- x` | what `ch` promises about `x` | | later |
@@ -31,9 +31,17 @@ How checked code deals with memory that changes. Lesson 10 is step 1 and works t
 - **Checked funcs may run forever.** Servers do. A pure func must still end, because proofs rely on it.
 - **Slices are frozen.** Nothing in checked code writes to their elements, so reading them needs no ownership.
 
+## Choices made for goroutines
+
+- **The body of a goroutine needs no contract.** The checker runs it where it's started, to see what memory it uses. Gobra asks for a contract here.
+- **It runs again at `Wait`**, with the values from when it started. Nobody else could change them, so this gives the same result as any real schedule. The results aren't known before that, because the goroutine may never finish.
+- **Readers are counted, without fractions.** Memory remembers which goroutines may be reading it, and can't be changed until they are all waited for.
+- **A goroutine in a `WaitGroup` has to be waited for** before the function returns. With `go`, nobody can wait, so what it took never comes back.
+- **Variables that a goroutine uses can't change.** So they need no ownership.
+
 ## Later
 
-**`go` and `WaitGroup`.** `go f(p)` takes, so using `p` before `Wait` is refused, and the error points to the `go` line. The group remembers what each goroutine will ensure, and `Wait` gives it. Reading in several goroutines at once needs `reads` to become a counted share, because a loan no longer ends with the call. `cell.Read` becomes a fraction, as in Gobra.
+**A `WaitGroup` that is passed on**, and one goroutine per element. The first needs a contract for what a group still owes, and the second needs slices you can write to.
 
 **Mutexes.** The struct says what its lock guards, for example `mu guards n, items requires n == len(items)`. Then `owns` has to work per field, because everybody uses `mu` itself. `Unlock` must prove the condition again.
 
