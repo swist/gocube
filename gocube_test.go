@@ -23,7 +23,7 @@ proof Stay[A any](x A) Path(A, x, x) { return func(i Interval) A { return x } }
 `
 
 func TestLessons(t *testing.T) {
-	for _, name := range []string{"lesson1.cube", "lesson2.cube", "lesson3.cube", "lesson4.cube", "lesson5.cube", "lesson6.cube", "lesson9.cube"} {
+	for _, name := range []string{"lesson1.cube", "lesson2.cube", "lesson3.cube", "lesson4.cube", "lesson5.cube", "lesson6.cube", "lesson9.cube", "lesson10.cube"} {
 		t.Run(name, func(t *testing.T) { testLesson(t, name) })
 	}
 }
@@ -169,7 +169,7 @@ proof G(x int) func(int, int) int { return F }`, "must be called directly"},
 		{"inner variable is gone", `pure func F(n int) int { if n > 0 { t := 1; n = t }; return t }`, "undefined"},
 		{"declared twice", `pure func F(n int) int { n := 1; return n }`, "already declared"},
 		{"no return", `pure func F(n int) int { n++ }`, "without a return"},
-		{"element assignment", `pure func F(xs []int) int requires len(xs) > 0 { xs[0] = 1; return 0 }`, "expected return"},
+		{"element assignment", `pure func F(xs []int) int requires len(xs) > 0 { xs[0] = 1; return 0 }`, "elements of a slice"},
 		{"ensures after a caller broke requires", `pure func F(n int) int requires n > 0 ensures result > 0 { return n }
 pure func G(n int) int ensures n > 0 { if n > 5 { return F(n) }; return n }`, "what is ensured"},
 		{"blank is not a name", `pure func P[A any](_ A) A { return _ }`, "undefined"},

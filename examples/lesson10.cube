@@ -1,0 +1,117 @@
+//go:build ignore
+
+package main
+
+import "fmt"
+
+// ---- 1. Pointers: only who owns the memory may write to it
+
+pure type Account struct {
+	Balance int
+}
+
+checked func Deposit(acc *Account, n int)
+	preserves owns(acc)
+	ensures acc.Balance == old(acc.Balance) + n
+{
+	acc.Balance += n
+}
+
+pure func Same(a, b *Account) bool { return a == b }
+
+// Only reads, so whoever calls it knows that nothing changed.
+checked func Balance(acc *Account) int
+	requires reads(acc)
+	ensures result == acc.Balance
+{
+	return acc.Balance
+}
+
+// Makes a new account, and hands it to the caller.
+checked func Open(balance int) *Account
+	ensures owns(result) && result.Balance == balance
+{
+	return &Account{Balance: balance}
+}
+
+// Takes the account and doesn't give it back.
+checked func Close(acc *Account) int
+	requires owns(acc)
+	ensures result == old(acc.Balance)
+{
+	return acc.Balance
+}
+
+// Owning both means that they are different, so this can't lose money.
+checked func Move(from, to *Account, n int)
+	preserves owns(from) && owns(to)
+	ensures from.Balance == old(from.Balance) - n
+	ensures to.Balance == old(to.Balance) + n
+{
+	Deposit(to, n)
+	from.Balance -= n
+}
+
+checked func Day(n int) int
+	ensures result == 7
+{
+	mine := Open(10)
+	yours := Open(20)
+	Move(mine, yours, 3)
+	if Same(mine, yours) {
+		return 0 // can't happen, and the checker knows
+	}
+	left := Close(mine)
+	// mine.Balance = 100   would be refused: Close took it
+	return left
+}
+
+// ---- 2. A struct with a requires stays true to it, also behind a pointer
+
+pure type Ring struct {
+	Size int
+	Next int
+} requires 0 <= Next && Next < Size
+
+checked func Advance(r *Ring)
+	preserves owns(r)
+	ensures r.Size == old(r.Size)
+{
+	if r.Next + 1 < r.Size {
+		r.Next++ // the checker makes sure that it still fits
+	} else {
+		r.Next = 0
+	}
+}
+
+checked func Pick(r *Ring, xs []int) int
+	preserves owns(r)
+	requires len(xs) == r.Size
+	ensures r.Size == old(r.Size)
+{
+	x := xs[r.Next] // can't panic
+	Advance(r)
+	return x
+}
+
+// ---- 3. Loops
+
+checked func Fill(acc *Account, limit int)
+	preserves owns(acc)
+	requires acc.Balance <= limit
+	ensures acc.Balance == limit
+{
+	for acc.Balance < limit
+		invariant acc.Balance <= limit
+	{
+		Deposit(acc, 1)
+	}
+}
+
+func main() {
+	r := &Ring{Size: 3}
+	for range 4 {
+		fmt.Print(Pick(r, []int{24, 25, 26}), " ")
+	}
+	fmt.Println(Day(1))
+}

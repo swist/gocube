@@ -164,7 +164,7 @@ func (p *parser) emit(name string, decls []*Decl, ck *Checker) []byte {
 			out.WriteString(e.text(at, d.First, nil))
 			out.WriteString(blank(string(p.src[from:to])))
 			at = d.Last
-		} else if d.Kind == "pure" || d.Kind == "type" || d.Kind == "struct" {
+		} else if d.Kind == "pure" || d.Kind == "checked" || d.Kind == "type" || d.Kind == "struct" {
 			out.WriteString(e.text(at, d.First, nil))
 			fill := map[string]ref{}
 			for _, tp := range d.TParams {

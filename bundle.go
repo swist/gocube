@@ -216,6 +216,12 @@ func (c Ctx) field(e *Sel) (Term, Value) {
 	if data, ok := ty.(VData); ok && data.D.Struct {
 		return c.structField(e, x, data)
 	}
+	if isPointer(ty) { // p.X means (*p).X
+		x, ty = c.load(e.X, eval(c.Env, x), ty)
+		if data, ok := ty.(VData); ok && data.D.Struct {
+			return c.structField(e, x, data)
+		}
+	}
 	if !c.isBundle(ty) {
 		fail(e.At, "only a pure struct has fields here, but this has type %s", c.show(ty))
 	}

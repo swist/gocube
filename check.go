@@ -36,10 +36,11 @@ type Global struct {
 // builtin names can be shadowed by a parameter, but not by a declaration.
 var builtin = map[string]bool{
 	"any": true, "Interval": true, "Path": true, "Transport": true, "CloseBox": true, "When": true, "PathFromConversion": true, "ByArithmetic": true,
-	"int": true, "bool": true, "true": true, "false": true, "len": true, "Build": true,
+	"int": true, "bool": true, "true": true, "false": true, "nil": true, "len": true, "Build": true,
 }
 
 type Checker struct {
+	File    *token.File // for messages that mention another line
 	Globals map[string]*Global
 	Bundles map[string]*Bundle
 	Build   bool                 // Build is used in code that is kept
@@ -68,6 +69,8 @@ type Ctx struct {
 	Break, Continue func(Ctx) Term
 	Assigned        map[string]bool // variables that change somewhere
 	Literal         int             // where the innermost func literal's Locals begin
+
+	Memory // see owns.go
 }
 
 func (ck *Checker) newCtx(d *Decl) Ctx {
@@ -142,6 +145,10 @@ func (ck *Checker) decl(d *Decl) {
 		}
 	}
 	c.settle(doms, kinds)
+	if d.Kind == "checked" {
+		ck.checked(d, c, doms, kinds)
+		return
+	}
 	typ, _ := c.typ(d.Result)
 	result := eval(c.Env, typ)
 
@@ -242,6 +249,9 @@ func (c Ctx) check(e Expr, want Value) Term {
 			return TEnd{n.N == 1}
 		}
 	}
+	if id, ok := e.(*Ident); ok && id.Name == "nil" && c.lookup("nil") < 0 && isPointer(want) {
+		return c.quote(null(want))
+	}
 	if u, ok := want.(VUniv); ok {
 		// Where a type is needed, x == y is one: that of the paths from x to y.
 		if b, ok := e.(*Binary); ok && b.Op == token.EQL {
@@ -266,6 +276,7 @@ func (c Ctx) checkFunc(ps []Param, result Expr, body *Block, want Value, at toke
 			fail(result.Pos(), "result type mismatch\n    have  %s\n    want  %s", c.show(rv), c.show(want))
 		}
 		c.Literal = c.level()
+		c.Memory = Memory{Later: c.Owner || c.Later} // by the time it runs, the memory may be different
 		c.Assigned = maps.Clone(c.Assigned)
 		for _, id := range assigned(body.List) {
 			c.Assigned[id.Name] = true
@@ -343,6 +354,9 @@ func (c Ctx) infer(e Expr) (Term, Value) {
 			fail(e.At, "%s can't be used like this in a pure func, only in a proof", e.Name)
 		}
 		if g := c.Globals[e.Name]; g != nil {
+			if g.checked() {
+				c.misplaced(e)
+			}
 			if g.Proof && c.Pure {
 				fail(e.At, "%s is a proof, and proofs are erased, so a pure func can't use it", e.Name)
 			}
@@ -365,6 +379,10 @@ func (c Ctx) infer(e Expr) (Term, Value) {
 			fail(e.At, "write Build[A](n, func(i int) A { ... })")
 		case "len":
 			fail(e.At, "len needs one argument")
+		case "nil":
+			fail(e.At, "nil has no type of its own, so it can only be used where a pointer is needed")
+		case "owns", "reads", "old":
+			fail(e.At, "%s needs one argument, as in %s(p)", e.Name, e.Name)
 		case "Interval":
 			fail(e.At, "Interval is only allowed as the type of a parameter")
 		case "Path":
@@ -379,6 +397,15 @@ func (c Ctx) infer(e Expr) (Term, Value) {
 
 	case *StructLit:
 		return c.structLit(e)
+
+	case *Deref:
+		return c.deref(e)
+
+	case *AddressOf:
+		if !c.Owner {
+			fail(e.At, "only a checked func can make a pointer")
+		}
+		fail(e.At, "give this pointer a name first, as in p := &T{...}")
 
 	case *Num:
 		return TLit{e.N}, vInt
@@ -404,6 +431,9 @@ func (c Ctx) infer(e Expr) (Term, Value) {
 
 	case *Call:
 		if t, ty := c.build(e); t != nil {
+			return t, ty
+		}
+		if t, ty := c.old(e); t != nil {
 			return t, ty
 		}
 		if id, ok := e.Fn.(*Ident); ok && id.Name == "Path" && c.lookup("Path") < 0 && !c.Pure {
@@ -543,9 +573,19 @@ func (c Ctx) binary(e *Binary) (Term, Value) {
 	if e.Op == token.EQL || e.Op == token.NEQ {
 		// Only for types where this agrees with Path. On a Bag it would tell
 		// apart what Swap says is equal.
+		if id, ok := e.L.(*Ident); ok && id.Name == "nil" && c.lookup("nil") < 0 {
+			e = &Binary{e.At, e.Op, e.R, e.L}
+		}
 		in := c
 		in.Need = vInt
 		l, ty := in.infer(e.L)
+		if isPointer(ty) {
+			same := TPrim{"same", []Term{l, c.check(e.R, ty)}}
+			if e.Op == token.EQL {
+				return same, vBool
+			}
+			return TIf{same, TLit{false}, TLit{true}}, vBool
+		}
 		if p, ok := ty.(VPrim); ok && p.Op == "bool" {
 			r := c.check(e.R, vBool)
 			not := TIf{r, TLit{false}, TLit{true}}
@@ -554,7 +594,7 @@ func (c Ctx) binary(e *Binary) (Term, Value) {
 			}
 			return TIf{l, not, r}, vBool
 		} else if !ok || p.Op != "int" {
-			fail(e.Pos(), "a %s that gives a bool compares ints or bools, but this has type %s", e.Op, c.show(ty))
+			fail(e.Pos(), "a %s that gives a bool compares ints, bools or pointers, but this has type %s", e.Op, c.show(ty))
 		}
 	}
 	l, r := c.check(e.L, vInt), c.check(e.R, vInt)
@@ -710,8 +750,10 @@ func show(names []string, v Value) string {
 			return v.Op[len("type "):] + "[" + strings.Join(args, ", ") + "]"
 		case v.Op == "build":
 			return "Build(" + args[0] + ", " + args[1] + ")"
-		case v.Op == "[]":
-			return "[]" + args[0]
+		case v.Op == "[]" || v.Op == "*":
+			return v.Op + args[0]
+		case v.Op == "nil":
+			return "nil"
 		case v.Op == "len":
 			return "len(" + args[0] + ")"
 		case v.Op == "at":
@@ -720,6 +762,9 @@ func show(names []string, v Value) string {
 			return v.Op
 		case v.Op == "+" && strings.HasPrefix(args[1], "-"):
 			return args[0] + " - " + args[1][1:]
+		}
+		if v.Op == "same" {
+			return args[0] + " == " + args[1]
 		}
 		return args[0] + " " + v.Op + " " + args[1]
 	case VData, VCon:
@@ -787,6 +832,9 @@ func show(names []string, v Value) string {
 		c, t, e := show(names, v.Cond), show(names, v.Then), show(names, v.Else)
 		switch {
 		case t == "false" && e == "true":
+			if p, ok := v.Cond.(VPrim); ok && (p.Op == "==" || p.Op == "same") {
+				return show(names, p.Args[0]) + " != " + show(names, p.Args[1])
+			}
 			return "!(" + c + ")"
 		case e == "false":
 			return "(" + c + " && " + t + ")"

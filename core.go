@@ -377,12 +377,14 @@ func choose(cond Value, then, els func() Value) Value {
 
 // prim evaluates a built-in:
 //
-//	int  bool  []        types
+//	int  bool  []  *     types
+//	nil                  a pointer, with its type
 //	len  at              len(xs), xs[i]
 //	+  -  *  /  %        arithmetic, which wraps as in Go
 //	build                Build(n, f), a new slice
 //	type T               the bundle T, see bundle.go
 //	<  <=  ==            comparison of ints; the others are written with these
+//	same                 == for pointers
 func prim(op string, args ...Value) Value {
 	if op == "arith" { // ByArithmetic(a, b), a path between equal ints
 		if l, ok := args[0].(VLit); ok {
@@ -461,6 +463,27 @@ func prim(op string, args ...Value) Value {
 			if small(a) && small(b) && small(a+b) {
 				return VPrim{"+", []Value{in.Args[0], VLit{a + b}}}
 			}
+		}
+	}
+	// Constants move outwards, so that x + (y + 1) and (x + 1) + y are both
+	// (x + y) + 1. Wrapping doesn't change that either.
+	if op == "+" || op == "-" {
+		for k, a := range args {
+			in, ok := a.(VPrim)
+			if !ok || in.Op != "+" || ok2 {
+				continue
+			}
+			c, ok := in.Args[1].(VLit)
+			if !ok || !small(c.V.(int64)) || !small(-c.V.(int64)) {
+				continue
+			}
+			n := c.V.(int64)
+			if op == "-" && k == 1 {
+				n = -n
+			}
+			inner := []Value{args[0], args[1]}
+			inner[k] = in.Args[0]
+			return prim("+", prim(op, inner...), VLit{n})
 		}
 	}
 	return VPrim{op, args}

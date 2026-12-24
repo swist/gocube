@@ -252,6 +252,9 @@ func (c Ctx) dataSwitch(s *Switch, next func(Ctx) Term) Term {
 	if data.D.Open {
 		fail(s.At, "%s isn't complete here", data.D.Name)
 	}
+	if c.Owner && data.D.Paths {
+		fail(s.At, "%s has paths in it, so take it apart in a pure func: that is where the checker makes sure that the paths are respected", data.D.Name)
+	}
 	n := c.level()
 	xv := eval(c.Env, x)
 

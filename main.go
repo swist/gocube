@@ -60,6 +60,7 @@ func pass(name string, src []byte, taken map[string]bool, again bool) (decls []*
 	}()
 	decls, p := parseFile(file, src, map[string]*Con{})
 	ck := newChecker()
+	ck.File = file
 	ck.Taken = taken
 	if again { // it passed once already
 		note = "with its type arguments written out, this fails, which is a bug in gocube: "
