@@ -19,7 +19,7 @@ pure type Stock struct {
 There is nothing new to write here. If a struct has a `sync.Mutex`, you need it to use the other fields:
 
 ```
-21:9: possible race: can't prove that s may be read here
+22:9: possible race: can't prove that s may be read here
     s is shared, so lock s.mu first
 ```
 
@@ -45,13 +45,13 @@ After `Lock`, you know nothing about the values, because others may have changed
 A path that forgets to unlock is an error:
 
 ```
-20:10: acc.mu is still locked here, since it was locked on line 18. Nobody else can ever lock it again
+21:10: acc.mu is still locked here, since it was locked on line 19. Nobody else can ever lock it again
 ```
 
 So is locking twice, also when the second lock is inside another function. In Go that hangs forever:
 
 ```
-23:10: possible deadlock: Left may lock s.mu, which is already locked here, since it was locked on line 21
+24:10: possible deadlock: Left may lock s.mu, which is already locked here, since it was locked on line 22
 ```
 
 It also finds a `Wait` for a goroutine that needs a lock you're holding.
