@@ -158,10 +158,10 @@ All in `univalence.go`:
 
 ## Names
 
-| Here | In papers | Lean |
-|---|---|---|
-| `PathFromConversion` | `ua` | none, and `propext` is its little sibling for propositions |
-| there, back and two proofs | isomorphism, quasi-inverse | `Equiv` |
-| `VConv` | V-types in Cartesian theories, `Glue` in Cubical Agda | |
-| `Staircase` | universal cover | |
-| `Trips` | winding number | |
+| Here | In papers | Lean | Closest in TypeScript |
+|---|---|---|---|
+| `PathFromConversion` | `ua` | none, and `propext` is its little sibling for propositions | none: a conversion never makes two types equal |
+| there, back and two proofs | isomorphism, quasi-inverse | `Equiv` | `{ there: (a: A) => B; back: (b: B) => A }`, without the proofs, so a lossy one passes |
+| `VConv` | V-types in Cartesian theories, `Glue` in Cubical Agda | | none |
+| `Staircase` | universal cover | | none |
+| `Trips` | winding number | | none |

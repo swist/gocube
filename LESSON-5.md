@@ -126,15 +126,17 @@ Univalence: two types that convert back and forth without loss are equal, and tr
 
 ## Names
 
-| Here | In papers | Lean |
-|---|---|---|
-| `Interval` | `I` or `𝕀` | |
-| `Transport` | `coe`, `transp` | `▸`, `cast` |
-| `CloseBox` | `hcom`, `hcomp` | |
-| `Stay` | `refl` | `rfl` |
-| `Reverse` | `sym`, `p⁻¹` | `Eq.symm` |
-| `Join` | `trans`, `p ∙ q` | `Eq.trans` |
-| `ApplyToPath` | `ap`, `cong` | `congrArg` |
-| `PathAtPoint` | `happly` | `congrFun` |
-| `PathFromPoints` | `funext` | `funext` |
-| `data` with paths | higher inductive type | `Quot` |
+| Here | In papers | Lean | Closest in TypeScript |
+|---|---|---|---|
+| `Interval` | `I` or `𝕀` | | none |
+| `Transport` | `coe`, `transp` | `▸`, `cast` | `a as unknown as B`, but nothing checks it |
+| `CloseBox` | `hcom`, `hcomp` | | none |
+| `Stay` | `refl` | `rfl` | `const same: Equal<A, A> = true` |
+| `Reverse` | `sym`, `p⁻¹` | `Eq.symm` | none, `tsc` works out each concrete pair again |
+| `Join` | `trans`, `p ∙ q` | `Eq.trans` | none, `tsc` works out each concrete pair again |
+| `ApplyToPath` | `ap`, `cong` | `congrArg` | none, `tsc` works out each concrete pair again |
+| `PathAtPoint` | `happly` | `congrFun` | none, functions can't be compared by what they return |
+| `PathFromPoints` | `funext` | `funext` | none, for the same reason |
+| `data` with paths | higher inductive type | `Quot` | a tagged union, without the paths |
+
+`Equal` is the trick from lesson 1. It compares types, never values.

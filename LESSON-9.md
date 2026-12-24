@@ -46,11 +46,20 @@ Go gets `type Slot struct { Length int; Index int }`, and nothing is checked whi
 
 Where a type is needed, `x == y` is the type of paths from `x` to `y`. Where a `bool` is needed, it's Go's `==`.
 
-| Before | Now |
-|---|---|
-| `Path(bool, Not(Not(b)), b)` | `Not(Not(b)) == b` |
-| `Path(any, bool, Light)` | `bool == Light` |
-| `func(x A) Path(B, f(x), g(x))` | `func(x A) f(x) == g(x)` |
+| Before | Now | Closest in TypeScript |
+|---|---|---|
+| `Path(bool, Not(Not(b)), b)` | `Not(Not(b)) == b` | `Equal<Not<Not<true>>, true>`, and once more for `false` |
+| `Path(any, bool, Light)` | `bool == Light` | `Equal<boolean, Light>`, which is `false` |
+| `func(x A) Path(B, f(x), g(x))` | `func(x A) f(x) == g(x)` | none, a test can only try some values of `x` |
+
+In the TypeScript column, `Equal` is the trick from lesson 1, and the other two are:
+
+```ts
+type Not<B extends boolean> = B extends true ? false : true
+type Light = 'off' | 'on'
+```
+
+`tsc` can check `Not` at `true` and at `false`, but it can't prove it for a `B` it doesn't know. And it says that `boolean` and `Light` differ, because it compares the types themselves. Here they're equal because you can convert between them without loss.
 
 `Path(x, y)` works too, and so does the long `Path(A, x, y)`. You need the long one if neither side says what its type is, as in `None() == None()`.
 

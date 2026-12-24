@@ -26,11 +26,13 @@ Transport(line, from, to, value)
            └ a function from Interval to types
 ```
 
-| Lean | Here |
-|---|---|
-| `p ▸ a`, moving `A` to `B` | `Transport(func(along Interval) any { return p(along) }, 0, 1, a)` |
-| `p.symm ▸ b`, moving back | the same line, from `1` to `0` |
-| `p ▸ px`, moving `P x` to `P y` | `Transport(func(along Interval) any { return P(p(along)) }, 0, 1, px)` |
+| Lean | Here | Closest in TypeScript |
+|---|---|---|
+| `p ▸ a`, moving `A` to `B` | `Transport(func(along Interval) any { return p(along) }, 0, 1, a)` | `a as unknown as B` |
+| `p.symm ▸ b`, moving back | the same line, from `1` to `0` | `b as unknown as A` |
+| `p ▸ px`, moving `P x` to `P y` | `Transport(func(along Interval) any { return P(p(along)) }, 0, 1, px)` | `px as unknown as P<Y>`, where `X` and `Y` are types |
+
+The TypeScript column is only an analogy. A cast needs no proof and never changes the value. `Transport` needs the path, and it can run a conversion. Even with an `Equal<A, B>` from lesson 1 in hand, `tsc` won't let a generic function return its `A` as a `B` without the cast.
 
 The difference is in what `▸` can do afterwards. Lean's disappears only when both ends are already the same by `rfl`. `Transport` can also compute when they aren't, by looking at the shape of the type: moving a function gives you a new function, whatever the path was.
 

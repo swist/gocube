@@ -57,15 +57,24 @@ In Lean, that's trying to prove `x = y` with `rfl`. To get to a different `y`, y
 
 You can't inspect `along` either. There is no `if along == 0`. So a path can't jump from one value to another, and an equality can't be faked.
 
-| Lean | Here |
-|---|---|
-| `a = b` | `Path(A, a, b)` |
-| `rfl` | `Stay`: `func(along Interval) A { return a }` |
-| `congrArg f p` | `ApplyToPath`: `func(along Interval) B { return f(p(along)) }` |
-| `(x : A) → B x` | `func(x A) B(x)` |
-| `Type` | `any` |
+| Lean | Here | Closest in TypeScript |
+|---|---|---|
+| `a = b` | `Path(A, a, b)` | `Equal<A, B>`, but only between types |
+| `rfl` | `Stay`: `func(along Interval) A { return a }` | `const same: Equal<A, A> = true` |
+| `congrArg f p` | `ApplyToPath`: `func(along Interval) B { return f(p(along)) }` | none: `Equal<A, B>` doesn't give you `Equal<F<A>, F<B>>` |
+| `(x : A) → B x` | `func(x A) B(x)` | `<X extends A>(x: X) => B<X>`, which depends on the type of `x`, not its value |
+| `Type` | `any` | none: `<A>` takes a type, but a type isn't a value. TypeScript's `any` is something else, it turns checking off |
 
-If you know TypeScript's type-level tricks: there, types compute but values can't appear in them. Here types and values share one grammar, so `Path(A, f(x), y)` is a type that mentions the running code.
+TypeScript has no built-in `Equal`. This is the usual trick:
+
+```ts
+type Equal<A, B> =
+  (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false
+```
+
+It answers `true` or `false` for types that `tsc` can already see. It isn't evidence that you can pass around and use, and that's what a path adds.
+
+In TypeScript types compute, but the values of a running program can't appear in them. Here types and values share one grammar, so `Path(A, f(x), y)` is a type that mentions the running code.
 
 ## The payoff: function extensionality
 
