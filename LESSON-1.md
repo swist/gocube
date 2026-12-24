@@ -12,7 +12,9 @@ go run out/main.go                         # MERRY CHRISTMAS 2026
 
 In Lean, `a = b` is an inductive type with one constructor, `rfl`. You use an equality by matching on it. That works well until you want two functions to be equal because at each input there is a proof that their results are equal: `rfl` can't prove that, so Lean derives `funext` from an axiom (`Quot.sound`).
 
-Cubical type theory changes what an equality *is*. It adds an `Interval` with two known points, `0` and `1`. A proof that `x` equals `y` is a function out of it that gives `x` at `0` and `y` at `1`:
+Cubical type theory changes what an equality *is*. It adds an `Interval` with two known points, `0` and `1`. A proof that `start` equals `end` is a function out of it, and its type `Path(A, start, end)` says where it must be at each end: `start` at `0`, and `end` at `1`.
+
+The simplest one proves that `x` equals itself, so `start` and `end` are both `x`:
 
 ```go
 proof Stay[A any](x A) Path(A, x, x) {
@@ -20,7 +22,40 @@ proof Stay[A any](x A) Path(A, x, x) {
 }
 ```
 
-You can't inspect `along`. There is no `if along == 0`. So a path can't jump from one value to another, and an equality can't be faked.
+The checker puts `0` and then `1` in place of `along` in the body, and compares:
+
+| `along` | the body gives | the type wants |
+|---|---|---|
+| `0` | `x` | `x`, the start |
+| `1` | `x` | `x`, the end |
+
+The body ignores `along`, so this path never moves:
+
+```
+0 ----------- 1
+x      x      x
+```
+
+Now claim more with the same body. `AllEqual` in `examples/wrong.cube` says that any two values are equal:
+
+```go
+proof AllEqual[A any](x, y A) Path(A, x, y) {
+	return func(along Interval) A { return x }
+}
+```
+
+It starts at `x` as it should, but it's still at `x` when it should have reached `y`:
+
+```
+$ go run . check examples/wrong.cube
+examples/wrong.cube:8:9: this path ends in the wrong place at along = 1
+    have  x
+    want  y
+```
+
+In Lean, that's trying to prove `x = y` with `rfl`. To get to a different `y`, you need something that takes you there, such as a path you were given.
+
+You can't inspect `along` either. There is no `if along == 0`. So a path can't jump from one value to another, and an equality can't be faked.
 
 | Lean | Here |
 |---|---|
@@ -55,15 +90,6 @@ There are three pieces worth reading, in this order.
 3. **`equal`, in `core.go`.** This is what Lean calls definitional equality. To compare two functions, apply both to a fresh variable and compare the results. Paths are functions here, so they get the same rule for free.
 
 Everything else is an ordinary small dependent type checker.
-
-See it refuse a false claim:
-
-```
-$ go run . check examples/wrong.cube
-examples/wrong.cube:8:9: this path ends in the wrong place at along = 1
-    have  x
-    want  y
-```
 
 ## Your turn
 
