@@ -1,0 +1,83 @@
+//go:build ignore
+
+package main
+
+import (
+	"fmt"
+	"strconv"
+)
+
+// Lesson 2. The new primitive is Transport(line, from, to, value):
+//
+//	line   a function from Interval to types: a type that slides
+//	value  something in the type at `from`
+//	result something in the type at `to`
+
+proof Stay[A any](x A) Path(A, x, x) {
+	return func(along Interval) A { return x }
+}
+
+// ---- 1. Moving a value between equal types
+
+// Lean:  def cast (p : A = B) (a : A) : B := p ▸ a
+proof Cast[A, B any](aToB Path(any, A, B), a A) B {
+	return Transport(func(along Interval) any { return aToB(along) }, 0, 1, a)
+}
+
+// Lean:  def castBack (p : A = B) (b : B) : A := p.symm ▸ b
+// No symm needed: just travel from 1 to 0.
+proof CastBack[A, B any](aToB Path(any, A, B), b B) A {
+	return Transport(func(along Interval) any { return aToB(along) }, 1, 0, b)
+}
+
+// Going there and back loses nothing.
+// Read the body at both ends. k = 0: no trip at all, so a.
+// k = 1: all the way there and all the way back. In between: go part way.
+proof RoundTrip[A, B any](aToB Path(any, A, B), a A) Path(A, a, CastBack[A, B](aToB, Cast[A, B](aToB, a))) {
+	return func(k Interval) A {
+		return Transport(func(along Interval) any { return aToB(along) }, k, 0,
+			Transport(func(along Interval) any { return aToB(along) }, 0, k, a))
+	}
+}
+
+// ---- 2. Rewriting, Lean's ▸
+
+// Lean:  theorem subst (P : A → Type) (p : x = y) (px : P x) : P y := p ▸ px
+proof Rewrite[A any](P func(A) any, x, y A, xToY Path(A, x, y), px P(x)) P(y) {
+	return Transport(func(along Interval) any { return P(xToY(along)) }, 0, 1, px)
+}
+
+// The symmetry you got stuck on. Slide the LEFT end of a path along xToY:
+// at 0 the type is Path(A, x, x), where Stay lives.
+// at 1 the type is Path(A, y, x), which is the goal.
+//
+// Lean:  theorem symm (p : x = y) : y = x := p ▸ rfl
+proof Reverse[A any](x, y A, xToY Path(A, x, y)) Path(A, y, x) {
+	return Transport(func(along Interval) any { return Path(A, xToY(along), x) }, 0, 1, Stay[A](x))
+}
+
+// ---- 3. Moving a function wraps it in converters
+
+// If A and B are equal types, a func(A) A can be moved to a func(B) B.
+// The checker computes what that means: convert the argument back to A, call f,
+// convert the result forward to B. Stay is enough, because both sides compute
+// to the same thing.
+proof MovedFunc[A, B any](aToB Path(any, A, B), f func(A) A, b B) Path(
+	B,
+	Transport(func(along Interval) any { return func(aToB(along)) aToB(along) }, 0, 1, f)(b),
+	Cast[A, B](aToB, f(CastBack[A, B](aToB, b))),
+) {
+	return Stay[B](Cast[A, B](aToB, f(CastBack[A, B](aToB, b))))
+}
+
+// ---- The Go you write by hand today for that last one
+
+func Adapt[A, B any](to func(A) B, from func(B) A, f func(A) A) func(B) B {
+	return func(b B) B { return to(f(from(b))) }
+}
+
+func main() {
+	parse := func(s string) int { n, _ := strconv.Atoi(s); return n }
+	next := Adapt(strconv.Itoa, parse, func(n int) int { return n + 1 })
+	fmt.Println(next("24"))
+}

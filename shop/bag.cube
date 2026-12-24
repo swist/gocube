@@ -1,0 +1,18 @@
+package shop
+
+// Bag is a pile of prices. Swap says that their order doesn't matter, so every
+// checked function has to give the same answer for any order.
+data Bag {
+	Empty()
+	Add(price int, rest Bag)
+	Swap(x, y int, rest Bag) Path(Bag, Add(x, Add(y, rest)), Add(y, Add(x, rest)))
+}
+
+// FromSlice is plain Go. The checker doesn't look at it.
+func FromSlice(prices []int) Bag {
+	b := Empty()
+	for _, p := range prices {
+		b = Add(p, b)
+	}
+	return b
+}

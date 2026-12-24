@@ -1,0 +1,229 @@
+//go:build ignore
+
+package main
+
+import "fmt"
+
+     func Identity[A any](x A) A { return x }
+
+     func Then[A, B, C any](first func(A) B, second func(B) C) func(A) C {
+	return func(x A) C { return second(first(x)) }
+}
+
+// ---- 1. What every functor can do, and the laws it obeys
+
+// F[_] is a parameter that is itself generic. The two proof fields disappear
+// from the compiled program, but without them there is no Functor.
+//
+// Lean:  structure Functor (F : Type → Type) where ...
+                                    
+                                                    
+
+                                             
+                                                                       
+
+                                                       
+                                                                                     
+                                
+                               
+ 
+
+                                      
+                                           
+ 
+
+                                                                                    
+                                
+                                       
+                                                      
+                                                             
+  
+ 
+
+// ---- 2. Slices
+
+     type Slice[A any] = []A
+
+     func MapSlice[A, B any](change func(A) B, xs Slice[A]) Slice[B] {
+	return Build[B](len(xs), func(i int) B { return change(xs[i]) })
+}
+
+// Both laws hold just by computing.
+                                                                                       
+                
+ 
+
+                                                                                                
+                                   
+                                         
+                                               
+ 
+
+                                       
+                                                                         
+ 
+
+// ---- 3. Option
+
+type Option[A any] struct { tag int; c1 *struct{ f0 A } }; func None[A any]() Option[A] { return Option[A]{tag: 0} }; func Some[A any](x0 A) Option[A] { return Option[A]{tag: 1, c1: &struct{ f0 A }{x0}} }                    
+       
+          
+ 
+
+     func MapOption[A, B any](change func(A) B, box Option[A]) Option[B] {
+	switch cube := box ; cube.tag {
+	case 0      :
+		return None[B]()
+	case 1       : x := cube.c1.f0; _ = x;
+		return Some[B](change(x))
+	default: panic("unreachable") }
+}
+
+                                                                                              
+             
+             
+                     
+              
+                      
+  
+ 
+
+                                                                                                    
+                                     
+                                            
+             
+             
+                     
+              
+                                     
+  
+ 
+
+                                         
+                                                                            
+ 
+
+// ---- 4. Any functor inside any other
+
+                                                                     
+
+                                                                                              
+                                                         
+                                                                                                           
+ 
+
+// The inner law says that two functions agree at every inner box. Swapping the
+// two func lines turns that into a path between the functions themselves. Lean
+// needs an axiom for this step (funext).
+                                                                                                                         
+                 
+                                              
+       
+             
+                                               
+                       
+      
+                                        
+                                               
+                                      
+          
+    
+                     
+ 
+
+                                                                                                   
+                                                              
+                 
+                                                         
+                                                                                    
+             
+                                                          
+                                                
+                                                                                   
+                                        
+                                               
+                                                   
+          
+    
+                                                
+ 
+
+// So functors nest, laws included, whatever they are.
+                                                                                                                       
+                                            
+                                                    
+                                                  
+ 
+
+// ---- 5. Code that works for every functor
+
+                                                                                 
+                                                     
+ 
+
+// The law makes this faster version safe, for every functor at once.
+                                                                                          
+                                                       
+ 
+
+                                                                                           
+                                                               
+                                        
+ 
+
+     func OrElse[A any](box Option[A], fallback A) A {
+	switch cube := box ; cube.tag {
+	case 0      :
+		return fallback
+	case 1       : x := cube.c1.f0; _ = x;
+		return x
+	default: panic("unreachable") }
+}
+
+func main() {
+	addOne := func(x int) int { return x + 1 }
+	shout := func(s string) string { return s + "!" }
+
+	fmt.Println(Twice_SliceFunctor(addOne, []int{1, 2, 3}))
+	fmt.Println(OrElse(Twice_OptionFunctor(shout, Some("hello")), "nobody"))
+
+	// A slice of options, with no new code for it.
+	boxes := []Option[int]{Some(10), None[int](), Some(30)}
+	for _, box := range TwiceInOnePass_NestedFunctor_SliceFunctor_OptionFunctor(addOne, boxes) {
+		fmt.Print(OrElse(box, -1), " ")
+	}
+	fmt.Println()
+}
+
+//line functor.cube:160
+func Twice_SliceFunctor[A any](change func(A) A, box Slice[A]) Slice[A] {
+	return MapSlice[A, A](change, MapSlice[A, A](change, box))
+}
+
+//line functor.cube:160
+func Twice_OptionFunctor[A any](change func(A) A, box Option[A]) Option[A] {
+	return MapOption[A, A](change, MapOption[A, A](change, box))
+}
+
+//line functor.cube:108
+type Nested_Slice_Option[A any] = Slice[Option[A]]
+
+//line functor.cube:110
+func MapNested_SliceFunctor_OptionFunctor[A, B any](
+	change func(A) B, box Slice[Option[A]]) Slice[Option[B]] {
+	return MapSlice[Option[A], Option[B]](func(inner Option[A]) Option[B] { return MapOption[A, B](change, inner) }, box)
+}
+
+//line functor.cube:165
+func TwiceInOnePass_NestedFunctor_SliceFunctor_OptionFunctor[A any](change func(A) A, box Nested_Slice_Option[A]) Nested_Slice_Option[A] {
+	return MapNested_SliceFunctor_OptionFunctor[A, A](Then[A, A, A](change, change), box)
+}
+
+// Build makes the slice of f(0) up to f(n-1).
+func Build[A any](n int, f func(int) A) []A {
+	xs := make([]A, n)
+	for i := range xs {
+		xs[i] = f(i)
+	}
+	return xs
+}

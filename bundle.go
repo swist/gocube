@@ -1,0 +1,289 @@
+package main
+
+// bundle.go: an operation together with the laws it obeys.
+//
+//	pure type Functor[F[_] any] struct {
+//		Map         func[A, B any](f func(A) B, x F[A]) F[B]
+//		MapIdentity proof[A any](x F[A]) Path(F[A], Map[A, A](Identity[A], x), x)
+//	}
+//	pure var ListFunctor = Functor[List]{Map: MapList, MapIdentity: MapListIdentity}
+//
+// Lean calls these a structure and an instance. They exist only at compile time:
+// in a copy for ListFunctor, M.Map is simply MapList.
+//
+// A struct of plain data is something else: see struct.go.
+//
+// Build is here too. It is how a pure func makes a slice.
+
+import (
+	"go/token"
+	"strings"
+)
+
+type Field struct {
+	At       token.Pos
+	Name     string
+	Proof    bool
+	X        Expr // its type in a bundle, or its value in a value
+	From, To int  // the tokens of X
+}
+
+// Bundle holds the type of each field. It may use the bundle's parameters and
+// the fields before it. This is what lets a law talk about Map.
+type Bundle struct {
+	Decl  *Decl
+	Types []Term
+	Level int
+}
+
+func newChecker() *Checker {
+	return &Checker{Globals: map[string]*Global{}, Bundles: map[string]*Bundle{}, Missing: map[token.Pos]string{}}
+}
+
+// ---- Parsing
+
+func (p *parser) bundle(d *Decl) token.Pos {
+	d.Kind = "bundle"
+	end := p.fields(d, token.SEMICOLON, func(f *Field) {
+		if t := p.peek(); t.kind == token.IDENT && t.lit == "proof" {
+			// proof[A any](x A) B has the type func[A any](x A) B.
+			f.Proof = true
+			p.toks[p.i].kind = token.FUNC
+		}
+		f.X = p.typ()
+	})
+	from := p.i
+	if d.Requires = p.contract("requires")["requires"]; p.i > from {
+		last := p.toks[p.i-1]
+		end = last.pos
+		size := len(last.lit)
+		if size == 0 {
+			size = len(last.kind.String())
+		}
+		p.erase = append(p.erase, span{from: p.file.Offset(p.toks[from-1].pos) + 1, to: p.file.Offset(end) + size})
+	}
+	p.endDecl()
+	return end
+}
+
+func (p *parser) value(d *Decl) token.Pos {
+	p.want(token.ASSIGN)
+	d.Result = p.typ()
+	end := p.fields(d, token.COMMA, func(f *Field) {
+		p.want(token.COLON)
+		f.From = p.i
+		f.X = p.expr()
+		f.To = p.i
+	})
+	p.endDecl()
+	return end
+}
+
+func (p *parser) fields(d *Decl, sep token.Token, rest func(*Field)) token.Pos {
+	p.want(token.LBRACE)
+	seen := map[string]bool{}
+	for p.peek().kind != token.RBRACE {
+		var group []Field // X, Y int
+		for {
+			id := p.want(token.IDENT)
+			if seen[id.lit] {
+				fail(id.pos, "%s is there twice", id.lit)
+			}
+			seen[id.lit] = true
+			group = append(group, Field{At: id.pos, Name: id.lit})
+			if sep == token.COMMA || !p.got(token.COMMA) {
+				break
+			}
+		}
+		f := group[len(group)-1]
+		rest(&f)
+		for _, g := range group {
+			g.Proof, g.X, g.From, g.To = f.Proof, f.X, f.From, f.To
+			d.Fields = append(d.Fields, g)
+		}
+		if !p.got(sep) {
+			break
+		}
+	}
+	return p.want(token.RBRACE).pos
+}
+
+// ---- Checking
+
+func (ck *Checker) bundle(d *Decl) {
+	if d.Name == "_" || builtin[d.Name] {
+		fail(d.At, "%s can't be used as a declaration's name", d.Name)
+	}
+	c := ck.newCtx(d)
+	g := &Global{Arity: len(d.TParams), Decl: d}
+	var doms, vars []Term
+	for i, p := range d.TParams {
+		t, k := c.typeParam(p)
+		if k == kindLaw {
+			fail(p.Type.Pos(), "put this proof in a bundle, and take that as the parameter")
+		}
+		doms, g.Kinds = append(doms, t), append(g.Kinds, k)
+		vars = append(vars, TVar{len(d.TParams) - 1 - i})
+		c = c.bind(p.Name, eval(c.Env, t))
+		c.Locals[i].Kind = k
+	}
+	var typ, val Term
+	if d.Kind == "bundle" {
+		b := &Bundle{Decl: d}
+		c := c
+		c.Pure = false
+		level := 1 // at least, so that it can't pass for an ordinary type
+		for i, f := range d.Fields {
+			t, l := c.typ(f.X)
+			level = max(level, l)
+			b.Types = append(b.Types, t)
+			v := eval(c.Env, t)
+			if _, ok := v.(VPath); ok {
+				d.Fields[i].Proof = true
+			}
+			c = c.bind(f.Name, v)
+		}
+		b.Level = level
+		ck.Bundles[d.Name] = b
+		typ, val = TUniv{level}, TPrim{"type " + d.Name, vars}
+	} else {
+		typ, val = c.value(d)
+	}
+	for i := len(doms) - 1; i >= 0; i-- {
+		typ = TPi{d.TParams[i].Name, doms[i], typ}
+		val = TLam{d.TParams[i].Name, val}
+	}
+	g.Type, g.Val = eval(nil, typ), eval(nil, val)
+	ck.Globals[d.Name] = g
+}
+
+// value checks Functor[List]{Map: MapList, ...}.
+func (c Ctx) value(d *Decl) (typ, val Term) {
+	free := c
+	free.Pure = false
+	typ, _ = free.typ(d.Result)
+	want := eval(c.Env, typ)
+	if data, ok := want.(VData); ok && data.D.Struct {
+		fail(d.At, "%s is an ordinary struct, so make its values inside a pure func: %s{...}", data.D.Name, data.D.Name)
+	}
+	if !c.isBundle(want) {
+		fail(d.Result.Pos(), "this must be a pure struct type, such as Functor[List]")
+	}
+	b := c.Bundles[want.(VPrim).Op[len("type "):]]
+	env := append(Env(nil), want.(VPrim).Args...)
+	rec := TRecord{}
+	for i, w := range b.Decl.Fields {
+		ty := eval(env, b.Types[i])
+		var f *Field
+		for j := range d.Fields {
+			if d.Fields[j].Name == w.Name {
+				f = &d.Fields[j]
+			}
+		}
+		if f == nil {
+			what := "field"
+			if w.Proof {
+				what = "proof"
+			}
+			fail(d.At, "%s has no %s %s\n    want  %s", d.Name, what, w.Name, c.show(ty))
+		}
+		f.Proof = w.Proof
+		in := c
+		in.Pure = !w.Proof
+		t := in.check(f.X, ty)
+		rec.Names, rec.Vals = append(rec.Names, w.Name), append(rec.Vals, t)
+		env = append(env, eval(c.Env, t))
+	}
+	for _, f := range d.Fields {
+		known := false
+		for _, w := range b.Decl.Fields {
+			known = known || w.Name == f.Name
+		}
+		if !known {
+			fail(f.At, "%s has no field %s", b.Decl.Name, f.Name)
+		}
+	}
+	return typ, rec
+}
+
+func (c Ctx) isBundle(v Value) bool {
+	p, ok := v.(VPrim)
+	return ok && strings.HasPrefix(p.Op, "type ")
+}
+
+func (c Ctx) field(e *Sel) (Term, Value) {
+	x, ty := c.infer(e.X)
+	if data, ok := ty.(VData); ok && data.D.Struct {
+		return c.structField(e, x, data)
+	}
+	if !c.isBundle(ty) {
+		fail(e.At, "only a pure struct has fields here, but this has type %s", c.show(ty))
+	}
+	self := eval(c.Env, x)
+	b := c.Bundles[ty.(VPrim).Op[len("type "):]]
+	env := append(Env(nil), ty.(VPrim).Args...)
+	for i, f := range b.Decl.Fields {
+		if f.Name == e.Name {
+			if f.Proof && c.Pure {
+				fail(e.At, "%s is a proof, and proofs are erased, so a pure func can't use it", e.Name)
+			}
+			return TProj{x, e.Name}, eval(env, b.Types[i])
+		}
+		env = append(env, proj(self, f.Name))
+	}
+	fail(e.At, "%s has no field %s", b.Decl.Name, e.Name)
+	return nil, nil
+}
+
+func proj(x Value, name string) Value {
+	if r, ok := x.(VRecord); ok {
+		for i, n := range r.Names {
+			if n == name {
+				return r.Vals[i]
+			}
+		}
+	}
+	return VProj{x, name}
+}
+
+// ---- Build
+
+const buildFunc = `
+// Build makes the slice of f(0) up to f(n-1).
+func Build[A any](n int, f func(int) A) []A {
+	xs := make([]A, n)
+	for i := range xs {
+		xs[i] = f(i)
+	}
+	return xs
+}
+`
+
+// build checks Build[A](n, func(i int) A { ... }). The function may assume that
+// i is in range, so it can index another slice of the same length.
+func (c Ctx) build(e *Call) (Term, Value) {
+	b, ok := e.Fn.(*Call)
+	if !ok {
+		return nil, nil
+	}
+	if id, ok := b.Fn.(*Ident); !ok || id.Name != "Build" || c.lookup("Build") >= 0 {
+		return nil, nil
+	}
+	if len(b.Args) != 1 || len(e.Args) != 2 {
+		c.infer(b.Fn) // reports how to write it
+	}
+	f, ok := e.Args[1].(*FuncLit)
+	if !ok {
+		c.infer(b.Fn)
+	}
+	c.Checker.Build = c.Checker.Build || c.Pure
+	t, _ := c.typ(b.Args[0])
+	elem := eval(c.Env, t)
+	n := c.check(e.Args[0], vInt)
+	nv, zero := eval(c.Env, n), VLit{int64(0)}
+	c.mustProve(e.Args[0].Pos(), "that this length isn't negative", prim("<=", zero, nv))
+	i := c.fresh("i") // f's parameter, once it's bound
+	in := c.assume(prim("<=", zero, i), true).assume(prim("<", i, nv), true)
+	fn := in.check(f, VPi{"i", vInt, func(Value) Value { return elem }})
+	return TPrim{"build", []Term{n, fn}}, prim("[]", elem)
+}

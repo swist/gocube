@@ -1,0 +1,81 @@
+//go:build ignore
+
+package main
+
+import "fmt"
+
+// Lesson 3: safety. Every index and division is now something to prove.
+
+// Get may assume what it requires. That is enough to know xs[i] is in range.
+//
+// Lean:  def get (xs : Array Int) (i : Int) (h : 0 ≤ i ∧ i < xs.size) : Int
+pure func Get(xs []int, i int) int
+	requires 0 <= i && i < len(xs)
+{
+	return xs[i]
+}
+
+// GetOr requires nothing, so anyone may call it. To call Get, it must first
+// make sure of what Get requires, and the if does that.
+pure func GetOr(xs []int, i int, fallback int) int {
+	if 0 <= i && i < len(xs) {
+		return Get(xs, i)
+	}
+	return fallback
+}
+
+// The other way round: get the bad cases out of the way first.
+// && and || stop early in Go, and the checker knows it.
+pure func IsZeroAt(xs []int, i int) bool {
+	return i >= 0 && i < len(xs) && xs[i] == 0
+}
+
+pure func Last[A any](xs []A) A
+	requires len(xs) > 0
+{
+	return xs[len(xs)-1]
+}
+
+// ensures says something about the result. Callers can rely on it.
+pure func Clamp(i, n int) int
+	requires n > 0
+	ensures 0 <= result && result < n
+{
+	if i < 0 {
+		return 0
+	}
+	if i >= n {
+		return n - 1
+	}
+	return i
+}
+
+pure func Nearest(xs []int, i int) int
+	requires len(xs) > 0
+{
+	return Get(xs, Clamp(i, len(xs)))
+}
+
+pure func Average(total, count int) int {
+	if count == 0 {
+		return 0
+	}
+	return total / count
+}
+
+// The cubical part is still here. There is no curve from true to false: if
+// there were, you could slide a type from A to B along it and turn any A into
+// any B. This is why bool is two separate islands.
+proof TrueNotFalse[A, B any](p Path(bool, true, false), a A) B {
+	return Transport(func(along Interval) any {
+		if p(along) {
+			return A
+		}
+		return B
+	}, 0, 1, a)
+}
+
+func main() {
+	xs := []int{24, 25, 26}
+	fmt.Println(Get(xs, 1), GetOr(xs, 99, -1), Nearest(xs, 99), Last(xs), IsZeroAt(xs, -5), Average(75, 3))
+}

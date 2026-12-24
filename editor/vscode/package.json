@@ -1,0 +1,57 @@
+{
+  "name": "gocube",
+  "displayName": "gocube",
+  "description": "Cubical proofs beside Go code: colours, errors, hover and go to definition for .cube files",
+  "version": "0.1.0",
+  "publisher": "gocube-local",
+  "private": true,
+  "license": "BSD-3-Clause",
+  "engines": { "vscode": "^1.91.0" },
+  "categories": ["Programming Languages"],
+  "main": "./out/extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "gocube",
+        "aliases": ["Go with proofs"],
+        "extensions": [".cube"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "gocube",
+        "scopeName": "source.gocube",
+        "path": "./syntaxes/gocube.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "gocube",
+      "properties": {
+        "gocube.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Where the gocube program is. If empty, it is looked for on the PATH and then in Go's bin folder."
+        },
+        "gocube.buildOnSave": {
+          "type": "boolean",
+          "default": true,
+          "description": "When a .cube file is saved and its package has no errors, write the .go files beside it."
+        }
+      }
+    },
+    "commands": [
+      { "command": "gocube.restart", "title": "gocube: Restart the language server" }
+    ]
+  },
+  "scripts": {
+    "build": "esbuild extension.js --bundle --platform=node --external:vscode --outfile=out/extension.js",
+    "package": "npm run build && vsce package --no-dependencies --skip-license --allow-missing-repository -o gocube.vsix"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.25.0",
+    "vscode-languageclient": "^9.0.1"
+  }
+}

@@ -1,0 +1,22 @@
+//go:build ignore
+
+package main
+
+data Bag {
+	Empty()
+	Add(x int, rest Bag)
+	Swap(x, y int, rest Bag) Path(Bag, Add(x, Add(y, rest)), Add(y, Add(x, rest)))
+}
+
+// The first element of a bag? There is no such thing: it depends on the order.
+// The best try for Swap is to stay at x, and that's wrong at one end.
+pure func First(b Bag, fallback int) int {
+	switch b {
+	case Empty():
+		return fallback
+	case Add(x, rest):
+		return x
+	case Swap(x, y, rest)(along):
+		return x
+	}
+}

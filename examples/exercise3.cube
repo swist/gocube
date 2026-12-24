@@ -1,0 +1,13 @@
+//go:build ignore
+
+package main
+
+// Add up two neighbours. The checker refuses this as it stands.
+//
+// 1. Write the weakest requires that makes it pass, between the result type
+//    and the body, on its own line.
+// 2. Then write PairSumOr(xs, i, fallback), which requires nothing and
+//    calls PairSum.
+pure func PairSum(xs []int, i int) int {
+	return xs[i] + xs[i+1]
+}

@@ -1,0 +1,65 @@
+//go:build ignore
+
+package main
+
+import (
+	"fmt"
+	"strings"
+)
+
+// Ordinary generic Go. `pure` asks the checker to look at it too.
+
+pure func Identity[A any](x A) A { return x }
+
+pure func Compose[A, B, C any](g func(B) C, f func(A) B) func(A) C {
+	return func(x A) C { return g(f(x)) }
+}
+
+// Stay is the path that doesn't move.
+proof Stay[A any](x A) Path(A, x, x) {
+	return func(along Interval) A { return x }
+}
+
+// Both sides compute to the same function, so standing still is enough.
+proof ComposeIdentity[A, B any](f func(A) B) Path(func(A) B, Compose[A, A, B](f, Identity[A]), f) {
+	return Stay[func(A) B](f)
+}
+
+proof ComposeAssoc[A, B, C, D any](atEach func(C) D, g func(B) C, f func(A) B) Path(
+	func(A) D,
+	Compose[A, B, D](Compose[B, C, D](atEach, g), f),
+	Compose[A, C, D](atEach, Compose[A, B, C](g, f)),
+) {
+	return Stay[func(A) D](func(x A) D { return atEach(g(f(x))) })
+}
+
+// Apply f to every point of a path. In Lean: congrArg.
+proof ApplyToPath[A, B any](f func(A) B, x, y A, xToY Path(A, x, y)) Path(B, f(x), f(y)) {
+	return func(along Interval) B { return f(xToY(along)) }
+}
+
+// atEach gives, for each x, a curve from f(x) to g(x). PathFromPoints bundles those curves
+// into one curve from f to g. In Lean this rests on an axiom. Here we swap two
+// arguments: atEach takes x, then along. The answer
+// takes along, then x.
+proof PathFromPoints[A, B any](f, g func(A) B, atEach func(x A) Path(B, f(x), g(x))) Path(func(A) B, f, g) {
+	return func(along Interval) func(A) B {
+		return func(x A) B { return atEach(x)(along) }
+	}
+}
+
+// Putting it together: swapping in an equal function inside a pipeline.
+proof SwapStage[A, B, C any](g func(B) C, f, k func(A) B, atEach func(x A) Path(B, f(x), k(x))) Path(
+	func(A) C,
+	Compose[A, B, C](g, f),
+	Compose[A, B, C](g, k),
+) {
+	return func(along Interval) func(A) C {
+		return Compose[A, B, C](g, PathFromPoints[A, B](f, k, atEach)(along))
+	}
+}
+
+func main() {
+	shout := Compose(strings.ToUpper, strings.TrimSpace)
+	fmt.Println(shout("  merry christmas  "), Identity(2026))
+}

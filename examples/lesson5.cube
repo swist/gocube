@@ -1,0 +1,154 @@
+//go:build ignore
+
+package main
+
+import "fmt"
+
+// ---- 1. Composition: completing a box
+
+proof Stay[A any](x A) Path(A, x, x) {
+	return func(along Interval) A { return x }
+}
+
+// Lean: congrArg
+proof ApplyToPath[A, B any](f func(A) B, x, y A, xToY Path(A, x, y)) Path(B, f(x), f(y)) {
+	return func(along Interval) B { return f(xToY(along)) }
+}
+
+// Lean: Eq.trans
+//
+//	    x - - - - - z       the result, at up = 1
+//	    |           |
+//	  x |           | yToZ(up)
+//	    |           |
+//	    x --------- y       the cap, xToY(along), at up = 0
+//	along = 0   along = 1
+proof Join[A any](x, y, z A, xToY Path(A, x, y), yToZ Path(A, y, z)) Path(A, x, z) {
+	return func(along Interval) A {
+		return CloseBox(A, 0, 1, xToY(along),
+			When(along == 0, func(up Interval) A { return x }),
+			When(along == 1, func(up Interval) A { return yToZ(up) }))
+	}
+}
+
+// Lean: Eq.symm. The cap is x standing still, and the left wall climbs xToY.
+proof Reverse[A any](x, y A, xToY Path(A, x, y)) Path(A, y, x) {
+	return func(along Interval) A {
+		return CloseBox(A, 0, 1, x,
+			When(along == 0, func(up Interval) A { return xToY(up) }),
+			When(along == 1, func(up Interval) A { return x }))
+	}
+}
+
+// Going along a path and then standing still is the same path. A path between paths: stop the
+// composition at k instead of 1, and slide k.
+proof JoinStay[A any](x, y A, xToY Path(A, x, y)) Path(Path(A, x, y), xToY, Join[A](x, y, y, xToY, Stay[A](y))) {
+	return func(k, along Interval) A {
+		return CloseBox(A, 0, k, xToY(along),
+			When(along == 0, func(up Interval) A { return x }),
+			When(along == 1, func(up Interval) A { return y }))
+	}
+}
+
+// ---- 2. Induction is recursion
+
+data Nat {
+	Zero()
+	Succ(n Nat)
+}
+
+pure func Plus(a, b Nat) Nat {
+	switch a {
+	case Zero():
+		return b
+	case Succ(n):
+		return Succ(Plus(n, b))
+	}
+}
+
+// PlusZero(n) in the second case is the induction hypothesis.
+proof PlusZero(a Nat) Path(Nat, Plus(a, Zero()), a) {
+	switch a {
+	case Zero():
+		return Stay[Nat](Zero())
+	case Succ(n):
+		return func(along Interval) Nat { return Succ(PlusZero(n)(along)) }
+	}
+}
+
+proof PlusSucc(a, b Nat) Path(Nat, Plus(a, Succ(b)), Succ(Plus(a, b))) {
+	switch a {
+	case Zero():
+		return Stay[Nat](Succ(b))
+	case Succ(n):
+		return func(along Interval) Nat { return Succ(PlusSucc(n, b)(along)) }
+	}
+}
+
+// Succ(n + b)  =  Succ(b + n)  =  b + Succ(n)
+proof PlusComm(a, b Nat) Path(Nat, Plus(a, b), Plus(b, a)) {
+	switch a {
+	case Zero():
+		return Reverse[Nat](Plus(b, Zero()), b, PlusZero(b))
+	case Succ(n):
+		return Join[Nat](Succ(Plus(n, b)), Succ(Plus(b, n)), Plus(b, Succ(n)),
+			func(along Interval) Nat { return Succ(PlusComm(n, b)(along)) },
+			Reverse[Nat](Plus(b, Succ(n)), Succ(Plus(b, n)), PlusSucc(b, n)))
+	}
+}
+
+// ---- 3. A type with a path in it
+
+// A Bag is a list that has forgotten its order. Swap isn't a function that
+// swaps. It says that these two bags are equal, by declaring a path.
+data Bag[A any] {
+	Empty()
+	Add(x A, rest Bag[A])
+	Swap(x, y A, rest Bag[A]) Path(Bag[A], Add(x, Add(y, rest)), Add(y, Add(x, rest)))
+}
+
+// A function out of Bag must say where it sends the path. So it must give equal
+// results for equal bags. Here that needs x + (y + s) = y + (x + s).
+pure func Sum(b Bag[int]) int {
+	switch b {
+	case Empty():
+		return 0
+	case Add(x, rest):
+		return x + Sum(rest)
+	case Swap(x, y, rest)(along):
+		return ByArithmetic(x+(y+Sum(rest)), y+(x+Sum(rest)))(along)
+	}
+}
+
+// Going into another Bag, a swap can be sent to a swap.
+pure func Union[A any](a, b Bag[A]) Bag[A] {
+	switch a {
+	case Empty():
+		return b
+	case Add(x, rest):
+		return Add(x, Union[A](rest, b))
+	case Swap(x, y, rest)(along):
+		return Swap[A](x, y, Union[A](rest, b))(along)
+	}
+}
+
+proof OrderIsGone() Path(Bag[int], Add(2, Add(3, Empty())), Add(3, Add(2, Empty()))) {
+	return Swap(2, 3, Empty[int]())
+}
+
+// So any function at all agrees on them, including one not written yet.
+proof NobodyCanTell[B any](f func(Bag[int]) B) Path(B, f(Add(2, Add(3, Empty()))), f(Add(3, Add(2, Empty())))) {
+	return func(along Interval) B { return f(OrderIsGone()(along)) }
+}
+
+pure func FromSlice(xs []int) Bag[int] {
+	b := Empty[int]()
+	for _, x := range xs {
+		b = Add(x, b)
+	}
+	return b
+}
+
+func main() {
+	fmt.Println(Sum(Union(FromSlice([]int{1, 2, 3}), FromSlice([]int{4, 5}))))
+}

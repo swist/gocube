@@ -1,0 +1,32 @@
+//go:build ignore
+
+package main
+
+// 1. Two paths out of the same point give a path between their ends.
+//    Lean: p.symm.trans q
+//    The cap is right. Fix the walls.
+proof Corner[A any](a, b, c A, aToB Path(A, a, b), aToC Path(A, a, c)) Path(A, b, c) {
+	return func(along Interval) A {
+		return CloseBox(A, 0, 1, a,
+			When(along == 0, func(up Interval) A { return a }),
+			When(along == 1, func(up Interval) A { return a }))
+	}
+}
+
+data Bag {
+	Empty()
+	Add(x int, rest Bag)
+	Swap(x, y int, rest Bag) Path(Bag, Add(x, Add(y, rest)), Add(y, Add(x, rest)))
+}
+
+// 2. Say where Size sends a swap. What does it do to the size?
+pure func Size(b Bag) int {
+	switch b {
+	case Empty():
+		return 0
+	case Add(x, rest):
+		return 1 + Size(rest)
+	case Swap(x, y, rest)(along):
+		return 2
+	}
+}

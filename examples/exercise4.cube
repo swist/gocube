@@ -1,0 +1,20 @@
+//go:build ignore
+
+package main
+
+// Count how many elements equal target. The answer is between 0 and len(xs),
+// but the checker can't see that yet.
+//
+// Add an invariant between `range xs` and the {, on its own line. If the
+// obvious one is refused, ask: what do I know about n halfway through?
+pure func Count(xs []int, target int) int
+	ensures 0 <= result && result <= len(xs)
+{
+	n := 0
+	for i, x := range xs {
+		if x == target {
+			n++
+		}
+	}
+	return n
+}

@@ -1,0 +1,78 @@
+# gocube
+
+Go with cubical proofs that the compiler never sees.
+
+You write proofs beside Go code in a `.cube` file. `gocube` checks them, erases them, and writes an ordinary `.go` file next to it. The Go compiler, and everyone who imports your package, only sees plain Go.
+
+```go
+// PriceAt can't panic when it is called from checked code.
+pure func PriceAt(prices []int, i int) int
+	requires 0 <= i && i < len(prices)
+{
+	return prices[i]
+}
+
+pure func Not(b bool) bool { return !b }
+
+proof Stay[A any](x A) x == x {
+	return func(along Interval) A { return x }
+}
+
+proof NotNot(b bool) Not(Not(b)) == b {
+	if b {
+		return Stay(true)
+	}
+	return Stay(false)
+}
+```
+
+## This is an experiment
+
+- **The checker isn't proved sound.** It has tests for false claims that it must refuse, but it may still accept a wrong proof. Don't rely on it for anything that matters.
+- **It covers a small part of Go**: pure, terminating functions over ints, bools, slices, structs and its own data types. There are no pointers or goroutines.
+- **Ordinary Go isn't checked.** If it calls a checked function without meeting its `requires`, nothing stops it.
+- **Claude, Anthropic's AI model, wrote the code and the lessons**, directed by [swist](https://github.com/swist), as a way to learn cubical type theory.
+
+The idea comes from [Rattle](https://github.com/anthropics/rattle), which does this for Rust-like code. This project isn't connected to it.
+
+## Try it
+
+You need Go 1.27 or later.
+
+```sh
+git clone https://github.com/swist/gocube
+cd gocube
+go run . check examples/lesson1.cube    # check the proofs
+go run . erase examples/lesson1.cube    # print the plain Go
+go run . check examples/wrong.cube      # see a false claim refused
+```
+
+To use it in a package of your own:
+
+```sh
+go install .
+gocube build ./...     # check, and write x.go beside each x.cube
+gocube verify ./...    # for CI: also fails if the generated Go is out of date
+```
+
+[`shop/`](shop) is a small package that mixes checked and ordinary Go.
+
+## Lessons
+
+They assume that you know Go and have seen a little Lean. Most end with an exercise.
+
+1. [Equality is a function](LESSON-1.md)
+2. [Transport](LESSON-2.md)
+3. [Proving that Get never panics](LESSON-3.md)
+4. [Loops](LESSON-4.md)
+5. [Boxes, induction, and types with paths in them](LESSON-5.md)
+6. [A conversion is a path](LESSON-6.md) (univalence)
+7. [.cube files in a normal Go package](LESSON-7.md)
+8. [.cube files in your editor](LESSON-8.md)
+9. [Structs you can trust, and shorter proofs](LESSON-9.md)
+
+There are also functors and other generics over generics, erased to one plain copy per use, in [`examples/functor.cube`](examples/functor.cube).
+
+## Licence
+
+[BSD 3-Clause](LICENSE). Copyright 2026 swist.

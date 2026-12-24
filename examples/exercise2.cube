@@ -1,0 +1,15 @@
+//go:build ignore
+
+package main
+
+// Transitivity: a curve from x to y, then one from y to z, give x to z.
+//
+// Lean:  theorem trans (p : x = y) (q : y = z) : x = z := q ▸ p
+//
+// This is Reverse's trick again, sliding the RIGHT end this time. Transport starts from
+// p, which is a Path(A, x, y). The type should have slid to Path(A, x, z) by
+// the time i reaches 1. Right now it doesn't slide at all.
+// Change only the type after the inner `return`.
+proof Join[A any](x, y, z A, xToY Path(A, x, y), yToZ Path(A, y, z)) Path(A, x, z) {
+	return Transport(func(along Interval) any { return Path(A, x, y) }, 0, 1, xToY)
+}

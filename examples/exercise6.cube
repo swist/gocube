@@ -1,0 +1,23 @@
+//go:build ignore
+
+package main
+
+proof Stay[A any](x A) Path(A, x, x) {
+	return func(along Interval) A { return x }
+}
+
+pure func Next(n int) int { return n + 1 }
+
+// 1. This claims that Next undoes Next. Write the function that does, and use
+//    it for `back` and in both proofs.
+proof OneUp() Path(any, int, int) {
+	return PathFromConversion(int, int, Next, Next,
+		func(n int) Path(int, Next(Next(n)), n) { return Stay(n) },
+		func(n int) Path(int, Next(Next(n)), n) { return Stay(n) })
+}
+
+// 2. Which number does 5 become when it moves along OneUp backwards, from 1 to
+//    0? Replace both zeros.
+proof FiveBack() Path(int, Transport(func(along Interval) any { return OneUp()(along) }, 1, 0, 5), 0) {
+	return Stay(0)
+}

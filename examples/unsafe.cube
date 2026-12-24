@@ -1,0 +1,11 @@
+//go:build ignore
+
+package main
+
+// The classic off-by-one: when i is the last index, i+1 is out of range.
+pure func Next(xs []int, i int) int {
+	if i < 0 || i >= len(xs) {
+		return 0
+	}
+	return xs[i+1]
+}

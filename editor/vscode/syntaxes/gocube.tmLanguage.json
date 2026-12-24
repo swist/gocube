@@ -1,0 +1,30 @@
+{
+  "name": "Go with proofs",
+  "scopeName": "source.gocube",
+  "injections": {
+    "L:source.gocube -string -comment": { "patterns": [{ "include": "#cube" }] }
+  },
+  "patterns": [{ "include": "source.go" }],
+  "repository": {
+    "cube": {
+      "patterns": [
+        {
+          "match": "^\\s*(proof)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
+          "captures": { "1": { "name": "keyword.other.gocube" }, "2": { "name": "entity.name.function.gocube" } }
+        },
+        {
+          "match": "^\\s*(data)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
+          "captures": { "1": { "name": "keyword.other.gocube" }, "2": { "name": "entity.name.type.gocube" } }
+        },
+        { "match": "^\\s*(pure)(?=\\s+(func|type|var)\\b)", "captures": { "1": { "name": "keyword.other.gocube" } } },
+        { "match": "^\\s*(requires|ensures|invariant|decreases)(?=\\s)", "captures": { "1": { "name": "keyword.other.gocube" } } },
+        { "match": "\\bproof(?=\\s*[\\[(])", "name": "keyword.other.gocube" },
+        { "match": "(?<!\\.)\\b(Interval|Path)\\b", "name": "support.type.gocube" },
+        {
+          "match": "(?<!\\.)\\b(Transport|CloseBox|When|PathFromConversion|ByArithmetic|Build)(?=\\s*[\\[(])",
+          "name": "support.function.gocube"
+        }
+      ]
+    }
+  }
+}

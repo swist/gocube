@@ -1,0 +1,13 @@
+//go:build ignore
+
+package main
+
+// Looks fine. But if n is the largest int, i <= n is always true: i wraps
+// around, and the loop never ends.
+pure func UpTo(n int) int {
+	count := 0
+	for i := 1; i <= n; i++ {
+		count++
+	}
+	return count
+}

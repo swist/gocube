@@ -1,0 +1,184 @@
+//go:build ignore
+
+package main
+
+import "fmt"
+
+proof Stay[A any](x A) Path(A, x, x) {
+	return func(along Interval) A { return x }
+}
+
+// ---- 1. A lossless conversion is a path
+
+pure func Not(b bool) bool { return !b }
+
+// Not undoes itself. In each branch of the if, b is known, so both sides
+// compute, and standing still is enough. In Lean: by cases b <;> rfl
+proof NotNot(b bool) Path(bool, Not(Not(b)), b) {
+	if b {
+		return Stay(true)
+	}
+	return Stay(false)
+}
+
+// The second path from bool to bool: there, back, and two proofs that nothing
+// is lost.
+proof Flip() Path(any, bool, bool) {
+	return PathFromConversion(bool, bool, Not, Not, NotNot, NotNot)
+}
+
+proof Move[A, B any](aToB Path(any, A, B), a A) B {
+	return Transport(func(along Interval) any { return aToB(along) }, 0, 1, a)
+}
+
+// Moving along Flip runs Not. Moving along the path that stands still doesn't.
+proof FlipFlips() Path(bool, Move(Flip(), true), false) {
+	return Stay(false)
+}
+
+proof StayStays() Path(bool, Move(func(along Interval) any { return bool }, true), true) {
+	return Stay(true)
+}
+
+// So the two paths are different. If they were equal, true would equal false.
+proof FlipIsNew(same Path(Path(any, bool, bool), Flip(), func(along Interval) any { return bool })) Path(bool, false, true) {
+	return func(along Interval) bool { return Move(same(along), true) }
+}
+
+// And if false equalled true, any A could be moved to any B.
+proof Absurd[A, B any](falseToTrue Path(bool, false, true), a A) B {
+	return Transport(func(along Interval) any {
+		if falseToTrue(along) {
+			return B
+		}
+		return A
+	}, 0, 1, a)
+}
+
+// ---- 2. Moving a theorem to another representation
+
+data Light {
+	Off()
+	On()
+}
+
+pure func ToLight(b bool) Light {
+	if b {
+		return On()
+	}
+	return Off()
+}
+
+pure func FromLight(l Light) bool {
+	switch l {
+	case Off():
+		return false
+	case On():
+		return true
+	}
+}
+
+proof LightAndBack(b bool) Path(bool, FromLight(ToLight(b)), b) {
+	if b {
+		return Stay(true)
+	}
+	return Stay(false)
+}
+
+proof BoolAndBack(l Light) Path(Light, ToLight(FromLight(l)), l) {
+	switch l {
+	case Off():
+		return Stay(Off())
+	case On():
+		return Stay(On())
+	}
+}
+
+proof BoolIsLight() Path(any, bool, Light) {
+	return PathFromConversion(bool, Light, ToLight, FromLight, LightAndBack, BoolAndBack)
+}
+
+// Not, carried part of the way from bool to Light.
+proof Toggle(along Interval) func(x BoolIsLight()(along)) BoolIsLight()(along) {
+	return Transport(func(k Interval) any { return func(BoolIsLight()(k)) BoolIsLight()(k) }, 0, along, Not)
+}
+
+// It works on lights now, although nobody wrote it.
+proof ToggleOff() Path(Light, Toggle(1)(Off()), On()) {
+	return Stay(On())
+}
+
+// NotNot, carried along with it. This is a proof about lights, obtained without
+// looking at a light.
+proof ToggleTwice(l Light) Path(Light, Toggle(1)(Toggle(1)(l)), l) {
+	return Transport(func(along Interval) any {
+		return func(x BoolIsLight()(along)) Path(BoolIsLight()(along), Toggle(along)(Toggle(along)(x)), x)
+	}, 0, 1, NotNot)(l)
+}
+
+// ---- 3. Counting trips round a circle
+
+data Circle {
+	Base()
+	Loop() Path(Circle, Base(), Base())
+}
+
+pure func Next(n int) int { return n + 1 }
+pure func Previous(n int) int { return n - 1 }
+
+proof NextAndBack(n int) Path(int, Previous(Next(n)), n) { return Stay(n) }
+proof BackAndNext(n int) Path(int, Next(Previous(n)), n) { return Stay(n) }
+
+// A type for each point of the circle: int at Base, and going round the loop
+// goes from int to int by adding one. It's a spiral staircase over the circle.
+proof Staircase(c Circle) any {
+	switch c {
+	case Base():
+		return int
+	case Loop()(along):
+		return PathFromConversion(int, int, Next, Previous, NextAndBack, BackAndNext)(along)
+	}
+}
+
+// Walk a trip on the staircase, starting at 0. The floor you end on says how
+// often you went round.
+proof Trips(trip Path(Circle, Base(), Base())) int {
+	return Transport(func(along Interval) any { return Staircase(trip(along)) }, 0, 1, 0)
+}
+
+proof Join[A any](x, y, z A, xToY Path(A, x, y), yToZ Path(A, y, z)) Path(A, x, z) {
+	return func(along Interval) A {
+		return CloseBox(A, 0, 1, xToY(along),
+			When(along == 0, func(up Interval) A { return x }),
+			When(along == 1, func(up Interval) A { return yToZ(up) }))
+	}
+}
+
+proof Reverse[A any](x, y A, xToY Path(A, x, y)) Path(A, y, x) {
+	return func(along Interval) A {
+		return CloseBox(A, 0, 1, x,
+			When(along == 0, func(up Interval) A { return xToY(up) }),
+			When(along == 1, func(up Interval) A { return x }))
+	}
+}
+
+proof Twice() Path(Circle, Base(), Base()) {
+	return Join(Base(), Base(), Base(), Loop(), Loop())
+}
+
+proof OneTrip() Path(int, Trips(Loop()), 1) { return Stay(1) }
+proof TwoTrips() Path(int, Trips(Twice()), 2) { return Stay(2) }
+proof Backwards() Path(int, Trips(Reverse(Base(), Base(), Loop())), -1) { return Stay(-1) }
+
+proof ThereAndBack() Path(int, Trips(Join(Base(), Base(), Base(), Twice(), Reverse(Base(), Base(), Loop()))), 1) {
+	return Stay(1)
+}
+
+// So the loop can't be shrunk to a point.
+proof LoopIsReal(shrunk Path(Path(Circle, Base(), Base()), Loop(), Stay(Base()))) Path(int, 1, 0) {
+	return func(along Interval) int { return Trips(shrunk(along)) }
+}
+
+func main() {
+	fmt.Println(Not(true), FromLight(ToLight(true)), Next(1))
+}

@@ -1,0 +1,40 @@
+//go:build ignore
+
+package main
+
+data Priority {
+	Low()
+	Medium()
+	High()
+}
+
+pure func Urgent(p Priority) bool {
+	switch p {
+	case Low():
+		return false
+	case Medium():
+		return false
+	case High():
+		return true
+	}
+}
+
+pure func FromUrgent(b bool) Priority {
+	if b {
+		return High()
+	}
+	return Low()
+}
+
+// bool can't tell Low from Medium, so coming back loses something, and the
+// checker refuses the middle case.
+proof ThereAndBack(p Priority) Path(Priority, FromUrgent(Urgent(p)), p) {
+	switch p {
+	case Low():
+		return func(along Interval) Priority { return Low() }
+	case Medium():
+		return func(along Interval) Priority { return Medium() }
+	case High():
+		return func(along Interval) Priority { return High() }
+	}
+}

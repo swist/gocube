@@ -1,0 +1,920 @@
+package main
+
+// syntax.go: the surface language. Tokens come from Go's own scanner, so
+// comments, strings and semicolon insertion behave exactly as in Go.
+//
+// The superset adds a few words, special only at the start of a top-level
+// declaration (where plain Go would report a syntax error, so no existing
+// program changes meaning):
+//
+//	pure func F[A any](x A) A { return x }        kept, checked AND compiled
+//	proof P[A any](x A) Path(A, x, x) { ... }     checked, then erased
+//	pure type T[A any] = func(int) A             kept, and the checker sees it
+//	data Option[A any] { None(); Some(x A) }     becomes a Go struct and funcs
+
+import (
+	"fmt"
+	"go/scanner"
+	"go/token"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// Types and terms share one grammar: in dependent type theory a type is an
+// expression like any other.
+type Expr interface{ Pos() token.Pos }
+
+type (
+	Ident struct {
+		At   token.Pos
+		Name string
+	}
+	Num struct { // an int, or an endpoint of the interval if 0 or 1
+		At token.Pos
+		N  int64
+	}
+	Call struct { // f(a, b) and also f[A, B]: both are application
+		Fn      Expr
+		Args    []Expr
+		Bracket bool      // written with [ ], so it may also be xs[i]
+		End     token.Pos // of the closing bracket
+	}
+	Sel struct { // X.Name, a field of a bundle
+		X    Expr
+		At   token.Pos // of Name
+		Name string
+	}
+	Slice struct { // []Elem
+		At   token.Pos
+		Elem Expr
+	}
+	Not struct {
+		At token.Pos
+		X  Expr
+	}
+	Binary struct {
+		At   token.Pos // of the operator
+		Op   token.Token
+		L, R Expr
+	}
+	FuncType struct { // func(x A) B, where B may mention x
+		At     token.Pos
+		Params []Param // func[A any](x A) B has A here too
+		Result Expr
+	}
+	FuncLit struct { // func(x A) B { return e }
+		Type *FuncType
+		Body *Block
+	}
+	StructLit struct { // Slot{Length: 3, Index: 1}
+		Type   Expr
+		Names  []*Ident // empty if the values are in order, without names
+		Values []Expr
+		End    token.Pos
+	}
+)
+
+func (e *Ident) Pos() token.Pos     { return e.At }
+func (e *Num) Pos() token.Pos       { return e.At }
+func (e *Call) Pos() token.Pos      { return e.Fn.Pos() }
+func (e *Sel) Pos() token.Pos       { return e.X.Pos() }
+func (e *Slice) Pos() token.Pos     { return e.At }
+func (e *Not) Pos() token.Pos       { return e.At }
+func (e *Binary) Pos() token.Pos    { return e.L.Pos() }
+func (e *FuncType) Pos() token.Pos  { return e.At }
+func (e *FuncLit) Pos() token.Pos   { return e.Type.At }
+func (e *StructLit) Pos() token.Pos { return e.Type.Pos() }
+
+type Param struct {
+	Name string
+	Type Expr
+	Text string // the type as written
+}
+
+// Statements.
+type Stmt interface{}
+
+type (
+	Block struct {
+		List []Stmt
+		End  token.Pos // the closing brace
+	}
+	Return struct{ X Expr }
+	Assign struct { // x, y := a, b or x, y = a, b
+		At     token.Pos
+		Define bool
+		Names  []*Ident
+		Values []Expr
+	}
+	If struct {
+		At   token.Pos
+		Init Stmt // may be nil
+		Cond Expr
+		Then *Block
+		Else []Stmt
+	}
+	For struct {
+		At         token.Pos
+		Init, Post Stmt // may be nil
+		Cond       Expr
+		Invariants []Expr
+		Decreases  Expr // nil: work it out from Cond
+		Body       *Block
+	}
+	Range struct { // for Key, Value := range Over
+		Key, Value *Ident // may be nil
+		Over       Expr
+		Loop       *For // At, Invariants, Decreases and Body
+	}
+	Switch struct { // on a data type
+		At    token.Pos
+		X     Expr
+		Cases []Case
+	}
+	Jump struct { // break or continue
+		At token.Pos
+		Go token.Token
+	}
+)
+
+type Case struct {
+	Con   *Ident
+	Names []*Ident
+	Dims  []*Ident // for a path constructor
+	Body  *Block
+}
+
+// Con is a constructor of a data type.
+type Con struct {
+	At     token.Pos
+	Name   string
+	Fields []Param
+	Text   []string // the fields' types, as written
+	Path   Expr     // for a path constructor, the Path that it is
+	Tag    int      // its position in the data type
+}
+
+type Decl struct {
+	Kind string // pure, proof, type, data, bundle, struct or value
+	Cons []*Con // for data
+	// Token indexes, for generating copies: the start, the name, the type
+	// parameters' brackets, and one past the end.
+	First, NameTok, Open, Close, Last int
+
+	At      token.Pos
+	Proof   bool // false: a pure func
+	Name    string
+	TParams []Param // the [A any] part
+	Params  []Param
+	Result  Expr
+	Body    *Block
+
+	Requires, Ensures []Expr
+
+	Fields []Field // of a bundle or a value, see bundle.go
+}
+
+// span is a byte range to blank out when erasing. If put is set, that text is
+// inserted in front of the blanks.
+type span struct {
+	from, to int
+	put      string
+}
+
+type tok struct {
+	pos  token.Pos
+	kind token.Token
+	lit  string
+}
+
+type parser struct {
+	file *token.File
+	src  []byte
+	toks []tok
+	i    int
+
+	erase []span
+	cons  map[string]*Con // constructors declared so far
+
+	// In a header, such as that of an if, a { opens the body. As in Go, a struct
+	// literal there needs ( ) around it.
+	header bool
+}
+
+type Error struct {
+	Pos token.Pos
+	Msg string
+}
+
+func fail(pos token.Pos, format string, args ...any) {
+	panic(&Error{pos, fmt.Sprintf(format, args...)})
+}
+
+func (p *parser) peek() tok { return p.toks[p.i] }
+func (p *parser) next() tok {
+	t := p.toks[p.i]
+	if t.kind != token.EOF {
+		p.i++
+	}
+	return t
+}
+func (p *parser) got(k token.Token) bool {
+	if p.peek().kind == k {
+		p.next()
+		return true
+	}
+	return false
+}
+func (p *parser) want(k token.Token) tok {
+	t := p.next()
+	if t.kind != k {
+		what := t.kind.String()
+		if t.kind == token.SEMICOLON && t.lit == "\n" {
+			what = "end of line"
+		} else if t.kind == token.IDENT {
+			what = t.lit
+		}
+		fail(t.pos, "expected %s, found %s", k, what)
+	}
+	return t
+}
+
+// parseFile finds the pure and proof declarations, and the spans to erase.
+// Everything else is skipped: it is the Go compiler's business.
+func parseFile(file *token.File, src []byte, cons map[string]*Con) (decls []*Decl, p *parser) {
+	p = &parser{file: file, src: src, cons: cons}
+	var s scanner.Scanner
+	s.Init(file, src, func(pos token.Position, msg string) {
+		fail(file.Pos(pos.Offset), "%s", msg)
+	}, 0)
+	for {
+		pos, kind, lit := s.Scan()
+		p.toks = append(p.toks, tok{pos, kind, lit})
+		if kind == token.EOF {
+			break
+		}
+	}
+	depth, start := 0, true
+	for p.peek().kind != token.EOF {
+		t := p.peek()
+		if depth == 0 && start && t.kind == token.IDENT && (t.lit == "pure" || t.lit == "proof" || t.lit == "data") && p.isDecl() {
+			p.next()
+			d := &Decl{At: t.pos, Kind: t.lit, Proof: t.lit == "proof", First: p.i}
+			from := file.Offset(t.pos)
+			to := from + len(t.lit)
+			if d.Kind == "pure" && !p.got(token.FUNC) {
+				if d.Kind = "value"; !p.got(token.VAR) {
+					p.want(token.TYPE)
+					d.Kind = "type"
+				}
+			}
+			mark := len(p.erase)
+			p.erase = append(p.erase, span{from: from, to: to})
+			end := p.decl(d)
+			if d.Proof {
+				// All of it goes, whatever is inside.
+				p.erase = append(p.erase[:mark], span{from: from, to: file.Offset(end) + 1})
+			}
+			if d.Kind == "data" {
+				p.erase = append(p.erase[:mark], span{from, file.Offset(end) + 1, d.goText()})
+			}
+			d.Last = p.i
+			if p.toks[p.i-1].kind == token.SEMICOLON {
+				d.Last--
+			}
+			decls = append(decls, d)
+			continue
+		}
+		switch t.kind {
+		case token.LPAREN, token.LBRACK, token.LBRACE:
+			depth++
+		case token.RPAREN, token.RBRACK, token.RBRACE:
+			depth--
+		}
+		start = t.kind == token.SEMICOLON
+		p.next()
+	}
+	return decls, p
+}
+
+// isDecl tells `data Option` from a declaration in plain Go. There, a word
+// at the start of a line can't be followed by one of these.
+func (p *parser) isDecl() bool {
+	k := p.toks[p.i+1].kind
+	return k == token.IDENT || k == token.FUNC || k == token.TYPE || k == token.VAR
+}
+
+func (p *parser) decl(d *Decl) (end token.Pos) {
+	d.NameTok = p.i
+	d.Name = p.want(token.IDENT).lit
+	if d.Open = p.i; p.got(token.LBRACK) {
+		d.TParams = p.params(token.RBRACK)
+		d.Close = p.i
+	} else {
+		d.Close = p.i
+	}
+	switch d.Kind {
+	case "value":
+		return p.value(d)
+	case "type":
+		if p.got(token.STRUCT) {
+			return p.bundle(d)
+		}
+		p.want(token.ASSIGN) // an alias, so that F[A] and what it means are the same type
+		d.Result = p.expr()
+		end = p.toks[p.i-1].pos
+		p.endDecl()
+		return end
+	case "data":
+		return p.data(d)
+	}
+	p.want(token.LPAREN)
+	d.Params = p.params(token.RPAREN)
+	d.Result = p.typ()
+	at := p.peek().pos
+	c := p.contract("requires", "ensures")
+	if d.Proof && len(c) > 0 {
+		fail(at, "requires and ensures belong on a pure func, a proof takes hypotheses as parameters")
+	}
+	d.Requires, d.Ensures = c["requires"], c["ensures"]
+	d.Body = p.block()
+	p.endDecl()
+	return d.Body.End
+}
+
+func (p *parser) endDecl() {
+	if t := p.peek(); t.kind != token.EOF {
+		p.want(token.SEMICOLON)
+	}
+}
+
+func (p *parser) data(d *Decl) token.Pos {
+	p.want(token.LBRACE)
+	for p.peek().kind != token.RBRACE {
+		t := p.want(token.IDENT)
+		if p.cons[t.lit] != nil {
+			fail(t.pos, "%s is already a constructor", t.lit)
+		}
+		con := &Con{At: t.pos, Name: t.lit, Tag: len(d.Cons)}
+		p.want(token.LPAREN)
+		con.Fields = p.params(token.RPAREN)
+		for _, f := range con.Fields {
+			con.Text = append(con.Text, f.Text)
+		}
+		if k := p.peek().kind; k != token.SEMICOLON && k != token.RBRACE {
+			con.Path = p.expr()
+		}
+		d.Cons = append(d.Cons, con)
+		p.cons[t.lit] = con
+		if !p.got(token.SEMICOLON) {
+			break
+		}
+	}
+	end := p.want(token.RBRACE).pos
+	p.endDecl()
+	return end
+}
+
+// goText is the Go for a data type, all on one line. A value has a tag that
+// says which constructor made it, and a pointer to that constructor's fields.
+// Path constructors aren't there: when a program runs, no path is ever part way.
+func (d *Decl) goText() string {
+	var names []string
+	for _, tp := range d.TParams {
+		names = append(names, tp.Name)
+	}
+	params, args := "", ""
+	if len(names) > 0 {
+		args = "[" + strings.Join(names, ", ") + "]"
+		params = "[" + strings.Join(names, ", ") + " any]"
+	}
+	typ := "type " + d.Name + params + " struct { tag int"
+	var funcs string
+	for _, c := range d.Cons {
+		if c.Path != nil {
+			continue
+		}
+		var fields, ps, vals []string
+		for i, t := range c.Text {
+			fields = append(fields, fmt.Sprintf("f%d %s", i, t))
+			ps = append(ps, fmt.Sprintf("x%d %s", i, t))
+			vals = append(vals, fmt.Sprintf("x%d", i))
+		}
+		box := "struct{ " + strings.Join(fields, "; ") + " }"
+		value := fmt.Sprintf("tag: %d", c.Tag)
+		if len(fields) > 0 {
+			typ += fmt.Sprintf("; c%d *%s", c.Tag, box)
+			value += fmt.Sprintf(", c%d: &%s{%s}", c.Tag, box, strings.Join(vals, ", "))
+		}
+		funcs += fmt.Sprintf("; func %s%s(%s) %s%s { return %s%s{%s} }",
+			c.Name, params, strings.Join(ps, ", "), d.Name, args, d.Name, args, value)
+	}
+	return typ + " }" + funcs
+}
+
+// dataSwitch parses a switch on a data type. In Go it becomes a switch on the tag.
+func (p *parser) dataSwitch() Stmt {
+	s := &Switch{At: p.next().pos}
+	put := func(from, to int, text string) { p.erase = append(p.erase, span{from, to, text}) }
+	at := p.file.Offset(p.peek().pos)
+	put(at, at, "cube := ")
+	back := p.inside(true)
+	s.X = p.expr()
+	back()
+	at = p.file.Offset(p.want(token.LBRACE).pos)
+	put(at, at, "; cube.tag ")
+	for p.peek().kind == token.CASE {
+		start, mark := p.file.Offset(p.next().pos), len(p.erase)
+		from := p.peek().pos
+		id := p.want(token.IDENT)
+		con := p.cons[id.lit]
+		if con == nil {
+			fail(id.pos, "%s isn't a constructor declared above", id.lit)
+		}
+		c := Case{Con: &Ident{id.pos, id.lit}, Body: &Block{}}
+		p.want(token.LPAREN)
+		for p.peek().kind != token.RPAREN {
+			t := p.want(token.IDENT)
+			c.Names = append(c.Names, &Ident{t.pos, t.lit})
+			if !p.got(token.COMMA) {
+				break
+			}
+		}
+		p.want(token.RPAREN)
+		if len(c.Names) != len(con.Fields) {
+			fail(id.pos, "%s has %d fields, not %d", id.lit, len(con.Fields), len(c.Names))
+		}
+		if con.Path != nil {
+			p.want(token.LPAREN)
+			for p.peek().kind == token.IDENT {
+				t := p.next()
+				c.Dims = append(c.Dims, &Ident{t.pos, t.lit})
+				if !p.got(token.COMMA) {
+					break
+				}
+			}
+			p.want(token.RPAREN)
+		}
+		to := p.file.Offset(p.want(token.COLON).pos)
+		put(p.file.Offset(from), to, fmt.Sprint(con.Tag))
+		text := ""
+		for i, n := range c.Names {
+			if n.Name != "_" {
+				text += fmt.Sprintf(" %s := cube.c%d.f%d; _ = %s;", n.Name, con.Tag, i, n.Name)
+			}
+		}
+		put(to+1, to+1, text)
+		for k := p.peek().kind; k != token.CASE && k != token.RBRACE; k = p.peek().kind {
+			c.Body.List = append(c.Body.List, p.stmt())
+			if !p.got(token.SEMICOLON) {
+				break
+			}
+		}
+		c.Body.End = p.peek().pos
+		if con.Path != nil { // this case never runs, so all of it goes
+			p.erase = append(p.erase[:mark], span{start, p.file.Offset(c.Body.End), ""})
+		}
+		s.Cases = append(s.Cases, c)
+	}
+	at = p.file.Offset(p.want(token.RBRACE).pos)
+	sep := ""
+	if p.toks[p.i-2].kind != token.SEMICOLON {
+		sep = "; " // only here: an empty statement confuses go test -cover
+	}
+	put(at, at, sep+`default: panic("unreachable") `)
+	return s
+}
+
+// inside sets header, and returns a func that puts it back.
+func (p *parser) inside(header bool) func() {
+	old := p.header
+	p.header = header
+	return func() { p.header = old }
+}
+
+// contract parses clauses such as `requires x > 0`, each starting with one of
+// the given words. They are erased, together with the { that follows them. That
+// { has to move up, because Go wants it on the line before the clauses.
+func (p *parser) contract(words ...string) map[string][]Expr {
+	defer p.inside(true)()
+	found := map[string][]Expr{}
+	from := p.file.Offset(p.peek().pos)
+	for {
+		at := p.i
+		p.got(token.SEMICOLON)
+		t := p.peek()
+		if t.kind == token.IDENT && slices.Contains(words, t.lit) {
+			p.next()
+			found[t.lit] = append(found[t.lit], p.expr())
+			continue
+		}
+		if len(found) > 0 && t.kind == token.LBRACE {
+			p.erase = append(p.erase, span{from, p.file.Offset(t.pos) + 1, " {"})
+		} else {
+			p.i = at
+		}
+		return found
+	}
+}
+
+func (p *parser) block() *Block {
+	defer p.inside(false)()
+	p.want(token.LBRACE)
+	b := &Block{}
+	for p.peek().kind != token.RBRACE {
+		b.List = append(b.List, p.stmt())
+		if !p.got(token.SEMICOLON) {
+			break
+		}
+	}
+	b.End = p.want(token.RBRACE).pos
+	return b
+}
+
+func (p *parser) stmt() Stmt {
+	switch t := p.peek(); t.kind {
+	case token.RETURN:
+		p.next()
+		return &Return{p.expr()}
+	case token.BREAK, token.CONTINUE:
+		p.next()
+		return &Jump{t.pos, t.kind}
+	case token.IF:
+		defer p.inside(true)()
+		p.next()
+		s := &If{At: t.pos}
+		if p.assigns() {
+			s.Init = p.simple()
+			p.want(token.SEMICOLON)
+		}
+		s.Cond = p.expr()
+		s.Then = p.block()
+		if p.got(token.ELSE) {
+			if p.peek().kind == token.IF {
+				s.Else = []Stmt{p.stmt()}
+			} else {
+				s.Else = p.block().List
+			}
+		}
+		return s
+	case token.FOR:
+		return p.loop()
+	case token.SWITCH:
+		return p.dataSwitch()
+	}
+	return p.simple()
+}
+
+func (p *parser) loop() Stmt {
+	defer p.inside(true)()
+	s := &For{At: p.next().pos}
+	var over *Range
+	if p.peek().kind == token.RANGE || p.assigns() && p.isRange() {
+		over = &Range{Loop: s}
+		if p.peek().kind != token.RANGE {
+			names, _ := p.names()
+			over.Key = names[0]
+			if len(names) == 2 {
+				over.Value = names[1]
+			} else if len(names) > 2 {
+				fail(names[2].At, "range gives at most two values")
+			}
+			p.want(token.DEFINE)
+		}
+		p.next()
+		over.Over = p.expr()
+	} else if p.assigns() || p.peek().kind == token.SEMICOLON {
+		if p.assigns() {
+			s.Init = p.simple()
+		}
+		p.want(token.SEMICOLON)
+		s.Cond = p.expr()
+		p.want(token.SEMICOLON)
+		if p.assigns() {
+			s.Post = p.simple()
+		}
+	} else if p.peek().kind == token.LBRACE {
+		s.Cond = &Ident{s.At, "true"}
+	} else {
+		s.Cond = p.expr()
+	}
+	mark := len(p.erase)
+	c := p.contract("invariant", "decreases")
+	s.Invariants = c["invariant"]
+	if ds := c["decreases"]; len(ds) > 1 {
+		fail(ds[1].Pos(), "a loop has only one decreases")
+	} else if len(ds) == 1 {
+		s.Decreases = ds[0]
+	}
+	from := p.i
+	s.Body = p.block()
+	if over != nil {
+		if k := over.Key; k != nil && k.Name != "_" && len(c) > 0 {
+			// If only the erased part used the key, Go would call it unused.
+			uses := func(t tok) bool { return t.kind == token.IDENT && t.lit == k.Name }
+			if !slices.ContainsFunc(p.toks[from:p.i], uses) {
+				p.erase[mark].put += " _ = " + k.Name + ";"
+			}
+		}
+		return over
+	}
+	return s
+}
+
+// names reads x, y, z and returns the token after them, without taking it.
+func (p *parser) names() ([]*Ident, tok) {
+	var ids []*Ident
+	for {
+		t := p.want(token.IDENT)
+		ids = append(ids, &Ident{t.pos, t.lit})
+		if !p.got(token.COMMA) {
+			return ids, p.peek()
+		}
+	}
+}
+
+// assigns reports whether a statement such as x := 1 or x++ comes next.
+func (p *parser) assigns() bool {
+	i := p.i
+	for p.toks[i].kind == token.IDENT {
+		i++
+		if p.toks[i].kind != token.COMMA {
+			break
+		}
+		i++
+	}
+	k := p.toks[i].kind
+	return i > p.i && (k == token.DEFINE || k == token.ASSIGN || k == token.INC || k == token.DEC ||
+		k >= token.ADD_ASSIGN && k <= token.AND_NOT_ASSIGN)
+}
+
+func (p *parser) isRange() bool {
+	i := p.i
+	for p.toks[i].kind == token.IDENT || p.toks[i].kind == token.COMMA {
+		i++
+	}
+	return p.toks[i].kind == token.DEFINE && p.toks[i+1].kind == token.RANGE
+}
+
+func (p *parser) simple() Stmt {
+	if t := p.peek(); !p.assigns() {
+		fail(t.pos, "expected return, if, for, switch, or an assignment to a variable")
+	}
+	names, op := p.names()
+	s := &Assign{At: op.pos, Define: op.kind == token.DEFINE, Names: names}
+	p.next()
+	if op.kind == token.DEFINE || op.kind == token.ASSIGN {
+		for {
+			s.Values = append(s.Values, p.expr())
+			if !p.got(token.COMMA) {
+				break
+			}
+		}
+		if len(s.Values) != len(names) {
+			fail(op.pos, "%d variables but %d values", len(names), len(s.Values))
+		}
+		return s
+	}
+	if len(names) != 1 {
+		fail(op.pos, "%s changes one variable at a time", op.kind)
+	}
+	// x += e means x = x + e, and x++ means x = x + 1.
+	var by Expr = &Num{op.pos, 1}
+	kind := token.ADD
+	switch op.kind {
+	case token.INC:
+	case token.DEC:
+		kind = token.SUB
+	default:
+		kind = op.kind - token.ADD_ASSIGN + token.ADD
+		by = p.expr()
+	}
+	s.Values = []Expr{&Binary{op.pos, kind, names[0], by}}
+	return s
+}
+
+// params parses up to the closing bracket, with Go's grouping: in (f, g T, x U)
+// both f and g have type T. If no entry has a name, all entries are types.
+func (p *parser) params(end token.Token) []Param {
+	defer p.inside(false)()
+	type entry struct {
+		first, typ Expr
+		text       string // of typ, or of first if there is no typ
+	}
+	text := func(i int) string { // from token i up to here
+		return string(p.src[p.file.Offset(p.toks[i].pos):p.file.Offset(p.peek().pos)])
+	}
+	var es []entry
+	named := false
+	for p.peek().kind != end {
+		at := p.i
+		e := entry{first: p.expr()}
+		e.text = text(at)
+		if k := p.peek().kind; k != token.COMMA && k != end {
+			at = p.i
+			e.typ = p.expr()
+			e.text = text(at)
+			named = true
+		}
+		es = append(es, e)
+		if !p.got(token.COMMA) {
+			break
+		}
+	}
+	p.want(end)
+	out := make([]Param, len(es))
+	if !named {
+		for i, e := range es {
+			out[i] = Param{"_", e.first, e.text}
+		}
+		return out
+	}
+	var typ Expr
+	var written string
+	for i := len(es) - 1; i >= 0; i-- {
+		if es[i].typ != nil {
+			typ, written = es[i].typ, es[i].text
+		}
+		if c, ok := es[i].first.(*Call); ok && c.Bracket && typ != nil {
+			// F[_] any is a type constructor: a func(any) any.
+			if id, ok := c.Fn.(*Ident); ok {
+				kind := &FuncType{At: id.At, Result: typ}
+				for _, a := range c.Args {
+					if u, ok := a.(*Ident); !ok || u.Name != "_" {
+						fail(a.Pos(), "write %s[_] for a parameter that is itself generic", id.Name)
+					}
+					kind.Params = append(kind.Params, Param{Name: "_", Type: &Ident{a.Pos(), "any"}})
+				}
+				out[i] = Param{id.Name, kind, written}
+				continue
+			}
+		}
+		id, ok := es[i].first.(*Ident)
+		if !ok || typ == nil {
+			fail(es[i].first.Pos(), "mixed named and unnamed parameters")
+		}
+		out[i] = Param{id.Name, typ, written}
+	}
+	return out
+}
+
+// typ parses a type written directly before a body. As in Go, the { after
+// func(A) B then opens that body, and does not make func(A) B a literal.
+//
+// A type can be an equation. func(x A) f(x) == g(x) says it for every x.
+func (p *parser) typ() Expr  { return p.binary(token.EQL.Precedence(), true) }
+func (p *parser) expr() Expr { return p.binary(1, false) }
+
+func (p *parser) binary(prec int, isType bool) Expr {
+	l := p.unary(isType)
+	for {
+		op := p.peek()
+		if op.kind.Precedence() < prec {
+			return l
+		}
+		p.next()
+		l = &Binary{op.pos, op.kind, l, p.binary(op.kind.Precedence()+1, isType)}
+	}
+}
+
+func (p *parser) unary(isType bool) Expr {
+	if t := p.peek(); t.kind == token.NOT {
+		p.next()
+		return &Not{t.pos, p.unary(isType)}
+	}
+	return p.parse(isType)
+}
+
+func (p *parser) parse(isType bool) Expr {
+	var e Expr
+	switch t := p.next(); t.kind {
+	case token.IDENT:
+		e = &Ident{t.pos, t.lit}
+	case token.INT, token.SUB:
+		sign := ""
+		if t.kind == token.SUB {
+			sign, t = "-", p.want(token.INT)
+		}
+		n, err := strconv.ParseInt(sign+t.lit, 0, 64)
+		if err != nil {
+			fail(t.pos, "%s%s doesn't fit in an int", sign, t.lit)
+		}
+		e = &Num{t.pos, n}
+	case token.LBRACK:
+		p.want(token.RBRACK)
+		return &Slice{t.pos, p.parse(isType)}
+	case token.LPAREN:
+		back := p.inside(false)
+		e = p.expr()
+		back()
+		p.want(token.RPAREN)
+	case token.FUNC:
+		ft := &FuncType{At: t.pos}
+		if p.got(token.LBRACK) {
+			ft.Params = p.params(token.RBRACK)
+		}
+		open := p.want(token.LPAREN).pos
+		ft.Params = append(ft.Params, p.params(token.RPAREN)...)
+		if len(ft.Params) == 0 {
+			fail(open, "checked functions need at least one parameter")
+		}
+		ft.Result = p.typ()
+		if isType || p.peek().kind != token.LBRACE {
+			return ft
+		}
+		e = &FuncLit{ft, p.block()}
+	default:
+		fail(t.pos, "expected an expression, found %s", t.kind)
+	}
+	for {
+		var end token.Token
+		switch p.peek().kind {
+		case token.PERIOD:
+			p.next()
+			f := p.want(token.IDENT)
+			e = &Sel{e, f.pos, f.lit}
+			continue
+		case token.LBRACE:
+			if p.header || !isName(e) || isType && !p.literal() {
+				return e
+			}
+			e = p.structLit(e)
+			continue
+		case token.LPAREN:
+			end = token.RPAREN
+		case token.LBRACK:
+			if p.toks[p.i+1].kind == token.RBRACK {
+				return e // xs []int: the brackets start a type
+			}
+			end = token.RBRACK
+		default:
+			return e
+		}
+		p.next()
+		back := p.inside(false)
+		c := &Call{Fn: e, Bracket: end == token.RBRACK}
+		for p.peek().kind != end {
+			c.Args = append(c.Args, p.expr())
+			if !p.got(token.COMMA) {
+				break
+			}
+		}
+		back()
+		c.End = p.want(end).pos
+		e = c
+	}
+}
+
+// isName reports whether e is Name or Name[...], which a struct literal starts with.
+func isName(e Expr) bool {
+	if c, ok := e.(*Call); ok && c.Bracket {
+		e = c.Fn
+	}
+	_, ok := e.(*Ident)
+	return ok
+}
+
+// literal looks ahead, to tell the { of a struct literal from that of a body, as
+// in proof P(p Point) Point{p.X, p.Y} == p { ... }. Nothing of the kind can
+// follow a body.
+func (p *parser) literal() bool {
+	if p.toks[p.i+1].kind.IsKeyword() {
+		return false
+	}
+	depth := 0
+	for _, t := range p.toks[p.i:] {
+		if depth == 0 && t.pos > p.peek().pos {
+			return t.kind == token.EQL || t.kind == token.PERIOD || t.kind == token.LBRACE
+		}
+		switch t.kind {
+		case token.LPAREN, token.LBRACK, token.LBRACE:
+			depth++
+		case token.RPAREN, token.RBRACK, token.RBRACE:
+			depth--
+		}
+	}
+	return false
+}
+
+func (p *parser) structLit(typ Expr) Expr {
+	defer p.inside(false)()
+	open := p.want(token.LBRACE).pos
+	s := &StructLit{Type: typ}
+	for p.peek().kind != token.RBRACE {
+		if t := p.peek(); t.kind == token.IDENT && p.toks[p.i+1].kind == token.COLON {
+			s.Names = append(s.Names, &Ident{t.pos, t.lit})
+			p.next()
+			p.next()
+		}
+		s.Values = append(s.Values, p.expr())
+		if !p.got(token.COMMA) {
+			break
+		}
+	}
+	s.End = p.want(token.RBRACE).pos
+	if len(s.Names) > 0 && len(s.Names) != len(s.Values) {
+		fail(open, "name all of the fields here, or none")
+	}
+	return s
+}

@@ -1,0 +1,9 @@
+//go:build ignore
+
+package main
+
+// The converse of PathFromPoints: equal functions agree at every argument.
+// The body below is wrong. Change only what comes after the inner `return`.
+proof PathAtPoint[A, B any](f, g func(A) B, fToG Path(func(A) B, f, g), x A) Path(B, f(x), g(x)) {
+	return func(along Interval) B { return f(x) }
+}

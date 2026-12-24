@@ -1,0 +1,24 @@
+//go:build ignore
+
+package main
+
+import "fmt"
+
+// 1. A Span is a piece of a slice: from Start up to but not including End.
+// Write the requires that makes Middle pass.
+pure type Span struct {
+	Start, End int
+} requires true
+
+pure func Middle(xs []int, s Span) int
+	requires s.End <= len(xs)
+{
+	return xs[s.Start]
+}
+
+// 2. Fill in the proof. Look at SameSlot in lesson9.cube.
+proof SameSpan(s, t Span, starts s.Start == t.Start, ends s.End == t.End) s == t {
+	return func(along Interval) Span { return s }
+}
+
+func main() { fmt.Println("done") }

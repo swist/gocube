@@ -1,0 +1,95 @@
+//go:build ignore
+
+package main
+
+import "fmt"
+
+proof Stay[A any](x A) x == x {
+	return func(along Interval) A { return x }
+}
+
+// ---- 1. A struct that can't be wrong
+
+pure type Slot struct {
+	Length int
+	Index  int
+} requires 0 <= Index && Index < Length
+
+// Whoever makes a Slot has to know that it fits.
+pure func Clamp(length, index int) Slot
+	requires length > 0
+{
+	if index < 0 {
+		return Slot{Length: length, Index: 0}
+	}
+	if index >= length {
+		return Slot{Length: length, Index: length - 1}
+	}
+	return Slot{Length: length, Index: index}
+}
+
+// Whoever has one doesn't need to check again.
+pure func At(xs []int, s Slot) int
+	requires len(xs) == s.Length
+{
+	return xs[s.Index]
+}
+
+// Two slots are equal as soon as their fields are. The checker sees by itself
+// that the slot fits all the way along.
+proof SameSlot(s, t Slot, lengths s.Length == t.Length, indexes s.Index == t.Index) s == t {
+	return func(along Interval) Slot {
+		return Slot{Length: lengths(along), Index: indexes(along)}
+	}
+}
+
+// ---- 2. Equations between values
+
+pure func Not(b bool) bool { return !b }
+
+proof NotNot(b bool) Not(Not(b)) == b {
+	if b {
+		return Stay(true)
+	}
+	return Stay(false)
+}
+
+// Functions that agree everywhere are equal.
+proof SameFunction[A, B any](f, g func(A) B, agree func(x A) f(x) == g(x)) f == g {
+	return func(along Interval) func(x A) B {
+		return func(x A) B { return agree(x)(along) }
+	}
+}
+
+pure func Plus(x, y int) int { return x + y }
+
+pure type Monoid[A any] struct {
+	Zero      A
+	Add       func(x, y A) A
+	ZeroLeft  proof(x A) Add(Zero, x) == x
+	ZeroRight proof(x A) Add(x, Zero) == x
+}
+
+proof PlusLeft(x int) Plus(0, x) == x { return Stay(x) }
+proof PlusRight(x int) Plus(x, 0) == x { return Stay(x) }
+
+pure var IntPlus = Monoid[int]{Zero: 0, Add: Plus, ZeroLeft: PlusLeft, ZeroRight: PlusRight}
+
+// ---- 3. Equations between types, and between containers
+
+proof Flip() bool == bool {
+	return PathFromConversion(bool, bool, Not, Not, NotNot, NotNot)
+}
+
+proof SameSlices[A, B any](aToB A == B) []A == []B {
+	return func(along Interval) any { return []aToB(along) }
+}
+
+proof SameContainers[F[_] any, G[_] any, A any](fToG F == G) F[A] == G[A] {
+	return func(along Interval) any { return fToG(along)(A) }
+}
+
+func main() {
+	xs := []int{24, 25, 26}
+	fmt.Println(At(xs, Clamp(len(xs), 99)), Clamp(3, -5), Not(true), Plus(1, 2))
+}

@@ -1,0 +1,102 @@
+//go:build ignore
+
+package main
+
+import "fmt"
+
+// Lesson 4: loops. An invariant is something true every time the loop's
+// condition is about to be tested: before the first round, between rounds, and
+// at the end.
+
+pure func Sum(xs []int) int {
+	total := 0
+	i := 0
+	for i < len(xs)
+		invariant 0 <= i
+	{
+		total += xs[i]
+		i++
+	}
+	return total
+}
+
+// range needs no invariant for its own counter: the checker knows 0 <= i.
+pure func SumRange(xs []int) int {
+	total := 0
+	for _, x := range xs {
+		total += x
+	}
+	return total
+}
+
+// IndexOf returns where target is, or -1. The ensures has two halves: the
+// answer is usable as an index, and it's the right one.
+pure func IndexOf(xs []int, target int) int
+	ensures -1 <= result && result < len(xs)
+	ensures result == -1 || xs[result] == target
+{
+	for i, x := range xs {
+		if x == target {
+			return i
+		}
+	}
+	return -1
+}
+
+// A caller knows only what IndexOf ensures. That is enough here.
+pure func ReplaceMissing(xs, ys []int, target int) int
+	requires len(xs) == len(ys)
+{
+	at := IndexOf(xs, target)
+	if at == -1 {
+		return 0
+	}
+	return ys[at]
+}
+
+// The invariant says what `best` means halfway through: an index already seen.
+pure func IndexOfMax(xs []int) int
+	requires len(xs) > 0
+	ensures 0 <= result && result < len(xs)
+{
+	best := 0
+	for i, x := range xs
+		invariant 0 <= best && best < len(xs)
+	{
+		if x > xs[best] {
+			best = i
+		}
+	}
+	return best
+}
+
+// Two ends moving towards each other.
+pure func IsPalindrome(xs []int) bool {
+	for l, r := 0, len(xs)-1; l < r; l, r = l+1, r-1
+		invariant 0 <= l && r < len(xs)
+	{
+		if xs[l] != xs[r] {
+			return false
+		}
+	}
+	return true
+}
+
+pure func Triangle(n int) int {
+	total := 0
+	for i := 1; i < n; i++ {
+		total += i
+	}
+	return total
+}
+
+// Loops that end can be run by the checker, so this equality is just Stay.
+proof TriangleOf5(n int) Path(int, Triangle(5), 10) {
+	return func(along Interval) int { return 10 }
+}
+
+func main() {
+	xs := []int{3, 9, 9, 3}
+	fmt.Println(Sum(xs), SumRange(xs), IndexOf(xs, 9), IndexOfMax(xs), IsPalindrome(xs), Triangle(5))
+	fmt.Println(ReplaceMissing(xs, []int{1, 2, 3, 4}, 9))
+}

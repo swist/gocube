@@ -1,0 +1,145 @@
+// Command gocube checks cubical proofs written beside Go code, and erases them.
+//
+//	gocube check file.cube    check every pure func and proof
+//	gocube erase file.cube    check, then print plain Go
+//	gocube build ./...        check packages, and write x.go beside each x.cube
+//	gocube verify ./...       the same, but only report Go that is out of date
+//	gocube lsp                be a language server on stdin and stdout
+package main
+
+import (
+	"cmp"
+	"fmt"
+	goparser "go/parser"
+	"go/token"
+	"os"
+)
+
+// posError is an error at a place in a file.
+type posError struct {
+	Pos token.Position
+	Msg string
+}
+
+func (e *posError) Error() string { return e.Pos.String() + ": " + e.Msg }
+
+// process checks a file and returns its declarations and the erased Go. If type
+// arguments were left out, it adds them and checks the result too.
+func process(name string, src []byte) (decls []*Decl, out []byte, err error) {
+	return processWith(name, src, nil)
+}
+
+// processWith also takes names that the generated Go mustn't declare, because
+// other files of the package do.
+func processWith(name string, src []byte, taken map[string]bool) (decls []*Decl, out []byte, err error) {
+	decls, out, full, err := pass(name, src, taken, false)
+	if err != nil || full == nil {
+		return decls, out, err
+	}
+	decls, out, more, err := pass(name, full, taken, true)
+	if err == nil && more != nil {
+		err = fmt.Errorf("%s: type arguments are still missing after adding them, which is a bug in gocube", name)
+	}
+	return decls, out, err
+}
+
+// pass checks a file once. If there were type arguments missing, it returns the
+// source with them instead of the erased Go.
+func pass(name string, src []byte, taken map[string]bool, again bool) (decls []*Decl, out, full []byte, err error) {
+	fset := token.NewFileSet()
+	file := fset.AddFile(name, -1, len(src))
+	note := ""
+	defer func() {
+		if r := recover(); r != nil {
+			e, ok := r.(*Error)
+			if !ok {
+				panic(r)
+			}
+			err = &posError{fset.Position(e.Pos), note + e.Msg}
+		}
+	}()
+	decls, p := parseFile(file, src, map[string]*Con{})
+	ck := newChecker()
+	ck.Taken = taken
+	if again { // it passed once already
+		note = "with its type arguments written out, this fails, which is a bug in gocube: "
+	}
+	for _, d := range decls {
+		ck.decl(d)
+	}
+	note = ""
+	if len(ck.Missing) > 0 {
+		return decls, nil, fillIn(file, src, ck.Missing), nil
+	}
+	out = p.emit(name, decls, ck)
+	if ck.Build && taken["Build"] {
+		return decls, nil, nil, fmt.Errorf("%s: Build is redefined in another file, but the checker relies on its usual meaning", name)
+	}
+	pieces := splitFiles(string(out))
+	for _, f := range pieces {
+		if err := checkErased(cmp.Or(f.name, name), []byte(f.text), ck.Build); err != nil {
+			return decls, nil, nil, err
+		}
+	}
+	if ck.Build {
+		pieces[0].text += buildFunc
+	}
+	return decls, joinFiles(pieces), nil, nil
+}
+
+// checkErased makes sure the output is Go, and that the unchecked part of the
+// file doesn't redefine a name the checker gave a meaning to.
+func checkErased(name string, out []byte, build bool) error {
+	f, err := goparser.ParseFile(token.NewFileSet(), name, out, 0)
+	if err != nil {
+		return fmt.Errorf("after erasing proofs, this isn't valid Go: %w", err)
+	}
+	for _, imp := range f.Imports {
+		if imp.Name != nil && imp.Name.Name == "." {
+			return fmt.Errorf("%s: dot imports could hide a name the checker relies on", name)
+		}
+	}
+	for n := range builtin {
+		if f.Scope.Lookup(n) != nil && (n != "Build" || build) {
+			return fmt.Errorf("%s: %s is redefined, but the checker relies on its usual meaning", name, n)
+		}
+	}
+	return nil
+}
+
+func main() {
+	err := run(os.Args[1:])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string) error {
+	if len(args) > 0 && (args[0] == "build" || args[0] == "verify") {
+		return buildAll(args[1:], args[0] == "build")
+	}
+	if len(args) == 1 && args[0] == "lsp" {
+		return newServer(os.Stdin, os.Stdout).run()
+	}
+	if len(args) != 2 || (args[0] != "check" && args[0] != "erase") {
+		fmt.Fprintln(os.Stderr, "usage: gocube check|erase file.cube\n       gocube build|verify [dir | dir/...]\n       gocube lsp")
+		os.Exit(2)
+	}
+	src, err := os.ReadFile(args[1])
+	if err != nil {
+		return err
+	}
+	decls, out, err := process(args[1], src)
+	if err != nil {
+		return err
+	}
+	if args[0] == "erase" {
+		_, err = os.Stdout.Write(out)
+		return err
+	}
+	for _, d := range decls {
+		fmt.Printf("ok  %-5s %s\n", d.Kind, d.Name)
+	}
+	return nil
+}

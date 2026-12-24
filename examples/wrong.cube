@@ -1,0 +1,9 @@
+//go:build ignore
+
+package main
+
+// Claims that any two values are equal. The path starts at x but never
+// arrives at y, so the checker refuses it.
+proof AllEqual[A any](x, y A) Path(A, x, y) {
+	return func(along Interval) A { return x }
+}

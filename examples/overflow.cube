@@ -1,0 +1,11 @@
+//go:build ignore
+
+package main
+
+// Looks obviously true. It isn't: the largest int plus one wraps around to
+// the smallest.
+pure func Succ(i int) int
+	ensures result > i
+{
+	return i + 1
+}
