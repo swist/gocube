@@ -29,7 +29,7 @@ There is nothing new to write here. If a struct has a `sync.Mutex`, you need it 
 | `s.mu.Unlock()` | you give it back |
 | `defer s.mu.Unlock()` | you give it back at every `return` |
 
-After `Lock`, you know nothing about the values, because others may have changed them. You only know what the struct requires. That is why `Sell` can't sell more than there is: every assignment has to keep `0 <= Left`.
+After `Lock`, you know nothing about the values, because others may have changed them. You only know what the struct requires. That is why `Sell` can't sell more than there is: before each `Unlock`, you have to prove `0 <= Left` again. In between, it may be broken.
 
 ## shared(s) and owns(s)
 
@@ -64,8 +64,7 @@ It also finds a `Wait` for a goroutine that needs a lock you're holding.
 
 ## Limits
 
-- **One mutex per struct, and it guards every other field.** A field that never changes needs the lock too. `RWMutex` isn't supported.
-- **What the struct requires must hold after every assignment**, not only at `Unlock`. Changing two fields that depend on each other may need another order.
+- **One mutex per struct, and it guards every other field.** A field that never changes needs the lock too. With a `sync.RWMutex`, `RLock` gives you `reads(s)`.
 - **Nothing is known about how a value changes over time.** You can't prove yet that two goroutines that each add 1 add 2 together.
 - **`defer` only works for `Unlock`**, and not inside a loop.
 - **Ordinary Go can still use the fields without the lock**, in the same package. Keep them lower case.

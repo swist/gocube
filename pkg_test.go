@@ -145,6 +145,56 @@ func TestPackageOwns(t *testing.T) {
 	}
 }
 
+func TestPackageTrusts(t *testing.T) {
+	files := map[string]string{
+		"trusted.cube": `package m
+import "errors"
+trusted func errors.New(text string) error
+	ensures err != nil
+trusted var errSmall error
+	ensures errSmall != nil
+trusted func limit() int
+	ensures 0 < result
+`,
+		"plain.go": `package m
+import "errors"
+var errSmall = errors.New("small")
+func limit() int { return 3 }
+func Try(n int) string { if _, err := Check(n); err != nil { return err.Error() }; return "fine" }
+`,
+		"a.cube": `package m
+import "errors"
+
+checked func Check(n int) (int, error)
+	ensures err != nil || 0 < result
+{
+	if n < 0 { return 0, errSmall }
+	if n > limit() { return 0, errors.New("big") }
+	if n == 0 { return 1, nil }
+	return n, nil
+}
+`,
+		"m_test.go": `package m
+import "testing"
+func TestTry(t *testing.T) { if Try(-1)+Try(2)+Try(9) != "smallfinebig" { t.Fatal(Try(-1), Try(2), Try(9)) } }
+`}
+	dir := module(t, files)
+	if _, err := buildDir(dir, true); err != nil {
+		t.Fatal(err)
+	}
+	goTool(t, dir, "test", ".")
+
+	// The same name for another package.
+	files["a.cube"] = strings.Replace(files["a.cube"], `import "errors"`, `import errors "m/other/errors"`, 1)
+	if _, err := buildDir(module(t, files), true); err == nil || !strings.Contains(err.Error(), "errors is m/other/errors here and errors in trusted.cube") && !strings.Contains(err.Error(), "errors is errors here and m/other/errors in a.cube") {
+		t.Errorf("another errors: %v", err)
+	}
+	files["a.cube"] = strings.Replace(files["a.cube"], `import errors "m/other/errors"`, `import "m/other/go-errors"`, 1)
+	if _, err := buildDir(module(t, files), true); err == nil || !strings.Contains(err.Error(), "give it that name") {
+		t.Errorf("an unclear errors: %v", err)
+	}
+}
+
 func TestPackageReject(t *testing.T) {
 	for _, c := range []struct {
 		name  string
@@ -162,7 +212,7 @@ func TestPackageReject(t *testing.T) {
 		{"an open brace", map[string]string{"a.cube": "package m\n\nfunc f() {\n", "z.cube": natCube}, "a.cube:3:10: this { is never closed"},
 		{"an open comment", map[string]string{"a.cube": "package m\n/* oops\n", "z.cube": natCube}, "a.cube:2:1"},
 		{"a circle", map[string]string{
-			"a.cube": "package m\n\npure func A(n int) int { return B(n) }\npure func A2(n int) int { return n }\n",
+			"a.cube": "package m\n\npure func A(n int) int { return B(n) }\npure func A2(n int) int { return A(n) }\n",
 			"b.cube": "package m\n\npure func B(n int) int { return A2(n) }\n"}, "use each other's"},
 		{"declared twice", map[string]string{"a.cube": natCube, "z.cube": natCube}, "already"},
 		{"build tags", map[string]string{"z.cube": "//go:build linux\n\n" + natCube}, "build tags"},
@@ -189,7 +239,9 @@ func TestAlone(t *testing.T) {
 }
 
 func TestShop(t *testing.T) {
-	if _, err := buildDir("shop", false); err != nil {
-		t.Error(err)
+	for _, dir := range []string{"shop", "events"} {
+		if _, err := buildDir(dir, false); err != nil {
+			t.Error(err)
+		}
 	}
 }

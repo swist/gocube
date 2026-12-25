@@ -1,0 +1,29 @@
+package events
+
+import (
+	"context"
+	"errors"
+)
+
+// What the proofs believe about code that nobody checked. Keep it short.
+
+trusted type context.Context
+trusted func (ctx context.Context) Err() error
+	ensures err == nil || isDone(err)
+
+trusted var context.Canceled error
+	ensures context.Canceled != nil
+trusted var context.DeadlineExceeded error
+	ensures context.DeadlineExceeded != nil
+
+pure func isDone(err error) bool {
+	return err == context.Canceled || err == context.DeadlineExceeded
+}
+
+trusted func errors.New(text string) error
+	ensures err != nil
+
+trusted var ErrTooBig error
+	ensures ErrTooBig != nil
+trusted var ErrNotFound error
+	ensures ErrNotFound != nil

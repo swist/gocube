@@ -32,6 +32,7 @@ package main
 import (
 	"fmt"
 	"go/token"
+	"slices"
 	"strings"
 )
 
@@ -42,7 +43,13 @@ type Memory struct {
 	Spec  bool    // in a contract, which is erased
 	Held  []cell  // what we hold: no two of these overlap, except to read
 	Entry *[]cell // what was held when the function was called, for old
-	Gone  []gone
+
+	// While giving or taking what a struct requires of memory:
+	Under  Value // the case in which none of it is there, or nil
+	Lend   bool  // it's only to read
+	Parent int   // the ID of the struct
+	Gone   []gone
+	Last   []Value // the types of the results of the last call
 
 	// For goroutines, see routines.go.
 	Started []*routine   // those that a Wait will wait for
@@ -65,6 +72,9 @@ type cell struct {
 	ID       int
 	Locked   token.Pos   // where its mutex was locked, if that was in this func
 	Readers  []token.Pos // where goroutines were started that may be reading it
+	Unless   Value       // if this is true, we don't have it after all. nil: we do
+	Parent   int         // the ID of the struct whose requires gave us this
+	Owned    bool        // that struct owns it, even if we may only read
 }
 
 // gone says who took a pointer, for error messages.
@@ -73,9 +83,27 @@ type gone struct {
 	who      string // or nobody, for a goroutine
 	at       token.Pos
 	unlocked bool
+	read     bool // for a deferred RUnlock
 }
 
-func (g *Global) checked() bool { return g.Decl != nil && g.Decl.Kind == "checked" }
+// checked reports whether g can change memory, or give another answer every time.
+func (g *Global) checked() bool {
+	d := g.Decl
+	return d != nil && (d.Kind == "checked" || d.Kind == "trusted" && d.Sort == "func" && !d.Pure)
+}
+
+// results gives the types of the results that a call has, from its own type.
+func results(ty Value) []Value {
+	if p, ok := ty.(VPrim); ok {
+		switch p.Op {
+		case noResult.Op:
+			return nil
+		case "results":
+			return p.Args
+		}
+	}
+	return []Value{ty}
+}
 
 // noResult is the type of the result of a func that has none.
 var noResult = VPrim{Op: "no result"}
@@ -89,8 +117,13 @@ func isPointer(ty Value) bool {
 	return ok && p.Op == "*"
 }
 
-// null is nil, as a value of the pointer type ty.
-func null(ty Value) Value { return prim("nil", ty.(VPrim).Args[0]) }
+// null is nil, as a value of the type ty.
+func null(ty Value) Value {
+	if p := ty.(VPrim); p.Op == "*" {
+		return prim("nil", p.Args[0])
+	}
+	return prim("nil", ty)
+}
 
 // ---- Declarations
 
@@ -106,14 +139,25 @@ func (ck *Checker) checked(d *Decl, c Ctx, doms []Term, kinds []kind) {
 			fail(d.At, "%s is declared in this package, so contracts can't use its usual meaning", n)
 		}
 	}
-	var typ Term = TPrim{Op: noResult.Op}
-	if d.Result != nil {
-		typ, _ = c.typ(d.Result)
-		if len(d.Ensures) > 0 && c.lookup("result") >= 0 {
-			fail(d.Ensures[0].Pos(), "a parameter is called result, so ensures can't tell them apart")
+	names := resultNames(d)
+	for _, n := range names {
+		if len(d.Ensures) > 0 && c.lookup(n) >= 0 {
+			fail(d.Ensures[0].Pos(), "a parameter is called %s, so ensures can't tell them apart", n)
 		}
 	}
-	result := eval(c.Env, typ)
+	var typ Term = TPrim{Op: noResult.Op}
+	var outs []Term
+	for _, r := range d.Results {
+		t, _ := c.typ(r.Type)
+		outs = append(outs, t)
+	}
+	if len(outs) == 1 {
+		typ = outs[0]
+	} else if len(outs) > 1 {
+		typ = TPrim{"results", outs}
+	}
+	want := eval(c.Env, typ)
+	types := results(want)
 	all := append(append([]Param(nil), d.TParams...), d.Params...)
 	for i := len(all) - 1; i >= 0; i-- {
 		typ = TPi{all[i].Name, doms[i], typ}
@@ -121,6 +165,22 @@ func (ck *Checker) checked(d *Decl, c Ctx, doms []Term, kinds []kind) {
 	// A checked func can call itself: it promises nothing if it never returns.
 	ck.Globals[d.Name] = &Global{Type: eval(nil, typ), Arity: len(all), Kinds: kinds, Decl: d}
 
+	ck.Bodies = append(ck.Bodies, func() {
+		fuel = 100000
+		c.Facts = ck.Axioms
+		ck.bodyOf(d, c, names, want, types)
+	})
+}
+
+// bodyOf checks the body of a checked func, and that its contract makes sense.
+func (ck *Checker) bodyOf(d *Decl, c Ctx, names []string, want Value, types []Value) {
+	c.Locals = append([]Local(nil), c.Locals...)
+	for i := range c.Locals {
+		if isSlice(c.Locals[i].Type) {
+			c.Locals[i].Borrow = borrowed(d, c.Locals[i].Name)
+			c.Locals[i].Entry = c.Env[i]
+		}
+	}
 	params, vals := c.Locals, c.Env
 	c.Owner = true
 	c = c.give(d.Requires, "")
@@ -130,44 +190,102 @@ func (ck *Checker) checked(d *Decl, c Ctx, doms []Term, kinds []kind) {
 	// The ensures has to make sense by itself, for callers who see nothing else.
 	post := c
 	post.Held = readable(c.Held)
-	if d.Result != nil {
-		post = post.bind("result", result)
+	for i, n := range names {
+		post = post.bind(n, types[i])
 	}
 	post.give(d.Ensures, "")
+	if d.Body == nil {
+		return
+	}
 
-	c.body(d.Body, result, func(c Ctx, e Expr) Term {
+	c.Assigned = map[string]bool{} // once more, because now it's known what calls write to
+	c.note(d.Body.List, append(d.Params[:len(d.Params):len(d.Params)], d.Results...))
+	named := false // whether the results are variables
+	for i, r := range d.Results {
+		if r.Name == "_" {
+			continue
+		}
+		z := c.zero(types[i])
+		if z == nil {
+			fail(r.Type.Pos(), "a result with a name starts as zero, and that isn't allowed or not known here")
+		}
+		named = true
+		c = c.add(Local{Name: r.Name, Type: types[i], ID: c.level(), At: r.Type.Pos()}, z)
+	}
+
+	c.body(d.Body, want, func(c Ctx, e Expr) Term {
 		at := d.Body.End
 		if e != nil {
 			at = e.Pos()
 		}
-		if (e == nil) != (d.Result == nil) {
-			if e == nil {
-				fail(at, "a return without a value, or the end, can be reached here, but %s has a result", d.Name)
+		if e == nil && named {
+			var list []Expr
+			for _, r := range d.Results {
+				list = append(list, &Ident{At: at, Name: r.Name})
 			}
+			if e = list[0]; len(list) > 1 {
+				e = &Tuple{list}
+			}
+		}
+		if e == nil && len(types) > 0 {
+			fail(at, "a return without a value, or the end, can be reached here, but %s has a result", d.Name)
+		}
+		if e != nil && len(types) == 0 {
 			fail(at, "%s has no result, so it can't return one", d.Name)
 		}
-		finish := func(c Ctx, t Term, _ Value) Term {
-			// The parameters in it are the ones the caller passed in.
-			f := c.frame(params, vals)
-			if d.Result != nil {
-				f = f.add(Local{Name: "result", Type: result, ID: f.level()}, eval(c.Env, t))
+		finish := func(c Ctx, out []Value) Term {
+			// The parameters in it are the ones the caller passed in. Only the
+			// elements of slices that it owns can be different.
+			after := append(Env(nil), vals...)
+			for i, p := range params {
+				if p.Borrow == "owns" {
+					after[i] = c.Env[c.current(p.ID)]
+				}
+			}
+			f := c.frame(params, after)
+			for i, v := range out {
+				f = f.add(Local{Name: names[i], Type: types[i], ID: f.level()}, v)
 			}
 			c = c.runDeferred(at)
 			c.settled(at, nil)
-			f.Held, f.Gone = c.Held, c.Gone
+			f.Held, f.Gone, f.Facts = c.Held, c.Gone, c.Facts
 			f = f.take(d.Ensures, at, "what is ensured here", d.Name, readable(c.Held))
 			for _, m := range f.Held {
-				if hasMutex(m.Type) && !m.Read {
+				if m.mustUnlock() {
 					f.stillLocked(at, m)
 				}
 			}
 			return done
 		}
 		if e == nil {
-			return finish(c, nil, nil)
+			return finish(c, nil)
 		}
-		return c.effect(e, result, finish)
+		return c.values(e, types, finish)
 	})
+}
+
+// values works out the results of a return: one, several, or those of a call.
+func (c Ctx) values(e Expr, types []Value, then func(Ctx, []Value) Term) Term {
+	if g, _, _ := c.callee(e); g != nil {
+		return c.effects(e, types, then)
+	}
+	list := []Expr{e}
+	if t, ok := e.(*Tuple); ok {
+		list = t.List
+	}
+	if len(list) != len(types) {
+		fail(e.Pos(), "%s needed here, not %d", plural(len(types), "result"), len(list))
+	}
+	var from func(c Ctx, i int, out []Value) Term
+	from = func(c Ctx, i int, out []Value) Term {
+		if i == len(list) {
+			return then(c, out)
+		}
+		return c.effect(list[i], types[i], func(c Ctx, t Term, _ Value) Term {
+			return from(c, i+1, append(out[:i:i], eval(c.Env, t)))
+		})
+	}
+	return from(c, 0, nil)
 }
 
 func readable(held []cell) (out []cell) {
@@ -187,7 +305,7 @@ func (c Ctx) frame(params []Local, vals Env) Ctx {
 		c.Locals[i].Hidden = true
 	}
 	for i, l := range params {
-		c = c.add(Local{Name: l.Name, Type: l.Type, ID: c.level(), Kind: l.Kind}, vals[i])
+		c = c.add(Local{Name: l.Name, Type: l.Type, ID: c.level(), Kind: l.Kind, Entry: l.Entry}, vals[i])
 	}
 	c.Spec, c.Literal, c.Assigned = true, 0, map[string]bool{}
 	return c
@@ -205,12 +323,16 @@ func (c Ctx) unframe(outer Ctx) Ctx {
 
 // ---- Contracts
 
-// conjuncts splits a && b && c. Ownership can only be one of those: under an ||
-// or a !, it wouldn't be clear who has it.
+// conjuncts splits a && b && c. Ownership has to be one of those. It can depend on
+// something, as in err != nil || owns(p), but not the other way around.
 func conjuncts(es []Expr) (out []Expr) {
 	for _, e := range es {
 		if b, ok := e.(*Binary); ok && b.Op == token.LAND {
 			out = append(out, conjuncts([]Expr{b.L, b.R})...)
+		} else if ok && b.Op == token.LOR && owning([]Expr{b.R}) { // a || b && c is a || b, and a || c
+			for _, r := range conjuncts([]Expr{b.R}) {
+				out = append(out, &Binary{b.At, b.Op, b.L, r})
+			}
 		} else {
 			out = append(out, e)
 		}
@@ -218,75 +340,172 @@ func conjuncts(es []Expr) (out []Expr) {
 	return out
 }
 
-// claim recognises owns(p) and reads(p), and gives the pointer p.
-func (c Ctx) claim(e Expr) (kind string, x Expr, ptr, elem Value) {
+// owning reports whether any of these conditions says who has some memory.
+func owning(es []Expr) bool {
+	found := false
+	for _, e := range es {
+		visit(e, func(n any) {
+			call, ok := n.(*Call)
+			if !ok {
+				return
+			}
+			id, ok := call.Fn.(*Ident)
+			found = found || ok && (id.Name == "owns" || id.Name == "reads" || id.Name == "shared")
+		})
+	}
+	return found
+}
+
+// claim is owns(p), reads(p) or shared(p), or b || owns(p). It's what a contract
+// can say about who has what.
+type claim struct {
+	kind   string // owns, reads or shared, slice if it's about a slice, or empty
+	x      Expr
+	ptr    Value
+	elem   Value
+	unless Value // the b, or nil
+}
+
+func either(a, b Value) Value {
+	if a == nil {
+		return b
+	}
+	if b == nil {
+		return a
+	}
+	return choose(a, func() Value { return VLit{true} }, func() Value { return b })
+}
+
+func (c Ctx) claim(e Expr) claim {
+	if b, ok := e.(*Binary); ok && b.Op == token.LOR && owning([]Expr{b.R}) && !owning([]Expr{b.L}) {
+		in := c
+		if c.Under != nil {
+			in = c.assume(c.Under, false)
+		}
+		l := eval(c.Env, in.check(b.L, vBool))
+		k := c.assume(l, false).claim(b.R)
+		if k.kind != "" {
+			k.unless = either(l, k.unless)
+		}
+		return k
+	}
 	call, ok := e.(*Call)
 	if !ok || call.Bracket {
-		return "", nil, nil, nil
+		return claim{}
 	}
 	id, ok := call.Fn.(*Ident)
 	if !ok || id.Name != "owns" && id.Name != "reads" && id.Name != "shared" || c.lookup(id.Name) >= 0 {
-		return "", nil, nil, nil
+		return claim{}
 	}
 	if len(call.Args) != 1 {
 		fail(id.At, "%s needs one argument, as in %s(p)", id.Name, id.Name)
 	}
+	if c.Under != nil {
+		c = c.assume(c.Under, false)
+	}
 	t, ty := c.infer(call.Args[0])
+	if isSlice(ty) && id.Name != "shared" {
+		if x, ok := call.Args[0].(*Ident); !ok || c.lookup(x.Name) < 0 {
+			fail(call.Args[0].Pos(), "%s of a slice only works for a parameter for now", id.Name)
+		}
+		return claim{kind: "slice"}
+	}
 	if !isPointer(ty) {
 		fail(call.Args[0].Pos(), "%s needs a pointer, but this has type %s", id.Name, c.show(ty))
 	}
-	elem = ty.(VPrim).Args[0]
+	elem := ty.(VPrim).Args[0]
 	if id.Name == "shared" && !hasMutex(elem) {
 		fail(call.Args[0].Pos(), "shared needs a pointer to a struct with a sync.Mutex, but this has type %s", c.show(ty))
 	}
-	return id.Name, call.Args[0], eval(c.Env, t), elem
+	return claim{kind: id.Name, x: call.Args[0], ptr: eval(c.Env, t), elem: elem}
 }
 
 // give assumes a contract. What it owns is added to what is held. from says
 // where it comes from, and is empty for the contract of the func being checked.
-func (c Ctx) give(es []Expr, from string) Ctx {
+func (c Ctx) give(es []Expr, from string) Ctx { return c.giveSome(es, from, nil) }
+
+// giveSome is give, without the conditions that skip says.
+func (c Ctx) giveSome(es []Expr, from string, skip func(int) bool) Ctx {
 	spec := c.Spec
 	c.Spec = true
-	for _, e := range conjuncts(es) {
-		kind, x, ptr, elem := c.claim(e)
-		if kind == "" {
-			c = c.learnValue(eval(c.Env, c.check(e, vBool)))
+	for i, e := range conjuncts(es) {
+		k := c.claim(e)
+		if k.kind == "slice" {
 			continue
 		}
-		if kind == "shared" {
-			c = c.share(ptr, elem)
-			c = c.assume(prim("same", ptr, prim("nil", elem)), false)
+		if k.kind == "" {
+			if skip != nil && skip(i) {
+				continue
+			}
+			in := c
+			if c.Under != nil {
+				in = c.assume(c.Under, false)
+			}
+			c = c.learnValue(either(c.Under, eval(c.Env, in.check(e, vBool))))
 			continue
 		}
-		read := kind == "reads"
-		if read && c.Entry != nil {
+		unless := either(c.Under, k.unless)
+		if k.kind == "shared" {
+			c = c.share(k.ptr, k.elem, unless)
+			c = c.assume(either(unless, negate(prim("same", k.ptr, null(prim("*", k.elem))))), true)
+			continue
+		}
+		read := k.kind == "reads" || c.Lend
+		if read && c.Entry != nil && !c.Lend {
 			fail(e.Pos(), "write requires reads(...) and leave it out of ensures: what is only read goes back by itself")
 		}
 		for _, m := range c.Held {
-			if equal(c.level(), m.Ptr, ptr) && !(read && m.Read) {
-				fail(e.Pos(), "%s is already held here, and it can't be held twice", c.show(ptr))
+			if equal(c.level(), m.Ptr, k.ptr) && !(read && m.Read) {
+				fail(e.Pos(), "%s is already held here, and it can't be held twice", c.show(k.ptr))
 			}
 		}
 		// We don't know what is there, only its type.
-		name := c.show(ptr)
-		if id, ok := x.(*Ident); ok && from != "" && id.Name == "result" {
+		name := c.show(k.ptr)
+		if id, ok := k.x.(*Ident); ok && from != "" && id.Name == "result" {
 			name = "(" + name + ")"
 		} else if from != "" {
 			name = "(" + name + " after " + from + ")"
-		} else if id, ok := x.(*Ident); ok {
+		} else if id, ok := k.x.(*Ident); ok && c.Parent == 0 {
 			name = id.Name
 		}
-		c = c.hidden(name, elem)
-		c = c.hold(cell{Ptr: ptr, Val: c.Env[c.level()-1], Type: elem, Read: read})
-		c = c.assume(prim("same", ptr, prim("nil", elem)), false)
+		c = c.hidden(name, k.elem)
+		c = c.hold(cell{Ptr: k.ptr, Val: c.Env[c.level()-1], Type: k.elem, Read: read, Unless: unless, Parent: c.Parent, Owned: k.kind == "owns"})
+		c = c.assume(either(unless, negate(prim("same", k.ptr, null(prim("*", k.elem))))), true)
+		c = c.open(c.Held[len(c.Held)-1], from, nil)
 	}
 	c.Spec = spec
 	return c
 }
 
+// open gives what the struct in m requires of the memory that it points to. So
+// owns(l) is about all of what belongs to l.
+func (c Ctx) open(m cell, from string, skip func(int) bool) Ctx {
+	d, ok := m.Type.(VData)
+	if !ok || len(d.D.Guards) == 0 {
+		return c
+	}
+	f := c.fieldsOf(d, m.Val)
+	f.Under, f.Lend, f.Parent = m.Unless, m.Read, m.ID
+	f = f.giveSome(d.D.Guards, from, skip)
+	f.Under, f.Lend, f.Parent = c.Under, c.Lend, c.Parent
+	return f.unframe(c)
+}
+
+// fieldsOf is a frame where the variables are the fields of the struct v.
+func (c Ctx) fieldsOf(d VData, v Value) Ctx {
+	var fields []Local
+	var vals []Value
+	for i, n := range d.D.Names {
+		fields = append(fields, Local{Name: n, Type: eval(d.Args, d.D.Cons[0].Fields[i])})
+		vals = append(vals, structField(d.D, d.Args, i, v))
+	}
+	return c.frame(fields, vals)
+}
+
 // learnValue assumes v. If v says that something in memory equals some x, then x
 // takes its place there: that says the same, and is easier to compute with.
 func (c Ctx) learnValue(v Value) Ctx {
+	place := len(c.Facts) // of what v says
 	c = c.assume(v, true)
 	c.Held = append([]cell(nil), c.Held...)
 	var visit func(v Value)
@@ -304,8 +523,20 @@ func (c Ctx) learnValue(v Value) Ctx {
 		}
 		for i, m := range c.Held {
 			for k, x := range eq.Args {
+				if mentionsElement(eq.Args[1-k]) {
+					continue // that isn't easier
+				}
 				if with, ok := c.replaceUnknown(m.Val, x, eq.Args[1-k]); ok {
 					c.Held[i].Val = with
+					// Say the same about it everywhere, but keep the equation.
+					facts := append([]Fact(nil), c.Facts...)
+					for j := len(c.Axioms); j < place; j++ {
+						facts[j].V = exchange(c.level(), facts[j].V, x, eq.Args[1-k])
+					}
+					c.Facts = facts
+					if b, ok := eq.Args[1-k].(VPrim); ok && b.Op == "build" { // it's still a length
+						c = c.assume(prim("<=", VLit{int64(0)}, prim("len", b)), true)
+					}
 					return
 				}
 			}
@@ -313,6 +544,52 @@ func (c Ctx) learnValue(v Value) Ctx {
 	}
 	visit(v)
 	return c
+}
+
+// sharpen looks at what is known once more, after c learned something new. If it
+// knew a || b, and a is false now, then b may say what something in memory is.
+func (c Ctx) sharpen() Ctx {
+	if !c.Owner {
+		return c
+	}
+	for i := len(c.Axioms); i < len(c.Facts); i++ {
+		or, ok := c.Facts[i].V.(VIf)
+		if !ok || !c.Facts[i].Is {
+			continue
+		}
+		if t, ok := or.Then.(VLit); !ok || t.V != true || !mentionsSame(or.Else) || !c.proves(negate(or.Cond)) {
+			continue
+		}
+		c.Facts = append(append([]Fact(nil), c.Facts[:i]...), c.Facts[i+1:]...)
+		c = c.learnValue(or.Else)
+		i--
+	}
+	return c
+}
+
+// mentionsElement reports whether v depends on some element of an unknown slice.
+func mentionsElement(v Value) bool {
+	switch v := v.(type) {
+	case VPrim:
+		return v.Op == "at" || slices.ContainsFunc(v.Args, mentionsElement)
+	case VElim:
+		return mentionsElement(v.X)
+	case VCon:
+		return slices.ContainsFunc(v.Args, mentionsElement)
+	}
+	return false
+}
+
+// mentionsSame reports whether v is about two things being equal, perhaps among
+// others.
+func mentionsSame(v Value) bool {
+	switch v := v.(type) {
+	case VPrim:
+		return v.Op == "same" || v.Op == "=="
+	case VIf:
+		return mentionsSame(v.Cond) || mentionsSame(v.Then) || mentionsSame(v.Else)
+	}
+	return false
 }
 
 // replaceUnknown puts y in the place of x, if x is all of v or one of its fields,
@@ -365,8 +642,8 @@ func (c Ctx) hidden(name string, ty Value) Ctx {
 // only for reading.
 func (c Ctx) hold(m cell) Ctx {
 	for _, o := range c.Held {
-		if !o.Read || !m.Read {
-			c = c.assume(prim("same", m.Ptr, o.Ptr), false)
+		if (!o.Read || !m.Read || siblings(o, m)) && equal(c.level(), o.Type, m.Type) {
+			c = c.assume(either(either(o.Unless, m.Unless), negate(prim("same", m.Ptr, o.Ptr))), true)
 		}
 	}
 	if m.ID == 0 {
@@ -378,57 +655,174 @@ func (c Ctx) hold(m cell) Ctx {
 	return c
 }
 
+// siblings reports whether o and m belong to the same struct. What a struct owns is
+// never the same memory twice, also for those who may only read it.
+func siblings(o, m cell) bool {
+	return o.Parent != 0 && o.Parent == m.Parent && o.Owned && m.Owned
+}
+
 // take proves a contract, and removes what it owns from what is held. The
 // contract itself only sees that, and what is in seen.
 func (c Ctx) take(es []Expr, at token.Pos, what, who string, seen []cell) Ctx {
+	c.Held = append([]cell(nil), c.Held...)
+	c, _ = c.takeSome(es, at, what, who, seen, nil)
+	for i := range c.Held {
+		c.Held[i].Lent = false // it comes back at the end of the call
+	}
+	return c
+}
+
+// takeSome does the work for take. It also returns what the contract saw. If a
+// condition can't be proved, failed may take care of that.
+func (c Ctx) takeSome(es []Expr, at token.Pos, what, who string, seen []cell, failed func(int)) (Ctx, []cell) {
 	in := c // in.Held is what the contract can see
 	in.Held, in.Spec = seen, true
-	rest := append([]cell(nil), c.Held...)
-	for _, e := range conjuncts(es) {
-		kind, _, ptr, elem := in.claim(e)
-		if kind == "" {
+	rest := c.Held
+	var lent []cell // what a struct owns, if this only lends it
+	for n, e := range conjuncts(es) {
+		k := in.claim(e)
+		if k.kind == "slice" {
+			continue
+		}
+		if k.kind == "" {
 			v := eval(in.Env, in.check(e, vBool))
+			if failed != nil && !in.proves(v) {
+				failed(n)
+				continue
+			}
 			in.mustProve(at, what, v)
 			in = in.assume(v, true)
 			continue
 		}
-		from := in
-		from.Held = rest
-		if kind == "shared" {
-			from.mayLock(at, ptr, elem, what, who)
+		if k.unless != nil && in.proves(k.unless) {
 			continue
 		}
-		i := from.find(ptr)
-		if i < 0 && in.find(ptr) >= len(seen) {
-			fail(at, "can't prove %s: %s(%s)\n    the same call already uses %s, and what is owned can't be used twice", what, kind, c.show(ptr), c.show(ptr))
+		from := in // what is asked for is only needed if unless is false
+		from.Held, from.Gone = rest, c.Gone
+		if k.unless != nil {
+			from = from.assume(k.unless, false)
+		}
+		if k.kind == "shared" {
+			from.mayLock(at, k.ptr, k.elem, what, who)
+			continue
+		}
+		kind := k.kind
+		if c.Lend {
+			kind = "reads"
+		}
+		text := what + ": " + kind + "(" + c.show(k.ptr) + ")"
+		i := from.find(k.ptr)
+		if i < 0 && in.find(k.ptr) >= len(seen) {
+			fail(at, "can't prove %s\n    the same call already uses %s, and what is owned can't be used twice", text, c.show(k.ptr))
 		}
 		if i < 0 {
-			from.notHeld(at, ptr, what+": "+kind+"("+c.show(ptr)+")")
+			err := try(func() { from.notHeld(at, k.ptr, text) })
+			if k.unless != nil {
+				in.splitOr(k.unless, err)
+			}
+			from.whichOne(k.ptr, k.elem, err)
 		}
+		from.isThere(at, rest[i], text)
 		m := rest[i]
 		if kind == "reads" {
+			rest = append([]cell(nil), rest...)
 			rest[i].Lent = true
+			if k.kind == "owns" {
+				for _, o := range lent {
+					if equal(c.level(), o.Type, m.Type) {
+						in.mustProve(at, what+", because it can't own the same memory twice", either(either(o.Unless, k.unless), negate(prim("same", m.Ptr, o.Ptr))))
+					}
+				}
+				lent = append(lent, cell{Ptr: m.Ptr, Type: m.Type, Unless: k.unless})
+			}
 			m.Read = true
 		} else {
 			if m.Read {
-				fail(at, "can't prove %s: owns(%s)\n    this func may only read it, because its requires says reads and not owns", what, c.show(ptr))
+				fail(at, "can't prove %s\n    this func may only read it, because its requires says reads and not owns", text)
 			}
 			if len(m.Readers) > 0 {
-				c.race(at, m, "can't prove "+what+": owns("+c.show(ptr)+")")
+				c.race(at, m, "can't prove "+text)
 			}
 			if m.Lent {
-				fail(at, "can't prove %s: owns(%s)\n    the same call also reads it, and nobody else may use what is owned", what, c.show(ptr))
+				fail(at, "can't prove %s\n    the same call also reads it, and nobody else may use what is owned", text)
 			}
-			rest = append(rest[:i], rest[i+1:]...)
-			c.Gone = append(c.Gone[:len(c.Gone):len(c.Gone)], gone{ptr: ptr, who: who, at: at})
+			rest = append(append([]cell(nil), rest[:i]...), rest[i+1:]...)
+			c.Gone = append(c.Gone[:len(c.Gone):len(c.Gone)], gone{ptr: k.ptr, who: who, at: at})
 		}
 		c.used(m, kind == "owns")
+		m.Unless = k.unless
 		in.Held = append(in.Held[:len(in.Held):len(in.Held)], m)
-	}
-	for i := range rest {
-		rest[i].Lent = false // it comes back at the end of the call
+
+		// And all that belongs to it.
+		if d, ok := m.Type.(VData); ok && len(d.D.Guards) > 0 {
+			from.Held, from.Gone, from.Lend = rest, c.Gone, kind == "reads"
+			f, more := from.fieldsOf(d, m.Val).takeSome(d.D.Guards, at, what+", as "+d.D.Name+" requires", who, nil, nil)
+			rest, c.Gone = f.Held, f.Gone
+			in.Held = append(in.Held, more...)
+		}
 	}
 	c.Held = rest
+	return c, in.Held
+}
+
+// isThere makes sure that we have m, if that depends on something.
+func (c Ctx) isThere(at token.Pos, m cell, what string) {
+	if m.Unless == nil || c.proves(negate(m.Unless)) {
+		return
+	}
+	c.splitOr(m.Unless, &Error{at, fmt.Sprintf("can't prove %s\n    it's only there if this is false:  %s", what, c.show(m.Unless))})
+}
+
+// whichOne is for a pointer that we can't find. If it must be one of those that we
+// have, then a proof can look at them one at a time.
+func (c Ctx) whichOne(ptr, elem Value, err *Error) {
+	var any, first Value
+	for _, m := range c.Held {
+		if !equal(c.level(), m.Type, elem) {
+			continue
+		}
+		same := prim("same", ptr, m.Ptr)
+		if c.proves(negate(same)) {
+			continue
+		}
+		if any = either(any, same); first == nil {
+			first = same
+		}
+	}
+	if any != nil && c.proves(any) {
+		panic(&split{first, err})
+	}
+	panic(err)
+}
+
+// close is the opposite of open, for the struct at place i.
+func (c Ctx) close(i int, at token.Pos, what, who string, failed func(int)) Ctx {
+	m := c.Held[i]
+	d, ok := m.Type.(VData)
+	if !ok || len(d.D.Guards) == 0 {
+		return c
+	}
+	f := c.fieldsOf(d, m.Val)
+	f, _ = f.takeSome(d.D.Guards, at, what, who, nil, failed)
+	c.Held, c.Gone = f.Held, f.Gone
+	return c
+}
+
+// withoutParts forgets the memory that belongs to a struct which is given back.
+func (c Ctx) withoutParts(id int) Ctx {
+	var held []cell
+	var parts []int
+	for _, m := range c.Held {
+		if m.Parent == id {
+			parts = append(parts, m.ID)
+		} else {
+			held = append(held, m)
+		}
+	}
+	c.Held = held
+	for _, p := range parts {
+		c = c.withoutParts(p)
+	}
 	return c
 }
 
@@ -461,7 +855,7 @@ func (c Ctx) notHeld(at token.Pos, ptr Value, what string) {
 		held = append(held, map[bool]string{false: "owns", true: "reads"}[m.Read]+"("+c.show(m.Ptr)+")")
 	}
 	if held == nil {
-		held = []string{"nothing"}
+		held = []string{"nothing. If the caller has it, say so: requires reads(" + c.show(ptr) + "), or preserves owns(" + c.show(ptr) + ")"}
 	}
 	why, race := "", false
 	for _, g := range c.Gone {
@@ -498,9 +892,11 @@ func (c Ctx) load(x Expr, p, ty Value) (Term, Value) {
 		fail(x.Pos(), "only a checked func can look through a pointer. What is there can change, and here the answer must always be the same")
 	}
 	i := c.find(p)
+	what := "that " + c.show(p) + " may be read here"
 	if i < 0 {
-		c.notHeld(x.Pos(), p, "that "+c.show(p)+" may be read here")
+		c.whichOne(p, ty.(VPrim).Args[0], try(func() { c.notHeld(x.Pos(), p, what) }))
 	}
+	c.isThere(x.Pos(), c.Held[i], what)
 	c.used(c.Held[i], false)
 	return c.quote(c.Held[i].Val), ty.(VPrim).Args[0]
 }
@@ -532,7 +928,7 @@ func (c Ctx) old(e *Call) (Term, Value) {
 	}
 	switch id.Name {
 	case "owns", "reads", "shared":
-		if c.Spec {
+		if c.Spec && c.Owner {
 			fail(id.At, "%s can only be joined to other conditions with &&, in a requires or ensures", id.Name)
 		}
 		fail(id.At, "%s only makes sense in the contract of a checked func", id.Name)
@@ -544,7 +940,14 @@ func (c Ctx) old(e *Call) (Term, Value) {
 			fail(id.At, "old needs one argument, as in old(p.X)")
 		}
 		c.Held, c.Entry, c.Gone, c.Uses = *c.Entry, nil, nil, nil
-		return c.infer(e.Args[0])
+		c.Env = append(Env(nil), c.Env...)
+		for i, l := range c.Locals {
+			if l.Entry != nil {
+				c.Env[i] = l.Entry
+			}
+		}
+		t, ty := c.infer(e.Args[0])
+		return c.quote(eval(c.Env, t)), ty // worked out here, where the variables have their old values
 	}
 	return nil, nil
 }
@@ -566,8 +969,9 @@ func (c Ctx) callee(e Expr) (*Global, *Ident, []argument) {
 	if !ok || call.Bracket {
 		return nil, nil, nil
 	}
+	call = c.method(call)
 	var args []argument
-	var head Expr = e
+	var head Expr = call
 	for call, ok := head.(*Call); ok; call, ok = head.(*Call) {
 		var these []argument
 		for _, a := range call.Args {
@@ -598,27 +1002,27 @@ func (c Ctx) effect(e Expr, want Value, then func(Ctx, Term, Value) Term) Term {
 		}
 	}
 	if a, ok := e.(*AddressOf); ok && c.Owner {
+		if id, ok := a.X.(*Ident); ok {
+			return c.moved(a, id, fits, then)
+		}
 		lit, ok := a.X.(*StructLit)
 		if !ok {
 			fail(a.At, "& only works on a new struct for now, as in &T{...}")
 		}
 		t, elem := c.structLit(lit)
-		ty := prim("*", elem)
-		fits(ty)
-		if hasMutex(elem) {
-			return c.newShared(elem, ty, then)
-		}
-		// Nobody can have this pointer yet.
-		out := c.hidden("&"+c.show(elem), ty)
-		p := out.Env[c.level()]
-		out = out.assume(prim("same", p, null(ty)), false)
-		out = out.hold(cell{Ptr: p, Val: eval(c.Env, t), Type: elem})
-		return then(out, out.quote(p), ty)
+		return c.place(a.At, eval(c.Env, t), elem, fits, then)
 	}
-	if g, id, args := c.callee(e); g != nil && c.Owner {
-		out, t, ty := c.call(e.(*Call), g, id, args, want)
-		fits(ty)
-		return then(out, t, ty)
+	if g, _, _ := c.callee(e); g != nil && c.Owner {
+		var wants []Value
+		if want != nil {
+			wants = []Value{want}
+		}
+		return c.effects(e, wants, func(c Ctx, vals []Value) Term {
+			if len(vals) == 0 {
+				return then(c, nil, noResult)
+			}
+			return then(c, c.quote(vals[0]), c.Last[0])
+		})
 	}
 	if want == nil {
 		t, ty := c.infer(e)
@@ -627,9 +1031,86 @@ func (c Ctx) effect(e Expr, want Value, then func(Ctx, Term, Value) Term) Term {
 	return then(c, c.check(e, want), want)
 }
 
+// place puts a struct in new memory. Nobody can have a pointer to that yet.
+func (c Ctx) place(at token.Pos, v, elem Value, fits func(Value), then func(Ctx, Term, Value) Term) Term {
+	ty := prim("*", elem)
+	fits(ty)
+	if hasMutex(elem) {
+		return c.newShared(at, v, elem, ty, then)
+	}
+	out := c.hidden("&"+c.show(elem), ty)
+	p := out.Env[c.level()]
+	out = out.assume(prim("same", p, null(ty)), false)
+	out = out.hold(cell{Ptr: p, Val: v, Type: elem})
+	return then(out, out.quote(p), ty)
+}
+
+// moved handles &s for a variable s. From then on, only the pointer may be used.
+func (c Ctx) moved(a *AddressOf, id *Ident, fits func(Value), then func(Ctx, Term, Value) Term) Term {
+	i := c.lookup(id.Name)
+	if i < 0 {
+		fail(id.At, "undefined variable: %s", id.Name)
+	}
+	l := c.Locals[i]
+	if d, ok := l.Type.(VData); !ok || !d.D.Struct || i < c.Literal {
+		fail(a.At, "& only works on a struct that was made in this func")
+	}
+	declared := l.At
+	if !declared.IsValid() {
+		fail(a.At, "& doesn't work on a parameter yet. Copy it to a variable first")
+	}
+	var again func(n any, loop bool)
+	again = func(n any, loop bool) {
+		switch n := n.(type) {
+		case *Ident:
+			if n.Name == id.Name && n.At != id.At && (loop || n.At > id.At) {
+				fail(n.At, "%s is used here, and &%s%s made a pointer to it. Use that pointer instead", id.Name, id.Name, c.onLine(a.At))
+			}
+			if n.At == id.At && loop {
+				fail(id.At, "&%s runs more than once, and each time it's the same variable. Declare it inside the loop", id.Name)
+			}
+			return
+		case *For:
+			loop = loop || n.At <= id.At && id.At <= n.Body.End && declared < n.At
+		case *Routine, *FuncLit:
+			loop = true
+		}
+		children(n, func(m any) { again(m, loop) })
+	}
+	again(c.Body, false)
+	c.Locals = append([]Local(nil), c.Locals...)
+	for k := range c.Locals {
+		if c.Locals[k].ID == l.ID {
+			c.Locals[k].Hidden = true
+		}
+	}
+	return c.place(a.At, c.Env[i], l.Type, fits, then)
+}
+
+// effects runs a call that can have any number of results. Their types are in Last.
+func (c Ctx) effects(e Expr, want []Value, then func(Ctx, []Value) Term) Term {
+	g, id, args := c.callee(e)
+	var need Value
+	if len(want) == 1 {
+		need = want[0]
+	}
+	out, vals, types := c.call(c.method(e.(*Call)), g, id, args, need)
+	if want != nil && len(want) != len(types) {
+		if len(types) == 0 {
+			fail(e.Pos(), "this has no result")
+		}
+		fail(e.Pos(), "%s has %s, and %d needed here", id.Name, plural(len(types), "result"), len(want))
+	}
+	for i := range want {
+		c.fits(e, types[i], want[i])
+	}
+	out.Last = types
+	return then(out, vals)
+}
+
 // call takes what a func requires, forgets the rest of what it could change, and
 // gives what it ensures.
-func (c Ctx) call(e *Call, g *Global, id *Ident, args []argument, need Value) (Ctx, Term, Value) {
+func (c Ctx) call(e *Call, g *Global, id *Ident, args []argument, need Value) (Ctx, []Value, []Value) {
 	args = c.complete(e, id, g.Type, args, need)
 	if len(args) != g.Arity {
 		fail(e.Pos(), "%s takes %s, not %d", id.Name, plural(g.Arity, "argument"), len(args))
@@ -637,8 +1118,23 @@ func (c Ctx) call(e *Call, g *Global, id *Ident, args []argument, need Value) (C
 	ty := g.Type
 	var vals Env
 	var params []Local
+	written := map[int]int{} // which variables it writes to, by parameter
 	for i, a := range args {
 		pi := ty.(VPi)
+		how := ""
+		if isSlice(pi.Dom) {
+			how = borrowed(g.Decl, pi.Name)
+		}
+		if how == "owns" {
+			x, ok := a.Expr.(*Ident)
+			if !ok {
+				fail(a.Pos(), "%s changes the elements of this, so it has to be a variable", id.Name)
+			}
+			written[i] = c.writable(x, "let "+id.Name+" write to")
+		}
+		if how != "" && a.term == nil {
+			a.term, a.typ = c.peek(a.Expr)
+		}
 		v := eval(c.Env, c.arg(a, pi.Dom))
 		l := Local{Name: pi.Name, Type: pi.Dom}
 		if i < len(g.Kinds) {
@@ -647,29 +1143,56 @@ func (c Ctx) call(e *Call, g *Global, id *Ident, args []argument, need Value) (C
 		params, vals = append(params, l), append(vals, v)
 		ty = pi.Cod(v)
 	}
+	for i, k := range written {
+		for j := range vals {
+			if x, ok := args[j].Expr.(*Ident); ok && j != i && c.lookup(x.Name) == k {
+				fail(x.At, "%s writes to %s, so it can't get it twice", id.Name, x.Name)
+			}
+		}
+	}
+	types := results(ty)
+	names := resultNames(g.Decl)
 	before := c.Held
 	f := c.frame(params, vals)
 	f.Entry = nil
 	f = f.take(g.Decl.Requires, e.Pos(), "what "+id.Name+" requires", id.Name, nil)
 	f.Entry = &before
-	var r Value = VLit{true} // unused if there is no result
-	if g.Decl.Result != nil {
-		f = f.hidden("result of "+id.Name, ty)
-		r = f.Env[f.level()-1]
-		f = f.add(Local{Name: "result", Type: ty, ID: f.level()}, r)
+	news := map[int]Value{}
+	for i, k := range written {
+		f = f.hidden("("+c.Locals[k].Name+" after "+id.Name+")", params[i].Type)
+		v := f.Env[f.level()-1]
+		news[k] = v
+		f = f.assume(prim("==", prim("len", v), prim("len", vals[i])), true)
+		f = f.add(Local{Name: params[i].Name, Type: params[i].Type, ID: f.level(), Entry: vals[i]}, v)
+	}
+	var out []Value
+	for i, r := range types {
+		name := "result of " + id.Name
+		if i > 0 {
+			name = names[i] + " of " + id.Name
+		}
+		f = f.hidden(name, r)
+		out = append(out, f.Env[f.level()-1])
+		f = f.add(Local{Name: names[i], Type: r, ID: f.level()}, out[i])
 	}
 	f = f.give(g.Decl.Ensures, id.Name)
-	// If the ensures says what the result is, use that.
+	// If the ensures says what a result is, use that.
 	for _, fact := range f.Facts[len(c.Facts):] {
 		if eq, ok := fact.V.(VPrim); ok && fact.Is && (eq.Op == "==" || eq.Op == "same") {
-			if equal(f.level(), eq.Args[0], r) {
-				r = eq.Args[1]
-			} else if equal(f.level(), eq.Args[1], r) {
-				r = eq.Args[0]
+			for i, r := range out {
+				if equal(f.level(), eq.Args[0], r) {
+					out[i] = eq.Args[1]
+				} else if equal(f.level(), eq.Args[1], r) {
+					out[i] = eq.Args[0]
+				}
 			}
 		}
 	}
-	return f.unframe(c), f.quote(r), ty
+	f = f.unframe(c)
+	for k, v := range news {
+		f = f.add(c.Locals[k], v)
+	}
+	return f, out, types
 }
 
 // ---- Statements
@@ -681,46 +1204,102 @@ func (c Ctx) do(s *Do, next func(Ctx) Term) Term {
 	if t := c.mutexCall(s.Call, next); t != nil {
 		return t
 	}
-	if g, _, _ := c.callee(s.Call); g == nil {
-		c.infer(s.Call) // reports what is wrong with it, if anything is
-		fail(s.Call.Pos(), "this call does nothing, because a pure func only gives a result")
+	if call := c.builtinCall(s.Call, "copy"); call != nil {
+		return c.copyCall(call, next)
 	}
-	if !c.Owner {
-		c.infer(s.Call) // reports that this isn't the place
-	}
-	return c.effect(s.Call, nil, func(c Ctx, _ Term, _ Value) Term { return next(c) })
-}
-
-func (c Ctx) assignEffect(s *Assign, next func(Ctx) Term) Term {
-	id := s.Names[0]
-	if id.Name == "_" {
-		fail(id.At, "_ isn't supported here")
-	}
-	v := c.target(id, s.Define)
-	return c.effect(s.Values[0], v.Type, func(c Ctx, t Term, ty Value) Term {
-		if equal(c.level(), ty, noResult) {
-			fail(s.Values[0].Pos(), "this has no result")
+	if call := c.builtinCall(s.Call, "panic"); call != nil {
+		if len(call.Args) != 1 {
+			fail(call.Pos(), "panic needs one argument")
 		}
-		val := eval(c.Env, t)
-		if v.Type == nil {
-			v.Type, v.ID = ty, c.level()
-			if x, ok := val.(VVar); ok && c.Locals[x.Level].Hidden { // a nicer name in messages
-				c.Locals = append([]Local(nil), c.Locals...)
-				c.Locals[x.Level].Name = id.Name
-			}
+		return c.hoist(call.Args[0], false, func(c Ctx, x Expr) Term {
+			c.infer(x)
+			c.mustProve(call.Pos(), "that this panic is never reached", VLit{false})
+			return TLit{false} // nothing gets here
+		})
+	}
+	return c.hoist(s.Call, true, func(c Ctx, call Expr) Term {
+		if g, _, _ := c.callee(call); g == nil {
+			c.infer(call) // reports what is wrong with it, if anything is
+			fail(call.Pos(), "this call does nothing, because a pure func only gives a result")
 		}
-		return next(c.add(v, val))
+		if !c.Owner {
+			c.infer(call) // reports that this isn't the place
+		}
+		return c.effects(call, nil, func(c Ctx, _ []Value) Term { return next(c) })
 	})
 }
 
-func (c Ctx) store(s *Store, next func(Ctx) Term) Term {
-	c.mayWrite(s.Place)
-	_, want := c.infer(s.Place)
-	if g, _, _ := c.callee(s.Value); g != nil && throughMemory(s.Place) {
-		fail(s.Value.Pos(), "this call could change where the result goes, so give it a line of its own first")
+// assignEffect handles x := e and x, err := f(y), where e or f can use memory.
+func (c Ctx) assignEffect(s *Assign, next func(Ctx) Term) Term {
+	targets := make([]Local, len(s.Names))
+	fresh := false
+	for i, id := range s.Names {
+		if id.Name == "_" {
+			continue
+		}
+		if old := c.lookup(id.Name); s.Define && len(s.Names) > 1 && old >= 0 && c.Locals[old].ID >= c.Scope {
+			targets[i] = c.target(id, false) // := only declares those that are new
+			continue
+		}
+		fresh = true
+		targets[i] = c.target(id, s.Define)
 	}
-	return c.effect(s.Value, want, func(c Ctx, t Term, _ Value) Term {
-		return c.put(s.Place, t, next)
+	if s.Define && !fresh {
+		fail(s.At, "there is no new variable on the left, so use = instead")
+	}
+	set := func(c Ctx, vals, types []Value) Term {
+		if len(vals) != len(s.Names) {
+			if len(vals) == 0 {
+				fail(s.Values[0].Pos(), "this has no result")
+			}
+			fail(s.At, "%s, but %s", plural(len(s.Names), "variable"), plural(len(vals), "value"))
+		}
+		for i, val := range vals {
+			v := targets[i]
+			if s.Names[i].Name == "_" {
+				continue
+			}
+			if v.Type == nil {
+				v.Type, v.ID = types[i], c.level()
+				if x, ok := val.(VVar); ok && x.Level < len(c.Locals) && c.Locals[x.Level].Hidden { // a nicer name in messages
+					c.Locals = append([]Local(nil), c.Locals...)
+					c.Locals[x.Level].Name = s.Names[i].Name
+				}
+			} else {
+				c.fits(s.Values[0], types[i], v.Type)
+			}
+			c = c.add(v, val)
+		}
+		return next(c)
+	}
+	if len(s.Names) == 1 {
+		return c.effect(s.Values[0], targets[0].Type, func(c Ctx, t Term, ty Value) Term {
+			if equal(c.level(), ty, noResult) {
+				return set(c, nil, nil)
+			}
+			return set(c, []Value{eval(c.Env, t)}, []Value{ty})
+		})
+	}
+	if g, _, _ := c.callee(s.Values[0]); g == nil {
+		fail(s.At, "%s, but one value", plural(len(s.Names), "variable"))
+	}
+	return c.effects(s.Values[0], nil, func(c Ctx, vals []Value) Term { return set(c, vals, c.Last) })
+}
+
+func (c Ctx) store(s *Store, next func(Ctx) Term) Term {
+	return c.hoist(s.Value, true, func(c Ctx, value Expr) Term {
+		c.mayWrite(s.Place)
+		_, want := c.peek(s.Place)
+		if g, _, _ := c.callee(value); g != nil && throughMemory(s.Place) {
+			fail(value.Pos(), "this call could change where the result goes, so give it a line of its own first")
+		}
+		if f, ok := s.Place.(*Sel); ok && isSlice(want) && c.Grows[f.Name] && appended(value) == nil && !isNew(value) {
+			fail(value.Pos(), "%s grows with append, so it needs a slice of its own: make(...)", f.Name)
+		}
+		c, value = c.appendTo(s.Place, value)
+		return c.effect(value, want, func(c Ctx, t Term, _ Value) Term {
+			return c.put(s.Place, t, next)
+		})
 	})
 }
 
@@ -728,6 +1307,9 @@ func (c Ctx) store(s *Store, next func(Ctx) Term) Term {
 func (c Ctx) mayWrite(place Expr) {
 	var x Expr
 	switch p := place.(type) {
+	case *Call:
+		c.writable(p.Fn.(*Ident), "write to")
+		return
 	case *Sel:
 		x = p.X
 	case *Deref:
@@ -735,21 +1317,26 @@ func (c Ctx) mayWrite(place Expr) {
 	default:
 		return
 	}
-	t, ty := c.infer(x)
+	t, ty := c.peek(x)
 	if !isPointer(ty) {
 		c.mayWrite(x)
 	} else if c.Owner { // if not, reading it is refused already
-		c.owned(x, eval(c.Env, t))
+		c.owned(x, eval(c.Env, t), ty.(VPrim).Args[0])
 	}
 }
 
 // owned finds the memory that p points to, to write to it. p was written as x.
-func (c Ctx) owned(x Expr, p Value) int {
+func (c Ctx) owned(x Expr, p, elem Value) int {
 	i := c.find(p)
+	what := "that " + c.show(p) + " may be written to here"
 	if i < 0 {
-		c.notHeld(x.Pos(), p, "that "+c.show(p)+" may be written to here")
+		c.whichOne(p, elem, try(func() { c.notHeld(x.Pos(), p, what) }))
 	}
+	c.isThere(x.Pos(), c.Held[i], what)
 	if c.Held[i].Read {
+		if top := c.whole(c.Held[i]); top.Locked.IsValid() {
+			fail(x.Pos(), "%s was locked%s with RLock, which only lets this func read. To write to %s, use Lock", c.show(top.Ptr)+"."+mutexOf(top.Type), c.onLine(top.Locked), c.show(p))
+		}
 		fail(x.Pos(), "this func may only read %s. To write, it needs owns(%s) in its requires", c.show(p), c.show(p))
 	}
 	if len(c.Held[i].Readers) > 0 {
@@ -757,6 +1344,16 @@ func (c Ctx) owned(x Expr, p Value) int {
 	}
 	c.used(c.Held[i], true)
 	return i
+}
+
+// whole finds the memory that m belongs to in the end.
+func (c Ctx) whole(m cell) cell {
+	for _, o := range c.Held {
+		if m.Parent != 0 && o.ID == m.Parent {
+			return c.whole(o)
+		}
+	}
+	return m
 }
 
 // throughMemory reports whether finding a place means reading memory first.
@@ -786,11 +1383,13 @@ func (c Ctx) put(place Expr, t Term, next func(Ctx) Term) Term {
 	case *Ident:
 		v := c.target(x, false)
 		return TLet{[]Term{t}, next(c.add(v, eval(c.Env, t)))}
+	case *Call:
+		return c.putElement(x, t, next)
 	case *Deref:
-		p, _ := c.infer(x.X)
-		return next(c.write(x.X, eval(c.Env, p), eval(c.Env, t)))
+		p, ty := c.infer(x.X)
+		return next(c.write(x.X, eval(c.Env, p), ty.(VPrim).Args[0], eval(c.Env, t)))
 	case *Sel:
-		s, ty := c.infer(x.X)
+		s, ty := c.peek(x.X)
 		p := eval(c.Env, s)
 		pointer := isPointer(ty)
 		if pointer {
@@ -812,7 +1411,7 @@ func (c Ctx) put(place Expr, t Term, next func(Ctx) Term) Term {
 			c.mustProve(x.At, "what "+data.D.Name+" requires, after this assignment", r)
 		}
 		if pointer {
-			return next(c.write(x.X, p, eval(c.Env, con)))
+			return next(c.write(x.X, p, data, eval(c.Env, con)))
 		}
 		return c.put(x.X, con, next)
 	}
@@ -820,8 +1419,8 @@ func (c Ctx) put(place Expr, t Term, next func(Ctx) Term) Term {
 }
 
 // write replaces what p points to. p was written as x.
-func (c Ctx) write(x Expr, p, v Value) Ctx {
-	i := c.owned(x, p)
+func (c Ctx) write(x Expr, p, elem, v Value) Ctx {
+	i := c.owned(x, p, elem)
 	c.Held = append([]cell(nil), c.Held...)
 	c.Held[i].Val = v
 	return c
@@ -832,19 +1431,120 @@ func (c Ctx) write(x Expr, p, v Value) Ctx {
 // ownerLoop is loop for a checked func. Memory that a round may change is
 // forgotten too. A loop holds the same memory before every round, so there is no
 // need to say so. It has to end only if it says decreases.
+//
+// What a struct requires of memory is an invariant if it can be. The checker
+// starts with all of it, and drops what a round doesn't keep.
 func (c Ctx) ownerLoop(s *For, after func(Ctx) Term) Term {
+	if c.loopCalls(s.Cond) {
+		// The call runs every round, so it belongs inside.
+		body := *s.Body
+		stop := &If{At: s.At, Cond: &Not{s.Cond.Pos(), s.Cond}, Then: &Block{List: []Stmt{&Jump{s.At, token.BREAK}}, End: s.At}}
+		body.List = append([]Stmt{stop}, body.List...)
+		loop := *s
+		loop.Cond, loop.Body = &Ident{At: s.At, Name: "true"}, &body
+		s = &loop
+	}
+	drop := map[dropped]bool{}
+	for {
+		size := len(drop)
+		out := func() (out Term) {
+			defer func() {
+				if r := recover(); r != nil {
+					d, ok := r.(dropped)
+					if !ok || d.loop != s {
+						panic(r)
+					}
+					drop[d] = true
+				}
+			}()
+			return c.rounds(s, drop, after)
+		}()
+		if len(drop) == size {
+			return out
+		}
+	}
+}
+
+// dropped is a condition that a loop doesn't keep. It's thrown to start again.
+type dropped struct {
+	loop    *For
+	cell, i int
+}
+
+func (c Ctx) loopCalls(cond Expr) bool {
+	found := false
+	visit(cond, func(n any) {
+		if call, ok := n.(*Call); ok && !call.Bracket {
+			switch f := call.Fn.(type) {
+			case *Ident:
+				g := c.Globals[f.Name]
+				found = found || f.Name == "cap" || g != nil && g.checked()
+			case *Sel:
+				found = found || c.Globals[f.Name] == nil && c.mayBeChecked(f)
+			}
+		}
+	})
+	return found
+}
+
+// mayBeChecked goes by the name of a method, because its receiver may not exist yet.
+func (c Ctx) mayBeChecked(f *Sel) bool {
+	for name, g := range c.Globals {
+		if g.checked() && strings.HasSuffix(name, "."+f.Name) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c Ctx) rounds(s *For, drop map[dropped]bool, after func(Ctx) Term) Term {
 	top := c
 	for _, id := range c.changes(s) {
-		l := c.Locals[c.current(id)]
+		k := c.current(id)
+		l := c.Locals[k]
 		top = top.add(l, top.fresh(l.Name))
+		if isSlice(l.Type) && keepsLength(s, l.Name) {
+			top = top.assume(prim("==", prim("len", top.Env[top.level()-1]), prim("len", c.Env[k])), true)
+		}
 	}
-	if c.writes([]Stmt{s}) {
+	changes := c.writes([]Stmt{s})
+	mine := func(m cell) bool { return !m.Read && len(m.Readers) == 0 } // a goroutine that reads it keeps it as it is
+	// closing puts away what belongs to these structs.
+	closing := func(c Ctx, at token.Pos, what string, known []cell) Ctx {
+		if !changes {
+			return c
+		}
+		for _, k := range known {
+			i := c.find(k.Ptr)
+			if i < 0 || !mine(c.Held[i]) {
+				continue // reported below
+			}
+			c = c.close(i, at, what, "the loop", func(n int) {
+				if d := (dropped{s, k.ID, n}); !drop[d] {
+					panic(d)
+				}
+			})
+		}
+		return c
+	}
+	var tops []cell // structs that other memory belongs to, outermost first
+	for _, m := range c.Held {
+		if changes && mine(m) && guarded(m.Type) && !c.belongs(m, tops) {
+			tops = append(tops, m)
+		}
+	}
+	top.Held = closing(c, s.At, "what this loop needs to begin", tops).Held
+	base := append([]cell(nil), top.Held...)
+	if changes {
 		top.Held = append([]cell(nil), top.Held...)
 		for i, m := range top.Held {
-			if !m.Read && len(m.Readers) == 0 { // a goroutine that reads it keeps it as it is
+			if mine(m) {
 				top = top.hidden("("+top.show(m.Ptr)+" in the loop)", m.Type)
 				top.Held[i].Val = top.Env[top.level()-1]
 			}
+		}
+		for _, m := range tops {
+			top = top.open(top.Held[top.find(m.Ptr)], "", func(i int) bool { return drop[dropped{s, m.ID, i}] })
 		}
 	}
 	check := func(c Ctx, e Expr, want Value) Value {
@@ -856,7 +1556,7 @@ func (c Ctx) ownerLoop(s *For, after func(Ctx) Term) Term {
 		top = top.learnValue(check(top, e, vBool))
 	}
 	cond := eval(top.Env, top.check(s.Cond, vBool))
-	round := top.assume(cond, true)
+	round := top.assume(cond, true).sharpen()
 	again := func(c2 Ctx) Term {
 		for _, e := range s.Invariants {
 			c2.mustProve(e.Pos(), "that a round of the loop keeps this invariant", check(c2, e, vBool))
@@ -867,16 +1567,17 @@ func (c Ctx) ownerLoop(s *For, after func(Ctx) Term) Term {
 		if len(c2.Deferred) != len(top.Deferred) {
 			fail(s.At, "defer only runs when the whole func ends, so it can't be used in a loop here")
 		}
-		for _, m := range c2.Held {
-			if hasMutex(m.Type) && !m.Read && !c2.among(top.Held, m) {
-				c2.stillLocked(s.Body.End, m)
+		c3 := closing(c2, s.At, "what the next round of this loop needs", tops)
+		for _, m := range c3.Held {
+			if m.mustUnlock() && !c3.among(base, m) {
+				c3.stillLocked(s.Body.End, m)
 			}
 		}
-		for _, m := range top.Held {
-			if i := c2.find(m.Ptr); i < 0 || c2.Held[i].Read != m.Read {
-				c2.notHeld(s.At, m.Ptr, "that the next round of this loop still holds "+c2.show(m.Ptr))
-			} else if now := c2.Held[i]; len(now.Readers) != len(m.Readers) {
-				c2.race(s.At, now, "can't prove that the next round of this loop still owns "+c2.show(m.Ptr))
+		for _, m := range base {
+			if i := c3.find(m.Ptr); i < 0 || c3.Held[i].Read != m.Read {
+				c3.notHeld(s.At, m.Ptr, "that the next round of this loop still holds "+c3.show(m.Ptr))
+			} else if now := c3.Held[i]; len(now.Readers) != len(m.Readers) {
+				c3.race(s.At, now, "can't prove that the next round of this loop still owns "+c3.show(m.Ptr))
 			}
 		}
 		if s.Decreases != nil {
@@ -889,7 +1590,31 @@ func (c Ctx) ownerLoop(s *For, after func(Ctx) Term) Term {
 	in.Continue = func(c2 Ctx) Term { return c2.leave(top).stmts(prefix(s.Post), again) }
 	in.Break = func(c2 Ctx) Term { return after(c2.leave(top)) }
 	in.stmts(s.Body.List, in.Continue)
-	return after(top.assume(cond, false))
+	return after(top.assume(cond, false).sharpen())
+}
+
+func guarded(ty Value) bool {
+	d, ok := ty.(VData)
+	return ok && len(d.D.Guards) > 0
+}
+
+// belongs reports whether m is part of one of the structs in tops.
+func (c Ctx) belongs(m cell, tops []cell) bool {
+	for m.Parent != 0 {
+		up := cell{}
+		for _, x := range c.Held {
+			if x.ID == m.Parent {
+				up = x
+			}
+		}
+		for _, t := range tops {
+			if t.ID == m.Parent {
+				return true
+			}
+		}
+		m = up
+	}
+	return false
 }
 
 // writes reports whether statements may change memory.
@@ -900,14 +1625,13 @@ func (c Ctx) writes(list []Stmt) bool {
 		case *Store, *Do, *Go:
 			found = true
 		case *Assign:
-			for _, v := range s.Values {
-				g, _, _ := c.callee(v)
-				found = found || g != nil
-			}
+			found = c.changesIn(s.Values)
+		case *Return:
+			found = c.changesIn([]Expr{s.X})
 		case *Block:
 			found = c.writes(s.List)
 		case *If:
-			found = c.writes(prefix(s.Init)) || c.writes(s.Then.List) || c.writes(s.Else)
+			found = c.changesIn([]Expr{s.Cond}) || c.writes(prefix(s.Init)) || c.writes(s.Then.List) || c.writes(s.Else)
 		case *For:
 			found = c.writes(prefix(s.Init)) || c.writes(prefix(s.Post)) || c.writes(s.Body.List)
 		case *Range:
@@ -922,4 +1646,26 @@ func (c Ctx) writes(list []Stmt) bool {
 		}
 	}
 	return false
+}
+
+// changesIn reports whether an expression may call something that changes memory. It
+// goes by names.
+func (c Ctx) changesIn(es []Expr) (found bool) {
+	for _, e := range es {
+		if e == nil {
+			continue
+		}
+		visit(e, func(n any) {
+			if call, ok := n.(*Call); ok {
+				switch f := call.Fn.(type) {
+				case *Ident:
+					g := c.Globals[f.Name]
+					found = found || g != nil && g.checked()
+				case *Sel:
+					found = found || c.mayBeChecked(f)
+				}
+			}
+		})
+	}
+	return found
 }

@@ -91,11 +91,9 @@ As a test, 1,500 random programs full of aliases are run both here and by the ch
 - **One goroutine.** More come in [lesson 11](LESSON-11.md). Locks are in [lesson 12](LESSON-12.md). Channels aren't supported yet.
 - **Ordinary Go isn't checked.** It can keep a copy of a pointer that it gave to a checked func, and nothing stops it.
 - **A checked func may run forever.** What it ensures is true if it returns. A loop only has to end if you write `decreases`.
-- **No methods yet.** Make the receiver the first parameter.
-- **A slice's elements can't be assigned to.** A pointer can point to a struct with a slice in it.
-- **No linked lists.** A struct can't contain a pointer to its own type yet, and `owns(p)` is only about what `p` itself points to.
-- **`owns` can't be conditional**, as in `p == nil || owns(p)`.
-- **A call that can change memory needs a line of its own**, so that the order is clear: `x := Close(acc)`.
+- Methods, several results, and slices that change are in [lesson 13](LESSON-13.md).
+- **No linked lists.** A struct can't contain a pointer to its own type yet, and `owns(p)` is only about what `p` itself points to, unless the struct says that it owns more ([lesson 13](LESSON-13.md)).
+- **A call that can change memory needs a line of its own**, so that the order is clear: `x := Close(acc)`. A call that only reads can be anywhere.
 - **More to trust:** the prover now also simplifies sums and compares pointers. As before, it is tested and not proved.
 
 ## Your turn

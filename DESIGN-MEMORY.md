@@ -1,6 +1,6 @@
 # Memory and goroutines
 
-How checked code deals with memory that changes. Lessons 10 to 12 work today. **Everything under "Later" is a plan, and its syntax isn't settled.**
+How checked code deals with memory that changes. Lessons 10 to 13 work today. **Everything under "Later" is a plan, and its syntax isn't settled.**
 
 ## The shape
 
@@ -23,13 +23,13 @@ How checked code deals with memory that changes. Lessons 10 to 12 work today. **
 
 ## Choices made in step 1
 
-- **`owns(p)` is about the whole struct**, and only what `p` points to directly. Following a pointer inside it needs its own `owns(p.Next)`.
+- **`owns(p)` is about the whole struct**, and only what `p` points to directly. Following a pointer inside it needs its own `owns(p.Next)`, unless the struct's `requires` says that it owns that too.
 - **`reads(p)` is a loan for the length of a call.** Two readers may share, also under different names. The caller keeps what it knew about the value.
 - **A pointer has to be certainly the one we own.** `p == q` in an `if` is enough.
 - **What is known after a call is what the `ensures` says.** Everything else about the memory it took is forgotten.
 - **Ownership may be dropped.** Go has a garbage collector, so forgetting memory is safe. For locks and goroutines it isn't, and there a leftover duty has to be an error.
 - **Checked funcs may run forever.** Servers do. A pure func must still end, because proofs rely on it.
-- **Slices are frozen.** Nothing in checked code writes to their elements, so reading them needs no ownership.
+- **Slices are frozen** as soon as anybody else can have them, so reading them needs no ownership.
 
 ## Choices made for goroutines
 
@@ -41,20 +41,30 @@ How checked code deals with memory that changes. Lessons 10 to 12 work today. **
 
 ## Choices made for mutexes
 
-- **A mutex guards all other fields of its struct**, and the struct's `requires` is what they promise. So it needs no new syntax. The price is that fields can't be left out, and that the promise has to hold after every assignment.
+- **A mutex guards all other fields of its struct**, and the struct's `requires` is what they promise. So it needs no new syntax. The price is that fields can't be left out.
 - **`shared(p)` is a fact, `owns(p)` means locked.** A new struct with a mutex is shared at once, so nobody has to say when sharing begins.
 - **`shared(p)` in a `requires` also means "not locked by the caller".** That catches a func that locks what its caller has locked. It refuses some calls that would be fine.
 - **An unlock can't be forgotten**, although other memory can.
 
+## Choices made for real Go
+
+- **`trusted` is separate from the proofs.** Each is a declaration of its own, so that you can read all of them in one place. It is erased to a line that makes the Go compiler compare the signature.
+- **What a struct owns is in its `requires`**, next to the other conditions. `owns(s)` gives all of it, and it's put back together when somebody else gets `s`: at a call, a `return` and an `Unlock`. In between, the promise may be broken. A loop has it as an invariant, if a round keeps it.
+- **A call that only reads can be anywhere in an expression.** The checker takes it out first, which makes no difference, as nothing changes.
+- **A pointer that is one of several** makes the checker look at each case.
+- **A slice variable is yours until it's used as a value.** That goes by the text of the func: any earlier use that lets somebody else have it stops you from writing. `reads(xs)` and `owns(xs)` borrow a slice from the caller.
+- **`append` freezes the field instead of the slice.** Two slices can share the room behind their last element. So nobody can take the slice out of a field that is appended to, and `cap` isn't part of its value.
+- **Two readers of a struct may assume that its parts are different**, so whoever lends it has to prove that.
+
 ## Later
 
-**A `WaitGroup` that is passed on**, and one goroutine per element. The first needs a contract for what a group still owes, and the second needs slices you can write to.
+**A `WaitGroup` that is passed on**, and one goroutine per element. The first needs a contract for what a group still owes, and the second needs to split a slice.
 
 **More about mutexes.** Letting a struct say which fields its mutex guards, for example `mu guards n, items`. Then `owns` has to work per field. Also how a shared value changes over time, such as a counter that only goes up.
 
 **Channels.** A channel's type says what comes with each value, as `Lock` does for a mutex. Closing needs the right to send, so that nobody sends afterwards.
 
-**Slices you can write to.** `owns(xs)` for its elements. Two slices can overlap, so `xs[:k]` and `xs[k:]` split it. A slice that is owned can be frozen for good, which turns it into the kind we have now. A pure func may look at an owned slice, but its result mustn't contain that slice, because it could change later.
+**Parts of slices.** Two slices can overlap, so `xs[:k]` and `xs[k:]` have to split `owns(xs)`. A goroutine could then own a part.
 
 **Linked structures.** A name for "all the memory of this list", defined by recursion.
 

@@ -49,7 +49,10 @@ func (c Ctx) group(s *Var, next func(Ctx) Term) Term {
 		id, _ = sel.X.(*Ident)
 	}
 	if id == nil || id.Name != "sync" || sel.Name != "WaitGroup" || c.lookup("sync") >= 0 {
-		fail(s.At, "var only works for a sync.WaitGroup here. Declare other variables with :=")
+		if id != nil && id.Name == "sync" && c.lookup("sync") >= 0 {
+			fail(s.At, "sync is a variable here, so this isn't a sync.WaitGroup")
+		}
+		return c.zeroVar(s, next)
 	}
 	if !c.Owner {
 		fail(s.At, "only a checked func can have a WaitGroup")
@@ -61,6 +64,20 @@ func (c Ctx) group(s *Var, next func(Ctx) Term) Term {
 	v := c.target(s.Name, true)
 	v.Type, v.ID = groupType, c.level()
 	return next(c.add(v, c.fresh(v.Name)))
+}
+
+// zeroVar handles var x T.
+func (c Ctx) zeroVar(s *Var, next func(Ctx) Term) Term {
+	t, _ := c.typ(s.Type)
+	ty := eval(c.Env, t)
+	z := c.zero(ty)
+	if z == nil {
+		fail(s.At, "%s has no zero value that is allowed or known here", c.show(ty))
+	}
+	v := c.target(s.Name, true)
+	v.Type, v.ID, v.New = ty, c.level(), isSlice(ty)
+	q := c.quote(z)
+	return TLet{[]Term{q}, next(c.add(v, z))}
 }
 
 // groupCall handles wg.Go(func() { ... }) and wg.Wait(). For other calls it
@@ -117,6 +134,13 @@ func (c Ctx) goStmt(s *Go, next func(Ctx) Term) Term {
 	if !c.Owner {
 		fail(s.At, "only a checked func can start a goroutine")
 	}
+	visit(s.Call, func(n any) {
+		if id, ok := n.(*Ident); ok {
+			if i := c.lookup(id.Name); i >= 0 && c.Locals[i].Borrow != "" {
+				fail(id.At, "%s is only borrowed until this func returns, and nobody waits for a goroutine started with go. Use wg.Go and wg.Wait", id.Name)
+			}
+		}
+	})
 	if r, ok := s.Call.Fn.(*Routine); ok {
 		if len(s.Call.Args) > 0 {
 			fail(s.Call.Args[0].Pos(), "this func takes no arguments")
@@ -126,6 +150,11 @@ func (c Ctx) goStmt(s *Go, next func(Ctx) Term) Term {
 	}
 	if g, _, _ := c.callee(s.Call); g == nil {
 		fail(s.Call.Pos(), "go needs a checked func, or a func() { ... }()")
+	}
+	for k, x := range s.Call.Args {
+		if id, ok := x.(*Ident); ok && c.borrows(s.Call.Fn, k) == "owns" && c.lookup(id.Name) >= 0 && isSlice(c.Locals[c.lookup(id.Name)].Type) {
+			fail(id.At, "a goroutine can't own a slice yet, so it can't write to %s. Put the slice in a struct, and give it a pointer to that", id.Name)
+		}
 	}
 	// The arguments are worked out right here, so they may use variables that change.
 	out, _, _ := c.start(s.At, &Block{List: []Stmt{&Do{s.Call}}, End: s.At}, false, false)
@@ -145,11 +174,11 @@ func (c Ctx) start(at token.Pos, body *Block, literal, waited bool) (Ctx, []cell
 	if literal {
 		in.Literal = c.level()
 		in.Assigned = maps.Clone(c.Assigned)
-		in.note(body.List)
+		in.note(body.List, nil)
 	}
 	in.routineBody(body, c.Held, func(c2 Ctx) Term {
 		for _, m := range c2.Held {
-			if _, used := uses[m.ID]; hasMutex(m.Type) && !m.Read && (used || !in.Outer[m.ID]) && !waited {
+			if _, used := uses[m.ID]; m.mustUnlock() && (used || !in.Outer[m.ID]) && !waited {
 				c2.stillLocked(body.End, m)
 			}
 		}
@@ -238,7 +267,7 @@ func (c Ctx) wait(at token.Pos, group int, next func(Ctx) Term) Term {
 			out.Outer, out.Locks, out.Deferred = c.Outer, c.Locks, c.Deferred
 			out.Held = c.Held
 			for _, m := range c2.Held {
-				if hasMutex(m.Type) && !m.Read && !c2.among(r.cells, m) {
+				if m.mustUnlock() && !c2.among(r.cells, m) {
 					c2.stillLocked(r.body.End, m)
 				}
 				if !m.Read {

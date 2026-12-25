@@ -1,0 +1,107 @@
+// Package events is a log in memory. It is written the way Go code usually is, and
+// lesson 13 walks through the words that were added to prove things about it.
+package events
+
+import (
+	"context"
+	"errors"
+	"sync"
+)
+
+var (
+	ErrTooBig   = errors.New("event too big")
+	ErrNotFound = errors.New("no event with this number")
+)
+
+// Event is one entry. The log never changes it.
+pure type Event struct {
+	Number int    `json:"number"`
+	Data   []byte `json:"data"`
+}
+
+// Log keeps events, numbered from first up to next. Safe for concurrent use.
+pure type Log struct {
+	maxSize int
+
+	mu     sync.RWMutex
+	first  int
+	next   int
+	events []Event
+} requires 0 <= first && first <= next && next - first == len(events)
+
+checked func newLog(maxSize int) *Log
+	ensures shared(result)
+{
+	return &Log{maxSize: maxSize}
+}
+
+// Append adds an event and returns its number.
+checked func (l *Log) Append(ctx context.Context, data []byte) (int, error)
+	requires shared(l) && reads(data)
+	ensures err != nil || 0 <= result
+{
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return l.append(ctx, data)
+}
+
+checked func (l *Log) append(ctx context.Context, data []byte) (int, error)
+	preserves owns(l)
+	requires reads(data)
+	ensures l.first == old(l.first)
+	ensures err != nil || result == old(l.next) && l.next == result + 1
+	ensures err != nil || l.events == append(old(l.events), Event{Number: result, Data: data})
+	ensures err == nil || l.next == old(l.next) && l.events == old(l.events)
+{
+	if err := ctx.Err(); err != nil {
+		return -1, err
+	}
+	if len(data) > l.maxSize {
+		return -1, ErrTooBig
+	}
+	if l.next+1 < 0 {
+		return -1, errors.New("no numbers left")
+	}
+
+	own := make([]byte, len(data))
+	copy(own, data)
+	l.events = append(l.events, Event{Number: l.next, Data: own})
+	l.next++
+	return l.next - 1, nil
+}
+
+// Get returns the event with this number.
+checked func (l *Log) Get(ctx context.Context, number int) (Event, error)
+	requires shared(l)
+{
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+
+	return l.get(ctx, number)
+}
+
+checked func (l *Log) get(ctx context.Context, number int) (Event, error)
+	requires reads(l)
+	ensures err != nil || l.first <= number && number < l.next && result == l.events[number-l.first]
+	ensures err == nil || isDone(err) || number < l.first || l.next <= number
+{
+	if err := ctx.Err(); err != nil {
+		return Event{}, err
+	}
+	if number < l.first || number >= l.next {
+		return Event{}, ErrNotFound
+	}
+	return l.events[number-l.first], nil
+}
+
+// Forget drops all events. The numbers go on where they were.
+checked func (l *Log) Forget()
+	requires shared(l)
+{
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.events = nil
+	l.first = l.next
+}

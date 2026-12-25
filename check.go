@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"go/token"
 	"maps"
+	"strconv"
 	"strings"
 )
 
@@ -19,6 +20,12 @@ type Local struct {
 	Hidden bool // its block has ended
 	// What it is, if it's a type parameter that Go doesn't have. See hkt.go.
 	Kind kind
+
+	// For slices that change, see slices.go.
+	At     token.Pos // where it was declared
+	New    bool      // it was made here
+	Borrow string    // reads or owns, if a contract says so
+	Entry  Value     // its value at first, for old
 }
 
 type Global struct {
@@ -36,7 +43,8 @@ type Global struct {
 // builtin names can be shadowed by a parameter, but not by a declaration.
 var builtin = map[string]bool{
 	"any": true, "Interval": true, "Path": true, "Transport": true, "CloseBox": true, "When": true, "PathFromConversion": true, "ByArithmetic": true,
-	"int": true, "bool": true, "true": true, "false": true, "nil": true, "len": true, "Build": true,
+	"int": true, "bool": true, "string": true, "byte": true, "error": true, "append": true, "copy": true, "cap": true, "make": true, "panic": true,
+	"true": true, "false": true, "nil": true, "len": true, "Build": true,
 }
 
 type Checker struct {
@@ -48,6 +56,10 @@ type Checker struct {
 	Taken   map[string]bool      // names that other files of the package declare
 	Sync    bool                 // sync.WaitGroup is used
 	Cells   int                  // to number the memory that funcs hold
+	Axioms  []Fact               // what is trusted about variables, see trusted.go
+	Grows   map[string]bool      // the names of fields that are appended to
+	Answers map[asked][]Fact     // what was proved or not before
+	Bodies  []func()             // the bodies of checked funcs, which may use each other
 }
 
 type Ctx struct {
@@ -60,9 +72,11 @@ type Ctx struct {
 	// Learned holds what the functions called so far ensure.
 	Learned *[]Fact
 
+	Peek bool  // infer may give something borrowed, see slices.go
 	Need Value // what infer should give, if that is known: only a hint
 
 	// For checking statements; see stmts.go.
+	Body            *Block
 	Scope           int // where the current block's Locals begin
 	Return          func(Ctx, Expr) Term
 	Want            Value // the type to return
@@ -77,16 +91,20 @@ type Ctx struct {
 
 func (ck *Checker) newCtx(d *Decl) Ctx {
 	fuel = 100000
-	c := Ctx{Checker: ck, Pure: !d.Proof, Learned: new([]Fact), Assigned: map[string]bool{}}
+	c := Ctx{Checker: ck, Pure: !d.Proof, Learned: new([]Fact), Assigned: map[string]bool{}, Facts: ck.Axioms}
 	if d.Body != nil {
-		c.note(d.Body.List)
+		c.note(d.Body.List, append(d.Params[:len(d.Params):len(d.Params)], d.Results...))
 	}
 	return c
 }
 
 // note adds the variables that these statements assign to.
-func (c Ctx) note(list []Stmt) {
-	for _, id := range assigned(list) {
+func (c Ctx) note(list []Stmt, params []Param) {
+	var names []string
+	for _, p := range params {
+		names = append(names, p.Name)
+	}
+	for _, id := range c.assigned(list, names...) {
 		c.Assigned[id.Name] = c.Assigned[id.Name] || !id.Inside
 	}
 }
@@ -113,6 +131,11 @@ func (ck *Checker) decl(d *Decl) {
 	case "data":
 		ck.data(d)
 		return
+	case "trusted":
+		if d.Sort != "func" {
+			ck.trust(d)
+			return
+		}
 	case "type":
 		ck.alias(d)
 		return
@@ -152,7 +175,7 @@ func (ck *Checker) decl(d *Decl) {
 		}
 	}
 	c.settle(doms, kinds)
-	if d.Kind == "checked" {
+	if d.Kind == "checked" || d.Kind == "trusted" && !d.Pure {
 		ck.checked(d, c, doms, kinds)
 		return
 	}
@@ -161,8 +184,11 @@ func (ck *Checker) decl(d *Decl) {
 
 	// Inside the function, what it requires is known to be true.
 	g := &Global{Proof: d.Proof, Arity: len(all), Kinds: kinds, Decl: d}
+	spec := c
+	spec.Spec = true // a contract is erased, so it may say more than Go can
 	for _, r := range d.Requires {
-		t := c.check(r, vBool)
+		spec.Facts = c.Facts
+		t := spec.check(r, vBool)
 		g.Requires = append(g.Requires, t)
 		c = c.assume(eval(c.Env, t), true)
 	}
@@ -171,10 +197,19 @@ func (ck *Checker) decl(d *Decl) {
 			fail(e.Pos(), "a parameter is called result, so ensures can't tell them apart")
 		}
 		in := c.bind("result", result)
+		in.Spec = true
 		for _, t := range g.Ensures {
 			in = in.assume(eval(in.Env, t), true)
 		}
 		g.Ensures = append(g.Ensures, in.check(e, vBool))
+	}
+	if d.Kind == "trusted" {
+		for i := len(all) - 1; i >= 0; i-- {
+			typ = TPi{all[i].Name, doms[i], typ}
+		}
+		g.Type, g.Val = eval(nil, typ), answer(d.Name, len(all), nil)
+		ck.Globals[d.Name] = g
+		return
 	}
 	// At every return, what it ensures must hold with result set to that value.
 	// The parameters in it are the ones the caller passed in.
@@ -257,7 +292,10 @@ func (c Ctx) check(e Expr, want Value) Term {
 			return TEnd{n.N == 1}
 		}
 	}
-	if id, ok := e.(*Ident); ok && id.Name == "nil" && c.lookup("nil") < 0 && isPointer(want) {
+	if id, ok := e.(*Ident); ok && id.Name == "nil" && c.lookup("nil") < 0 && isSlice(want) {
+		return c.quote(c.zero(want)) // an empty slice
+	}
+	if id, ok := e.(*Ident); ok && id.Name == "nil" && c.lookup("nil") < 0 && isNilable(want) {
 		return c.quote(null(want))
 	}
 	if u, ok := want.(VUniv); ok {
@@ -287,9 +325,14 @@ func (c Ctx) checkFunc(ps []Param, result Expr, body *Block, want Value, at toke
 			fail(result.Pos(), "result type mismatch\n    have  %s\n    want  %s", c.show(rv), c.show(want))
 		}
 		c.Literal = c.level()
+		c.Body = body
 		c.Memory = Memory{Later: c.Owner || c.Later} // by the time it runs, the memory may be different
 		c.Assigned = maps.Clone(c.Assigned)
-		c.note(body.List)
+		var params []Param // some of these belong to the code around it, which does no harm
+		for _, l := range c.Locals {
+			params = append(params, Param{Name: l.Name})
+		}
+		c.note(body.List, params)
 		return c.body(body, want, func(c Ctx, e Expr) Term { return c.check(e, c.Want) })
 	}
 	p := ps[0]
@@ -344,7 +387,7 @@ func (c Ctx) lookup(name string) int {
 	return -1
 }
 
-func (c Ctx) infer(e Expr) (Term, Value) {
+func (c Ctx) inferExpr(e Expr) (Term, Value) {
 	need := c.Need
 	c.Need = nil
 	switch e := e.(type) {
@@ -387,14 +430,14 @@ func (c Ctx) infer(e Expr) (Term, Value) {
 		switch e.Name {
 		case "any":
 			return TUniv{0}, VUniv{1}
-		case "int", "bool":
+		case "int", "bool", "string", "byte", "error":
 			return TPrim{Op: e.Name}, VUniv{0}
 		case "true", "false":
 			return TLit{e.Name == "true"}, vBool
 		case "Build":
 			fail(e.At, "write Build[A](n, func(i int) A { ... })")
-		case "len":
-			fail(e.At, "len needs one argument")
+		case "len", "cap", "make", "append", "copy", "panic":
+			fail(e.At, "%s has to be called right here, as in %s(...)", e.Name, e.Name)
 		case "nil":
 			fail(e.At, "nil has no type of its own, so it can only be used where a pointer is needed")
 		case "owns", "reads", "shared", "old":
@@ -406,10 +449,26 @@ func (c Ctx) infer(e Expr) (Term, Value) {
 		case "Transport":
 			fail(e.At, "Transport needs four arguments: Transport(line of types, from, to, value)")
 		}
-		fail(e.At, "undefined: %s (only pure funcs and proofs declared above are visible)", e.Name)
+		fail(e.At, "undefined: %s\n    if it's ordinary Go, say what you believe about it first, as in: trusted var %s int", e.Name, e.Name)
 
 	case *Sel:
 		return c.field(e)
+
+	case *Known:
+		return c.quote(e.V), e.Ty
+
+	case *Str:
+		s, err := strconv.Unquote(e.Lit)
+		if err != nil {
+			fail(e.At, "%v", err)
+		}
+		return TLit{s}, VPrim{Op: "string"}
+
+	case *SliceLit:
+		return c.sliceLit(e)
+
+	case *Tuple:
+		fail(e.List[1].Pos(), "there is one result too many here")
 
 	case *StructLit:
 		t, ty := c.structLit(e)
@@ -451,6 +510,10 @@ func (c Ctx) infer(e Expr) (Term, Value) {
 		return c.check(e, ty), ty
 
 	case *Call:
+		e = c.method(e)
+		if t, ty, ok := c.special(e); ok {
+			return t, ty
+		}
 		if t, ty := c.build(e); t != nil {
 			return t, ty
 		}
@@ -497,7 +560,7 @@ func (c Ctx) infer(e Expr) (Term, Value) {
 			if len(e.Args) != 1 {
 				fail(id.At, "len needs one argument")
 			}
-			xs, ty := c.infer(e.Args[0])
+			xs, ty := c.peek(e.Args[0])
 			if s, ok := ty.(VPrim); !ok || s.Op != "[]" {
 				fail(e.Args[0].Pos(), "len needs a slice, but this has type %s", c.show(ty))
 			}
@@ -535,7 +598,7 @@ func (c Ctx) infer(e Expr) (Term, Value) {
 			fn, ty = c.recurse(e, own)
 			args = args[len(own):]
 		} else if g == nil {
-			fn, ty = c.infer(head)
+			fn, ty = c.peek(head)
 		} else {
 			fn, ty = TRef{g.Val}, g.Type
 		}
@@ -585,6 +648,10 @@ func (c Ctx) infer(e Expr) (Term, Value) {
 func (c Ctx) binary(e *Binary) (Term, Value) {
 	if e.Op == token.LAND || e.Op == token.LOR {
 		l := c.check(e.L, vBool)
+		if v := eval(c.Env, l); c.Spec && c.settledBy(v, e.Op == token.LOR) {
+			// The right side can be about memory that isn't there in this case.
+			return TLit{e.Op == token.LOR}, vBool
+		}
 		r := c.assume(eval(c.Env, l), e.Op == token.LAND).check(e.R, vBool)
 		if e.Op == token.LAND {
 			return TIf{l, r, TLit{false}}, vBool
@@ -600,6 +667,12 @@ func (c Ctx) binary(e *Binary) (Term, Value) {
 		in := c
 		in.Need = vInt
 		l, ty := in.infer(e.L)
+		if t := c.sameTerm(ty, l, e.R); t != nil {
+			if e.Op == token.EQL {
+				return t, vBool
+			}
+			return TIf{t, TLit{false}, TLit{true}}, vBool
+		}
 		if isPointer(ty) {
 			same := TPrim{"same", []Term{l, c.check(e.R, ty)}}
 			if e.Op == token.EQL {
@@ -615,7 +688,14 @@ func (c Ctx) binary(e *Binary) (Term, Value) {
 			}
 			return TIf{l, not, r}, vBool
 		} else if !ok || p.Op != "int" {
-			fail(e.Pos(), "a %s that gives a bool compares ints, bools or pointers, but this has type %s", e.Op, c.show(ty))
+			fail(e.Pos(), "a %s that gives a bool compares ints, bools, strings, errors or pointers, but this has type %s", e.Op, c.show(ty))
+		}
+	}
+	if e.Op == token.ADD {
+		in := c
+		in.Need = vInt
+		if l, ty := in.infer(e.L); equal(c.level(), ty, VPrim{Op: "string"}) {
+			return TPrim{opaque + "join", []Term{l, c.check(e.R, ty)}}, ty
 		}
 	}
 	l, r := c.check(e.L, vInt), c.check(e.R, vInt)
@@ -638,6 +718,101 @@ func (c Ctx) binary(e *Binary) (Term, Value) {
 	}
 	fail(e.At, "the operator %s isn't supported yet", e.Op)
 	return nil, nil
+}
+
+// special handles Go's own funcs, and conversions such as Offset(x).
+func (c Ctx) special(e *Call) (Term, Value, bool) {
+	if c.builtinCall(e, "make") != nil {
+		t, ty := c.makeSlice(e)
+		return t, ty, true
+	}
+	if c.builtinCall(e, "append") != nil {
+		if !c.Spec {
+			fail(e.Pos(), "append only works as x = append(x, ...), on a line of its own")
+		}
+		t, ty := c.appendCall(e)
+		return t, ty, true
+	}
+	if c.builtinCall(e, "cap") != nil {
+		fail(e.Pos(), "cap only works in a checked func, and not in a contract: slices that are equal can differ in it")
+	}
+	for _, name := range []string{"copy", "panic"} {
+		if c.builtinCall(e, name) != nil {
+			fail(e.Pos(), "%s has no result here, so it needs a line of its own", name)
+		}
+	}
+	id, ok := e.Fn.(*Ident)
+	if !ok || e.Bracket || len(e.Args) != 1 || c.lookup(id.Name) >= 0 {
+		return nil, nil, false
+	}
+	g := c.Globals[id.Name]
+	if g == nil && id.Name != "int" && id.Name != "string" || g != nil && (g.Decl == nil || g.Decl.Kind != "type" || len(g.Decl.TParams) > 0) {
+		return nil, nil, false
+	}
+	t, _ := c.typ(id)
+	ty := eval(c.Env, t)
+	return c.check(e.Args[0], ty), ty, true
+}
+
+// sameTerm is l == r for types other than int and bool. A contract may compare
+// anything. Code may only do so where Go's == means the same.
+func (c Ctx) sameTerm(ty Value, l Term, r Expr) Term {
+	p, prim := ty.(VPrim)
+	isNil := false
+	if id, ok := r.(*Ident); ok {
+		isNil = id.Name == "nil" && c.lookup("nil") < 0
+		if isNil && isSlice(ty) {
+			fail(id.At, "the checker can't tell nil from an empty slice, so use len instead")
+		}
+	}
+	switch {
+	case prim && (p.Op == "string" || p.Op == "byte" || p.Op == "error"):
+	case prim && isNilable(ty) && (isNil || isPointer(ty)):
+	case c.Spec && prim && p.Op != "int" && p.Op != "bool" && !isPointer(ty):
+	case c.Spec && !prim:
+		if d, ok := ty.(VData); !ok || !d.D.Struct {
+			return nil
+		}
+	default:
+		return nil
+	}
+	return c.fieldwise(ty, l, c.check(r, ty))
+}
+
+// fieldwise says that two values are the same. For structs, that is about each field.
+func (c Ctx) fieldwise(ty Value, l, r Term) Term {
+	if p, ok := ty.(VPrim); ok {
+		switch p.Op {
+		case "int":
+			return TPrim{"==", []Term{l, r}}
+		case "bool":
+			return TIf{l, r, TIf{r, TLit{false}, TLit{true}}}
+		case "sync.Mutex", "sync.RWMutex":
+			return TLit{true}
+		case "[]": // the prover doesn't know types, so the lengths help it
+			return TIf{TPrim{"==", []Term{TPrim{"len", []Term{l}}, TPrim{"len", []Term{r}}}}, TPrim{"same", []Term{l, r}}, TLit{false}}
+		}
+	}
+	d, ok := ty.(VData)
+	if !ok || !d.D.Struct {
+		return TPrim{"same", []Term{l, r}}
+	}
+	var all Term = TLit{true}
+	for i := len(d.D.Names) - 1; i >= 0; i-- {
+		f := &Sel{Name: d.D.Names[i]}
+		x, fty := c.structField(f, l, d)
+		y, _ := c.structField(f, r, d)
+		all = TIf{c.fieldwise(fty, x, y), all, TLit{false}}
+	}
+	return all
+}
+
+// settledBy reports whether v is known to be b.
+func (c Ctx) settledBy(v Value, b bool) bool {
+	if !b {
+		v = negate(v)
+	}
+	return c.proves(v)
 }
 
 // ---- Reading values back, as terms and as text
@@ -683,7 +858,7 @@ func quote(n int, v Value) Term {
 		}
 		return TComp{quote(n, v.Type), quote(n, v.From), quote(n, v.To), quote(n, v.Cap), sides}
 	case VElim:
-		return TElim{v.D, quote(n, v.Motive), quoteAll(n, v.Cases), quote(n, v.X), quoteAll(n, v.Params)}
+		return TElim{v.D, quote(n, v.Motive), quoteAll(n, v.Cases), quote(n, v.X), quoteAll(n, v.Params), v.Field}
 	case VLoop:
 		var t Term = TLoop{v.N, quote(n, v.Cond), quote(n, v.Step)}
 		for _, a := range v.Args {
@@ -756,6 +931,9 @@ func show(names []string, v Value) string {
 	case VVar:
 		return names[v.Level]
 	case VLit:
+		if s, ok := v.V.(string); ok {
+			return strconv.Quote(s)
+		}
 		return fmt.Sprint(v.V)
 	case VPrim:
 		var args []string
@@ -767,11 +945,21 @@ func show(names []string, v Value) string {
 			args = append(args, s)
 		}
 		switch {
+		case strings.HasPrefix(v.Op, opaque):
+			if name := v.Op[len(opaque):]; len(args) == 0 {
+				return name
+			} else {
+				return name + "(" + strings.Join(args, ", ") + ")"
+			}
+		case v.Op == "results":
+			return "(" + strings.Join(args, ", ") + ")"
+		case v.Op == "zero":
+			return args[0] + "{}"
 		case strings.HasPrefix(v.Op, "type "):
 			return v.Op[len("type "):] + "[" + strings.Join(args, ", ") + "]"
 		case v.Op == "build":
 			return "Build(" + args[0] + ", " + args[1] + ")"
-		case v.Op == "[]" || v.Op == "*":
+		case v.Op == "[]" || v.Op == "*" && len(args) == 1:
 			return v.Op + args[0]
 		case v.Op == "nil":
 			return "nil"
