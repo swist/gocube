@@ -67,6 +67,7 @@ func pass(name string, src []byte, taken map[string]bool, again bool) (decls []*
 		note = "with its type arguments written out, this fails, which is a bug in gocube: "
 	}
 	ck.growing(decls)
+	ck.replacing(decls)
 	for _, d := range usedFirst(decls, p.toks) {
 		ck.decl(d)
 	}

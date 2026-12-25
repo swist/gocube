@@ -38,7 +38,7 @@ func (c Ctx) stmt(list []Stmt, then func(Ctx) Term) Term {
 	switch s := list[0].(type) {
 	case *Assert:
 		in := c
-		in.Spec = c.Owner
+		in.Spec = true
 		v := eval(c.Env, in.check(s.X, vBool))
 		c.mustProve(s.X.Pos(), "this", v)
 		return next(c.assume(v, true))
@@ -103,6 +103,9 @@ func (c Ctx) stmt(list []Stmt, then func(Ctx) Term) Term {
 
 	case *Switch:
 		return c.dataSwitch(s, next)
+
+	case *Visit:
+		return c.visitKey(s, next)
 
 	case *Range:
 		return c.hoist(s.Over, false, func(c Ctx, x Expr) Term {
@@ -172,6 +175,11 @@ func (c Ctx) assign(s *Assign, next func(Ctx) Term) Term {
 }
 
 func (c Ctx) assignPlain(s *Assign, next func(Ctx) Term) Term {
+	if len(s.Values) == 1 && len(s.Names) == 2 {
+		if call, ty := c.mapIndex(s.Values[0]); isMap(ty) {
+			return c.commaOk(s, call, next)
+		}
+	}
 	if len(s.Values) != len(s.Names) {
 		fail(s.At, "%s, but one value", plural(len(s.Names), "variable"))
 	}
@@ -243,6 +251,31 @@ func (c Ctx) current(id int) int {
 	}
 }
 
+// unknown gives a variable a value that nothing is known about.
+func (c Ctx) unknown(l Local) Ctx {
+	x := c.fresh(l.Name)
+	c = c.add(l, x)
+	if r := inRange(l.Type, x); r != nil {
+		c = c.assume(r, true)
+	}
+	return c
+}
+
+// kept says what stays the same about the variable l, which a loop changes and which was
+// before at first: if only its elements change, a slice keeps its length, and a map stays
+// a map.
+func (c Ctx) kept(s *For, l Local, before Value) Ctx {
+	now := c.Env[c.level()-1]
+	switch {
+	case !lends(l.Type) || !keepsLength(s, l.Name):
+	case isSlice(l.Type):
+		c = c.assume(prim("==", prim("len", now), prim("len", before)), true)
+	default:
+		c = c.assume(sameKey(vBool, prim("made", now), prim("made", before)), true)
+	}
+	return c
+}
+
 // assigned lists the variables that change, anywhere inside: by =, or because a call
 // may write to their elements. Those in params are declared around the list.
 func (c Ctx) assigned(list []Stmt, params ...string) []*Ident {
@@ -287,7 +320,7 @@ func assigned(list []Stmt, params ...string) (ids []*Ident) {
 					x = v.Fn
 					continue
 				case *Ident:
-					if _, element := s.Place.(*Call); element {
+					if e, ok := s.Place.(*Call); ok && e.Fn == x {
 						ids = append(ids, &Ident{At: v.At, Name: v.Name})
 						break
 					}
@@ -295,11 +328,25 @@ func assigned(list []Stmt, params ...string) (ids []*Ident) {
 				}
 				break
 			}
-		case *Do: // copy(xs, ys)
+		case *Visit:
+			for _, id := range []*Ident{s.Key, s.Value} {
+				if id != nil {
+					declared[id.Name] = true
+				}
+			}
+		case *Do: // copy(xs, ys) and delete(m, k)
 			if call, ok := s.Call.(*Call); ok && !call.Bracket {
-				if f, ok := call.Fn.(*Ident); ok && f.Name == "copy" && len(call.Args) > 0 {
-					if x, ok := call.Args[0].(*Ident); ok {
-						ids = append(ids, x)
+				if f, ok := call.Fn.(*Ident); ok && (f.Name == "copy" || f.Name == "delete") && len(call.Args) > 0 {
+					x, inside := call.Args[0], false
+					for {
+						f, ok := x.(*Sel)
+						if !ok {
+							break
+						}
+						x, inside = f.X, true
+					}
+					if x, ok := x.(*Ident); ok {
+						ids = append(ids, &Ident{At: x.At, Name: x.Name, Inside: inside})
 					}
 				}
 			}
@@ -359,10 +406,8 @@ func (c Ctx) loop(s *For, after func(Ctx) Term) Term {
 	top.Locals[c.level()].Hidden = true
 	for _, id := range vars {
 		l := c.Locals[c.current(id)]
-		top = top.add(l, top.fresh(l.Name))
-		if isSlice(l.Type) && keepsLength(s, l.Name) {
-			top = top.assume(prim("==", prim("len", top.Env[top.level()-1]), prim("len", c.Env[c.current(id)])), true)
-		}
+		top = top.unknown(l)
+		top = top.kept(s, l, c.Env[c.current(id)])
 	}
 	// with gives the variables other values: those they have in some Ctx.
 	with := func(c2 Ctx) Env {
@@ -376,7 +421,9 @@ func (c Ctx) loop(s *For, after func(Ctx) Term) Term {
 	// The invariants: true at the start, so assume them at the top.
 	var invs []Term
 	for _, e := range s.Invariants {
-		t := top.check(e, vBool)
+		spec := top
+		spec.Spec = true
+		t := spec.check(e, vBool)
 		invs = append(invs, t)
 		c.mustProve(e.Pos(), "that this invariant is true when the loop starts", eval(with(c), t))
 		top = top.assume(eval(top.Env, t), true)
@@ -450,9 +497,6 @@ func contains(ids []int, id int) bool {
 // ints, and comparing them means a wrap-around doesn't count as moving, so that
 // can't go on forever.
 func (c Ctx) measure(s *For) (out []func(Env) Value) {
-	both := func(a, b Value) Value {
-		return choose(a, func() Value { return b }, func() Value { return VLit{false} })
-	}
 	if s.Decreases != nil {
 		t := c.check(s.Decreases, vInt)
 		old := eval(c.Env, t)
@@ -478,12 +522,18 @@ func (c Ctx) measure(s *For) (out []func(Env) Value) {
 		default:
 			return
 		}
-		lt, rt := c.check(l, vInt), c.check(r, vInt)
+		lt, rt, ty := c.numbers(l, r)
+		less := func(op string, a, b Value) Value {
+			if isUnsigned(ty) {
+				op = "u" + op
+			}
+			return prim(op, a, b)
+		}
 		lo, ro := eval(c.Env, lt), eval(c.Env, rt)
 		out = append(out, func(env Env) Value {
-			return both(prim("<", lo, eval(env, lt)), prim("<=", eval(env, rt), ro))
+			return both(less("<", lo, eval(env, lt)), less("<=", eval(env, rt), ro))
 		}, func(env Env) Value {
-			return both(prim("<=", lo, eval(env, lt)), prim("<", eval(env, rt), ro))
+			return both(less("<=", lo, eval(env, lt)), less("<", eval(env, rt), ro))
 		})
 	}
 	visit(s.Cond)
@@ -511,9 +561,12 @@ func (c Ctx) rangeLoop(s *Range, next func(Ctx) Term) Term {
 	var end Expr = over
 	loop := *s.Loop
 	t, ty := c.peek(s.Over)
+	if isMap(ty) {
+		return c.rangeMap(s, next)
+	}
 	if !equal(c.level(), ty, vInt) {
 		if p, ok := ty.(VPrim); !ok || p.Op != "[]" {
-			fail(s.Over.Pos(), "range needs a slice or an int, but this has type %s", c.show(ty))
+			fail(s.Over.Pos(), "range needs a slice, a map or an int, but this has type %s", c.show(ty))
 		}
 		end = &Call{Fn: id("len"), Args: []Expr{over}}
 		if c.lookup("len") >= 0 {

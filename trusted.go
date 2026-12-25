@@ -3,6 +3,7 @@ package main
 // trusted.go: code that nobody checks, such as Go's own library.
 //
 //	trusted type time.Time
+//	trusted type time.Month int    also says what it is
 //	trusted var context.Canceled error
 //		ensures context.Canceled != nil
 //	trusted pure func errors.Is(err, target error) bool
@@ -38,6 +39,11 @@ func (p *parser) trusted(d *Decl, from int) {
 		d.Name = p.qualifiedName()
 		d.NameTok = p.i - 1
 		check = "var _ " + d.Name
+		if t := p.peek(); t.kind != token.SEMICOLON && t.kind != token.EOF { // Go has to agree that it's that
+			at := p.i
+			d.Result = p.typ()
+			check = "var _ = (*" + p.between(at) + ")((*" + d.Name + ")(nil))"
+		}
 	case token.VAR:
 		d.Sort = "var"
 		d.Name = p.qualifiedName()
@@ -64,8 +70,18 @@ func (p *parser) trusted(d *Decl, from int) {
 		brackets := p.between(tparams)
 		p.want(token.LPAREN)
 		d.Params = append(d.Params, p.params(token.RPAREN)...)
+		written := d.Params
+		if n := len(d.Params); n > 0 {
+			if e, ok := d.Params[n-1].Type.(*Ellipsis); ok {
+				if id, ok := e.Elem.(*Ident); !ok || id.Name != "any" || d.Pure || d.Method && n == 1 {
+					fail(e.At, "only a trusted func that isn't pure can end with ...any, and with nothing else for now")
+				}
+				d.Any = true
+				d.Params = d.Params[:n-1]
+			}
+		}
 		var ins, outs []string
-		for _, x := range d.Params {
+		for _, x := range written {
 			ins = append(ins, x.Text)
 		}
 		p.results(d)
@@ -195,6 +211,11 @@ func resultNames(d *Decl) []string {
 // trust adds a type or a variable that is only believed.
 func (ck *Checker) trust(d *Decl) {
 	c := ck.newCtx(d)
+	if d.Sort == "type" && d.Result != nil {
+		t, l := c.typ(d.Result)
+		ck.Globals[d.Name] = &Global{Type: VUniv{l}, Val: eval(nil, t), Decl: d}
+		return
+	}
 	if d.Sort == "type" {
 		ck.Globals[d.Name] = &Global{Type: VUniv{0}, Val: VPrim{Op: opaque + d.Name}, Decl: d}
 		return

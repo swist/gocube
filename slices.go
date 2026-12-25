@@ -51,6 +51,9 @@ func (c Ctx) infer(e Expr) (Term, Value) {
 			fail(e.At, "%s is only borrowed, because the contract says %s(%s), so it can't be kept or passed on as it is. Copy it first", e.Name, c.Locals[i].Borrow, e.Name)
 		}
 	case *Sel:
+		if c.Grows[e.Name] && isMap(ty) {
+			fail(e.At, "something writes to the map in %s, so it can't be taken out. Whoever has it could see it change", e.Name)
+		}
 		if c.Grows[e.Name] && isSlice(ty) {
 			fail(e.At, "%s grows with append, so this slice can't be taken out. Whoever has it could see it change, or append over it", e.Name)
 		}
@@ -59,22 +62,36 @@ func (c Ctx) infer(e Expr) (Term, Value) {
 		return t, ty
 	}
 	if c.hasGrowing(ty) {
-		fail(e.Pos(), "this would copy a %s, which has a slice that grows with append, and the two would share its memory", c.show(ty))
+		fail(e.Pos(), "this would copy a %s, which has a slice that grows with append or a map that is written to, and the two would share its memory", c.show(ty))
 	}
 	return t, ty
 }
 
-// growing finds the fields that some func appends to.
+// growing finds the fields that some func appends to, or that hold a map that it writes to.
 func (ck *Checker) growing(decls []*Decl) {
 	for _, d := range decls {
 		if d.Body == nil {
 			continue
 		}
 		visit(d.Body, func(n any) {
-			if s, ok := n.(*Store); ok && appended(s.Value) != nil {
-				if f, ok := s.Place.(*Sel); ok {
-					ck.Grows[f.Name] = true
+			var changes Expr
+			switch s := n.(type) {
+			case *Store:
+				if changes = s.Place; appended(s.Value) == nil {
+					changes = nil
 				}
+				if m, ok := s.Place.(*Call); ok {
+					changes = m.Fn
+				}
+			case *Do:
+				if call, ok := s.Call.(*Call); ok && len(call.Args) == 2 {
+					if id, ok := call.Fn.(*Ident); ok && id.Name == "delete" {
+						changes = call.Args[0]
+					}
+				}
+			}
+			if f, ok := changes.(*Sel); ok {
+				ck.Grows[f.Name] = true
 			}
 		})
 	}
@@ -87,7 +104,7 @@ func (c Ctx) hasGrowing(ty Value) bool {
 	}
 	for i, n := range d.D.Names {
 		f := eval(d.Args, d.D.Cons[0].Fields[i])
-		if isSlice(f) && c.Grows[n] || c.hasGrowing(f) {
+		if lends(f) && c.Grows[n] || c.hasGrowing(f) {
 			return true
 		}
 	}
@@ -140,9 +157,12 @@ func sameText(a, b Expr) bool {
 func (c Ctx) zero(ty Value) Value {
 	switch t := ty.(type) {
 	case VPrim:
-		switch t.Op {
-		case "int":
+		if isNum(t) {
 			return VLit{int64(0)}
+		}
+		switch t.Op {
+		case "map":
+			return prim("none", t.Args[0])
 		case "bool":
 			return VLit{false}
 		case "string":
@@ -179,18 +199,28 @@ func (c Ctx) zero(ty Value) Value {
 	return nil
 }
 
-// makeSlice handles make([]T, n) and make([]T, n, room).
+// makeSlice handles make([]T, n), make([]T, n, room) and make(map[K]V).
 func (c Ctx) makeSlice(e *Call) (Term, Value) {
-	if len(e.Args) != 2 && len(e.Args) != 3 {
-		fail(e.Pos(), "write make([]T, length) or make([]T, length, capacity)")
+	const how = "write make([]T, length), make([]T, length, capacity) or make(map[K]V)"
+	if len(e.Args) == 0 {
+		fail(e.Pos(), how)
 	}
 	t, _ := c.typ(e.Args[0])
 	ty := eval(c.Env, t)
+	if isMap(ty) && len(e.Args) <= 2 {
+		if len(e.Args) == 2 {
+			c.index(e.Args[1]) // only a hint, whatever it is
+		}
+		return c.quote(prim("empty", ty.(VPrim).Args[0])), ty
+	}
+	if len(e.Args) != 2 && len(e.Args) != 3 {
+		fail(e.Pos(), how)
+	}
 	if !isSlice(ty) {
-		fail(e.Args[0].Pos(), "make only works for slices here")
+		fail(e.Args[0].Pos(), "make only works for slices and maps here")
 	}
 	elem := c.zero(ty.(VPrim).Args[0])
-	n := c.check(e.Args[1], vInt)
+	n := c.index(e.Args[1])
 	nv := eval(c.Env, n)
 	if l, ok := nv.(VLit); elem == nil && !(ok && l.V == int64(0)) {
 		fail(e.Args[0].Pos(), "make fills the slice with zeros, and %s has no zero value that is allowed", c.show(ty.(VPrim).Args[0]))
@@ -199,7 +229,7 @@ func (c Ctx) makeSlice(e *Call) (Term, Value) {
 	}
 	c.mustProve(e.Args[1].Pos(), "that this length isn't negative", prim("<=", VLit{int64(0)}, nv))
 	if len(e.Args) == 3 {
-		room := eval(c.Env, c.check(e.Args[2], vInt))
+		room := eval(c.Env, c.index(e.Args[2]))
 		c.mustProve(e.Args[2].Pos(), "that this capacity is at least the length", prim("<=", nv, room))
 	}
 	return c.quote(VPrim{"build", []Value{nv, VLam{"i", func(Value) Value { return elem }}}}), ty
@@ -246,10 +276,10 @@ func (c Ctx) sliceLit(e *SliceLit) (Term, Value) {
 	}}}}), ty
 }
 
-// isNew reports whether e makes a slice that nobody else has.
+// isNew reports whether e makes a slice or a map that nobody else has.
 func isNew(e Expr) bool {
 	switch e := e.(type) {
-	case *SliceLit:
+	case *SliceLit, *MapLit:
 		return true
 	case *Ident:
 		return e.Name == "nil"
@@ -281,14 +311,19 @@ func (c Ctx) appendTo(place, value Expr) (Ctx, Expr) {
 
 // ---- Writing to elements
 
-// writable makes sure that nobody else can see the elements of a slice variable.
+// writable makes sure that nobody else can see the elements of a variable, which is a
+// slice or a map.
 func (c Ctx) writable(id *Ident, what string) int {
 	i := c.lookup(id.Name)
 	if i < 0 {
 		fail(id.At, "undefined variable: %s", id.Name)
 	}
 	l := c.Locals[i]
-	if !isSlice(l.Type) {
+	kind := "slice"
+	if isMap(l.Type) {
+		kind = "map"
+	}
+	if !lends(l.Type) {
 		fail(id.At, "can't %s this, because it has type %s", what, c.show(l.Type))
 	}
 	switch {
@@ -299,7 +334,7 @@ func (c Ctx) writable(id *Ident, what string) int {
 	case l.Borrow == "reads":
 		fail(id.At, "this func may only read %s. To change its elements, it needs owns(%s) in its requires", id.Name, id.Name)
 	case !l.New && l.Borrow == "":
-		fail(id.At, "can't %s %s, because others may have it. Use a slice made here with make, or say owns(%s) in the requires", what, id.Name, id.Name)
+		fail(id.At, "can't %s %s, because others may have it. Use a %s made here with make, or say owns(%s) in the requires", what, id.Name, kind, id.Name)
 	}
 	if at := c.escaped(id, l.At); at.IsValid() {
 		fail(id.At, "can't %s %s any more, because it's used as a value%s, and whoever has it relies on it staying the same", what, id.Name, c.onLine(at))
@@ -358,9 +393,24 @@ func (c Ctx) escaped(id *Ident, declared token.Pos) (found token.Pos) {
 				}
 				walk(v)
 			}
+		case *StructLit: // not the names of the fields
+			each(n.Values)
+		case *Assert, *Var: // erased, and a declaration
+		case *For: // without what is erased
+			walk(n.Init)
+			walk(n.Cond)
+			walk(n.Post)
+			walk(n.Body)
+		case *Binary:
+			if (isIt(n.L) && isNil(n.R) || isNil(n.L) && isIt(n.R)) && (n.Op == token.EQL || n.Op == token.NEQ) {
+				return
+			}
+			children(n, walk)
 		case *Range:
 			if isIt(n.Over) { // the value is read anew in each round
-				if n.Value != nil && n.Value.Name != "_" && n.Loop.At <= id.At && id.At <= n.Loop.Body.End {
+				if i := c.lookup(id.Name); i >= 0 && isMap(c.Locals[i].Type) {
+					// It is looked at once more at the start of each round.
+				} else if n.Value != nil && n.Value.Name != "_" && n.Loop.At <= id.At && id.At <= n.Loop.Body.End {
 					found = n.Over.Pos()
 				}
 			} else {
@@ -376,7 +426,7 @@ func (c Ctx) escaped(id *Ident, declared token.Pos) (found token.Pos) {
 			case n.Bracket && isIt(n.Fn):
 				each(n.Args)
 				return
-			case name == "len" || name == "cap" || name == "copy":
+			case name == "len" || name == "cap" || name == "copy" || name == "delete":
 				for _, a := range n.Args {
 					if !isIt(a) {
 						walk(a)
@@ -411,7 +461,7 @@ func (c Ctx) escaped(id *Ident, declared token.Pos) (found token.Pos) {
 	return found
 }
 
-// borrows says how a call borrows its argument k, if that's a slice: owns, reads, or
+// borrows says how a call borrows its argument k, if that's a slice or a map: owns, reads, or
 // empty if it's just a value.
 func (c Ctx) borrows(fn Expr, k int) string {
 	says := func(g *Global) string {
@@ -478,9 +528,17 @@ func replaced(xs, i, x Value) Value {
 
 // putElement handles xs[i] = x, after the index was checked.
 func (c Ctx) putElement(e *Call, t Term, next func(Ctx) Term) Term {
-	id := e.Fn.(*Ident)
+	if m, ty := c.peek(e.Fn); isMap(ty) {
+		c.mayWriteMap(e.Fn)
+		k := eval(c.Env, c.check(e.Args[0], ty.(VPrim).Args[0]))
+		return c.newMap(e.Fn, c.putKey(e.Pos(), eval(c.Env, m), ty.(VPrim), k, eval(c.Env, t)), next)
+	}
+	id, ok := e.Fn.(*Ident)
+	if !ok {
+		fail(e.Pos(), "only the elements of a variable can be assigned to for now, as in xs[i] = x, unless this is a map")
+	}
 	k := c.writable(id, "write to")
-	i := eval(c.Env, c.check(e.Args[0], vInt))
+	i := eval(c.Env, c.index(e.Args[0]))
 	return c.newValue(k, replaced(c.Env[k], i, eval(c.Env, t)), next)
 }
 

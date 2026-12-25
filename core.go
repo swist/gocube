@@ -413,6 +413,9 @@ func identical(x, y Value) bool {
 //	<  <=  ==            comparison of ints; the others are written with these
 //	same                 == for pointers, and for anything in a contract
 //	zero                 the zero value of a type
+//	u<  u<=  u/  u%      the same for uints, see numbers.go
+//	to T                 an int, cut off to fit in T
+//	map  has  get  ...   maps, see maps.go
 //	trusted:X            X, which is only trusted
 func prim(op string, args ...Value) Value {
 	if op == "arith" { // ByArithmetic(a, b), a path between equal ints
@@ -447,7 +450,27 @@ func prim(op string, args ...Value) Value {
 			}
 		}
 	}
-	if len(args) != 2 || op == "at" || op == "build" || op == "results" || strings.HasPrefix(op, "type ") || strings.HasPrefix(op, opaque) {
+	if name, ok := strings.CutPrefix(op, cutTo); ok {
+		switch x := args[0].(type) {
+		case VIf:
+			return choose(x.Cond, func() Value { return prim(op, x.Then) }, func() Value { return prim(op, x.Else) })
+		case VLit:
+			if n := x.V.(int64); small(n) {
+				low, size := limits[name][0], limits[name][1]-limits[name][0]+1
+				if n = ((n-low)%size+size)%size + low; small(n) {
+					return VLit{n}
+				}
+			}
+		case VPrim:
+			if x.Op == op {
+				return x
+			}
+		}
+	}
+	if v := mapPrim(op, args); v != nil {
+		return v
+	}
+	if len(args) != 2 || op == "at" || op == "build" || op == "map" || op == "results" || strings.HasPrefix(op, "type ") || strings.HasPrefix(op, opaque) {
 		return VPrim{op, args}
 	}
 	// An operation on an unfinished if happens inside both branches. This lets
@@ -464,7 +487,7 @@ func prim(op string, args ...Value) Value {
 			return choose(c.Cond, in(c.Then), in(c.Else))
 		}
 	}
-	if (op == "same" || op == "==") && identical(args[0], args[1]) {
+	if (op == "same" || op == "alike" || op == "==") && identical(args[0], args[1]) {
 		return VLit{true}
 	}
 	lx, ok1 := args[0].(VLit)
@@ -484,6 +507,10 @@ func prim(op string, args ...Value) Value {
 			return VLit{x <= y}
 		case "==":
 			return VLit{x == y}
+		case "u<", "u<=":
+			if 0 <= x && small(x) && 0 <= y && small(y) {
+				return VLit{x < y || op == "u<=" && x == y}
+			}
 		}
 		// int is 32 bits on some machines, so compute only what is the same
 		// on all of them, and leave the rest stuck.
@@ -493,6 +520,16 @@ func prim(op string, args ...Value) Value {
 			}
 			if op == "-" && small(x-y) {
 				return VLit{x - y}
+			}
+			if op == "*" && small(x*y) {
+				return VLit{x * y}
+			}
+			if signed := op == "/" || op == "%"; y != 0 && (signed || (op == "u/" || op == "u%") && x >= 0 && y > 0) {
+				if op[len(op)-1] == '%' {
+					return VLit{x % y}
+				} else if small(x / y) {
+					return VLit{x / y}
+				}
 			}
 		}
 	}
@@ -640,6 +677,9 @@ func equal(level int, a, b Value) bool {
 	// Eta for slices: they are equal if their lengths and their elements are.
 	pa, _ := a.(VPrim)
 	pb, _ := b.(VPrim)
+	if isTable(pa) || isTable(pb) {
+		return equalMaps(level, a, b)
+	}
 	if pa.Op == "build" || pb.Op == "build" {
 		i := VVar{level, "i"}
 		return equal(level, prim("len", a), prim("len", b)) && equal(level+1, prim("at", a, i), prim("at", b, i))

@@ -239,7 +239,7 @@ func TestAlone(t *testing.T) {
 }
 
 func TestShop(t *testing.T) {
-	for _, dir := range []string{"shop", "events"} {
+	for _, dir := range []string{"shop", "events", "stock"} {
 		if _, err := buildDir(dir, false); err != nil {
 			t.Error(err)
 		}

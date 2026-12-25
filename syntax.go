@@ -235,6 +235,7 @@ type Decl struct {
 	Method  bool    // the first of Params is the receiver, and Name is Type.Method
 	Sort    string  // func, type or var, for something trusted
 	Pure    bool    // for a trusted func: it always gives the same answer
+	Any     bool    // for a trusted func: it takes any other arguments too, as with ...any
 	Body    *Block  // nil if it's trusted
 
 	Requires, Ensures []Expr
@@ -760,8 +761,9 @@ func (p *parser) store() Stmt {
 			continue
 		case *Ident:
 		case *Call:
-			if _, ok := v.Fn.(*Ident); ok && v.Bracket && y == x && len(v.Args) == 1 {
-				break
+			if v.Bracket && y == x && len(v.Args) == 1 {
+				y = v.Fn // for m[k] = x, m can be a field
+				continue
 			}
 			if v.Bracket {
 				fail(v.Pos(), "only the elements of a variable can be assigned to for now, as in xs[i] = x")
@@ -1020,6 +1022,9 @@ func (p *parser) parse(isType bool) Expr {
 	case token.INT, token.SUB:
 		sign := ""
 		if t.kind == token.SUB {
+			if p.peek().kind != token.INT { // -x is 0 - x
+				return &Binary{t.pos, token.SUB, &Num{t.pos, 0}, p.parse(isType)}
+			}
 			sign, t = "-", p.want(token.INT)
 		}
 		n, err := strconv.ParseInt(sign+t.lit, 0, 64)
@@ -1044,6 +1049,31 @@ func (p *parser) parse(isType bool) Expr {
 		}
 		p.want(token.RBRACE)
 		return lit
+	case token.MAP:
+		p.want(token.LBRACK)
+		back := p.inside(false)
+		m := &MapType{At: t.pos, Key: p.expr()}
+		back()
+		p.want(token.RBRACK)
+		m.Elem = p.elemType()
+		if isType || p.header || p.peek().kind != token.LBRACE {
+			return m
+		}
+		defer p.inside(false)()
+		p.next()
+		lit := &MapLit{Type: m}
+		for p.peek().kind != token.RBRACE {
+			lit.Keys = append(lit.Keys, p.expr())
+			p.want(token.COLON)
+			lit.Vals = append(lit.Vals, p.expr())
+			if !p.got(token.COMMA) {
+				break
+			}
+		}
+		p.want(token.RBRACE)
+		return lit
+	case token.ELLIPSIS:
+		return &Ellipsis{t.pos, p.parse(isType)}
 	case token.STRING:
 		return &Str{t.pos, t.lit}
 	case token.MUL:
@@ -1077,7 +1107,7 @@ func (p *parser) parse(isType bool) Expr {
 		e = &FuncLit{ft, p.block()}
 	default:
 		switch t.kind {
-		case token.MAP, token.CHAN, token.INTERFACE, token.SELECT, token.ARROW, token.ELLIPSIS, token.FLOAT, token.CHAR:
+		case token.CHAN, token.INTERFACE, token.SELECT, token.ARROW, token.FLOAT, token.CHAR:
 			fail(t.pos, "%s isn't supported in checked code yet. Put it in an ordinary func, and say what you believe about that: trusted func ...", t.kind)
 		}
 		fail(t.pos, "expected an expression, found %s", t.kind)

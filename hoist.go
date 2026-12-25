@@ -42,8 +42,10 @@ func (c Ctx) hoists(e Expr) bool {
 		return any(e.Values...)
 	case *SliceLit:
 		return any(e.Vals...)
+	case *MapLit:
+		return any(e.Keys...) || any(e.Vals...)
 	case *Binary:
-		if any(e.L) {
+		if any(e.L) || c.nilSlice(e) != nil {
 			return true
 		}
 		if e.Op == token.LAND || e.Op == token.LOR {
@@ -91,7 +93,22 @@ func (c Ctx) hoist(e Expr, top bool, then func(Ctx, Expr) Term) Term {
 		return c.hoistAll(e.Values, func(c Ctx, es []Expr) Term { return then(c, &StructLit{e.Type, e.Names, es, e.End}) })
 	case *SliceLit:
 		return c.hoistAll(e.Vals, func(c Ctx, es []Expr) Term { return then(c, &SliceLit{e.Type, es}) })
+	case *MapLit:
+		var all []Expr // in the order in which they run
+		for i := range e.Keys {
+			all = append(all, e.Keys[i], e.Vals[i])
+		}
+		return c.hoistAll(all, func(c Ctx, es []Expr) Term {
+			lit := &MapLit{Type: e.Type}
+			for i := 0; i < len(es); i += 2 {
+				lit.Keys, lit.Vals = append(lit.Keys, es[i]), append(lit.Vals, es[i+1])
+			}
+			return then(c, lit)
+		})
 	case *Binary:
+		if xs := c.nilSlice(e); xs != nil {
+			return c.isNil(e, xs, then)
+		}
 		and := e.Op == token.LAND
 		return c.hoist(e.L, false, func(c Ctx, l Expr) Term {
 			if !and && e.Op != token.LOR {
@@ -179,6 +196,39 @@ func (c Ctx) capCall(e *Call, then func(Ctx, Expr) Term) Term {
 	c = c.hidden("cap("+c.show(xs)+")", vInt)
 	v := c.Env[c.level()-1]
 	return then(c.assume(prim("<=", prim("len", xs), v), true), &Known{e.Pos(), v, vInt})
+}
+
+// nilSlice recognises xs == nil for a slice, and returns what xs is.
+func (c Ctx) nilSlice(e *Binary) Expr {
+	if e.Op != token.EQL && e.Op != token.NEQ || c.Spec || c.lookup("nil") >= 0 {
+		return nil
+	}
+	xs := e.L
+	if isNil(xs) {
+		xs = e.R
+	} else if !isNil(e.R) {
+		return nil
+	}
+	c.Uses = nil
+	var ty Value
+	if try(func() { _, ty = c.peek(xs) }) != nil || !isSlice(ty) {
+		return nil
+	}
+	return xs
+}
+
+// isNil handles xs == nil. In the theory, nil is an empty slice like any other. So the
+// answer could be anything, except that a slice with elements isn't nil.
+func (c Ctx) isNil(e *Binary, x Expr, then func(Ctx, Expr) Term) Term {
+	t, _ := c.peek(x)
+	xs := eval(c.Env, t)
+	c = c.hidden(c.show(xs)+" is nil", vBool)
+	b := c.Env[c.level()-1]
+	c = c.assume(implies(b, prim("==", prim("len", xs), VLit{int64(0)})), true)
+	if e.Op == token.NEQ {
+		b = negate(b)
+	}
+	return then(c, &Known{e.Pos(), b, vBool})
 }
 
 // ---- Two possibilities

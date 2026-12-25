@@ -90,6 +90,7 @@ func (ck *Checker) structure(d *Decl) {
 		in = in.bind(f.Name, eval(c.Env, t))
 	}
 	data.Cons = []*DataCon{con}
+	in.Spec = true
 	facts := d.Requires
 	if owning(facts) || data.Mutex != "" && n == 0 {
 		if n > 0 {
@@ -169,8 +170,8 @@ func (c Ctx) structLit(e *StructLit) (Term, Value) {
 			args[k] = c.quote(z)
 			continue
 		}
-		if c.Grows[d.Names[k]] && isSlice(eval(data.Args, d.Cons[0].Fields[k])) && !c.Spec && !isNew(v) {
-			fail(v.Pos(), "%s grows with append, so it has to start with a slice of its own: make(...)", d.Names[k])
+		if c.Grows[d.Names[k]] && lends(eval(data.Args, d.Cons[0].Fields[k])) && !c.Spec && !c.handedOver(v) {
+			c.needsOwn(v.Pos(), d.Names[k], eval(data.Args, d.Cons[0].Fields[k]))
 		}
 		args[k] = c.check(v, eval(data.Args, d.Cons[0].Fields[k]))
 	}
@@ -350,6 +351,9 @@ func (c Ctx) universe(n int, ty Value) int {
 	case VPrim:
 		if v.Op == "[]" {
 			return c.universe(n, v.Args[0])
+		}
+		if v.Op == "map" {
+			return c.universe(n, v.Args[1])
 		}
 		if c.isBundle(v) {
 			return c.Bundles[v.Op[len("type "):]].Level

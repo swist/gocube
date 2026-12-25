@@ -246,17 +246,78 @@ func refute(level int, todo, atoms []Fact, bits uint, cases *int) bool {
 	for _, f := range atoms {
 		minus = differencesIn(level, f.V, minus)
 	}
+	var keys []asKey
+	var everies []VPrim
+	for _, f := range atoms {
+		keys = keysIn(level, f.V, keys)
+		if p, ok := f.V.(VPrim); ok && (p.Op == "every" || p.Op == "alike") && f.Is {
+			everies = append(everies, p)
+		}
+	}
+	// use says what every, or two equal maps, say about a key.
+	use := func(e VPrim, k asKey) {
+		switch {
+		case !equal(level, e.Args[2], k.ty):
+		case e.Op == "alike":
+			todo = append(todo, Fact{agree(e, k.k), true})
+		default:
+			todo = append(todo, Fact{instance(e, k.k), true})
+		}
+	}
 	add := func(f Fact) {
 		atoms = append(atoms, f)
-		if p, ok := f.V.(VPrim); ok && f.Is && p.Op == "same" { // equal slices have equal lengths
+		if p, ok := f.V.(VPrim); ok && p.Op == "every" {
+			if f.Is {
+				for _, k := range keys {
+					use(p, k)
+				}
+				everies = append(everies, p)
+			} else { // it's wrong for some key
+				k := VVar{level, "k"}
+				level++
+				todo = append(todo, Fact{instance(p, k), false})
+			}
+		}
+		if p, ok := f.V.(VPrim); ok && p.Op == "alike" {
+			if f.Is {
+				for _, k := range keys {
+					use(p, k)
+				}
+				everies = append(everies, p)
+				todo = append(todo, Fact{prim("same", p.Args[0], p.Args[1]), true})
+			} else { // they differ at some key
+				k := VVar{level, "k"}
+				level++
+				todo = append(todo, Fact{agree(p, k), false})
+			}
+		}
+		if n := len(keys); n < 40 {
+			keys = keysIn(level, f.V, keys)
+			for _, k := range keys[n:] {
+				for _, e := range everies {
+					use(e, k)
+				}
+			}
+		}
+		if p, ok := f.V.(VPrim); ok && f.Is && p.Op == "has" { // so it isn't empty
+			todo = append(todo, Fact{prim("made", p.Args[0]), true}, Fact{prim("<", VLit{int64(0)}, prim("len", p.Args[0])), true})
+		}
+		if p, ok := f.V.(VPrim); ok && !f.Is && p.Op == "made" {
+			todo = append(todo, Fact{prim("==", prim("len", p.Args[0]), VLit{int64(0)}), true})
+		}
+		if p, ok := f.V.(VPrim); ok && f.Is && (p.Op == "same" || p.Op == "==") { // equal slices have equal lengths
 			for k, x := range p.Args {
 				if !stuck(x) || occurs(level, x, p.Args[1-k]) {
 					continue
 				}
+				found := func(v Value) bool { return occurs(level, x, v) }
+				if p.Op == "==" { // for ints, that is only worth it if they are keys
+					found = func(v Value) bool { return isKeyIn(level, x, v) }
+				}
 				// Everywhere else, one takes the place of the other.
 				swap := func(fs []Fact) (same, changed []Fact) {
 					for _, f := range fs {
-						if occurs(level, x, f.V) {
+						if found(f.V) {
 							changed = append(changed, Fact{exchange(level, f.V, x, p.Args[1-k]), f.Is})
 						} else {
 							same = append(same, f)
@@ -275,6 +336,11 @@ func refute(level int, todo, atoms []Fact, bits uint, cases *int) bool {
 				break
 			}
 			for k, x := range p.Args {
+				if b, ok := x.(VPrim); ok && isTable(b) {
+					n := prim("len", b)
+					todo = append(todo, Fact{prim("<=", VLit{int64(0)}, n), true}, Fact{prim("==", prim("len", p.Args[1-k]), n), true},
+						Fact{sameKey(vBool, prim("made", p.Args[1-k]), prim("made", b)), true})
+				}
 				if b, ok := x.(VPrim); ok && b.Op == "build" {
 					n := prim("len", b)
 					todo = append(todo, Fact{prim("<=", VLit{int64(0)}, n), true}, Fact{prim("==", prim("len", p.Args[1-k]), n), true})
@@ -290,11 +356,16 @@ func refute(level int, todo, atoms []Fact, bits uint, cases *int) bool {
 			minus = differencesIn(level, f.V, minus)
 		}
 		for _, v := range minus[k:] {
-			todo = append(todo, Fact{differenceRule(v), true})
+			todo = append(todo, Fact{rule(v.(VPrim), bits), true})
 		}
 		for _, e := range known[n:] {
 			for _, r := range e.D.requires(e.Params, e.X) {
 				todo = append(todo, Fact{r, true})
+			}
+			for i := range e.D.Names {
+				if r := inRange(eval(e.Params, e.D.Cons[0].Fields[i]), structField(e.D, e.Params, i, e.X)); r != nil {
+					todo = append(todo, Fact{r, true})
+				}
 			}
 		}
 	}
@@ -318,6 +389,10 @@ func refute(level int, todo, atoms []Fact, bits uint, cases *int) bool {
 				split = append(split, f)
 			}
 		case VPrim:
+			if v.Op == "u<" || v.Op == "u<=" {
+				todo = append(todo, Fact{unsigned(v), f.Is})
+				continue
+			}
 			if v.Op == "==" {
 				if e, shorter := cancel(level, v); shorter {
 					todo = append(todo, Fact{e, f.Is})
@@ -361,9 +436,17 @@ func stuck(v Value) bool {
 	case VElim:
 		return v.D.Struct
 	case VPrim:
-		return v.Op == "at"
+		return v.Op == "at" || v.Op == "get"
 	}
 	return false
+}
+
+// isKeyIn reports whether x is a key that v looks up somewhere, or an index.
+func isKeyIn(level int, x, v Value) bool {
+	if v, ok := v.(VIf); ok {
+		return isKeyIn(level, x, v.Cond) || isKeyIn(level, x, v.Then) || isKeyIn(level, x, v.Else)
+	}
+	return slices.ContainsFunc(keysIn(level, v, nil), func(k asKey) bool { return occurs(level, x, k.k) })
 }
 
 // occurs reports whether x is somewhere in v. Like exchange, it doesn't look into
@@ -376,7 +459,7 @@ func occurs(level int, x, v Value) bool {
 				return true
 			}
 		}
-		if u.Op != "at" {
+		if u.Op != "at" && u.Op != "get" {
 			return false
 		}
 	case VIf:
@@ -432,7 +515,8 @@ func exchange(level int, v, x, y Value) Value {
 	return v
 }
 
-// differencesIn adds the terms x - y in v to known, except where y is a constant.
+// differencesIn adds the terms in v that have a rule to known, such as x - y. If y is a
+// constant, that is a sum.
 func differencesIn(level int, v Value, known []Value) []Value {
 	p, ok := v.(VPrim)
 	if !ok {
@@ -441,7 +525,7 @@ func differencesIn(level int, v Value, known []Value) []Value {
 	for _, a := range p.Args {
 		known = differencesIn(level, a, known)
 	}
-	if p.Op != "-" || slices.ContainsFunc(known, func(k Value) bool { return equal(level, k, v) }) {
+	if !hasRule(p.Op) || slices.ContainsFunc(known, func(k Value) bool { return equal(level, k, v) }) {
 		return known
 	}
 	return append(known, v)
