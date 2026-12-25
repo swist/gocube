@@ -291,6 +291,11 @@ func refute(level int, todo, atoms []Fact, bits uint, cases *int) bool {
 				todo = append(todo, Fact{agree(p, k), false})
 			}
 		}
+		if p, ok := f.V.(VPrim); ok && p.Op == "same" && len(p.Args) == 3 && !f.Is { // so are slices
+			k := VVar{level, someKey}
+			level++
+			todo = append(todo, Fact{differ(p, k), true})
+		}
 		if n := len(keys); n < 40 {
 			keys = keysIn(level, f.V, keys)
 			for _, k := range keys[n:] {
@@ -306,7 +311,7 @@ func refute(level int, todo, atoms []Fact, bits uint, cases *int) bool {
 			todo = append(todo, Fact{prim("==", prim("len", p.Args[0]), VLit{int64(0)}), true})
 		}
 		if p, ok := f.V.(VPrim); ok && f.Is && (p.Op == "same" || p.Op == "==") { // equal slices have equal lengths
-			for k, x := range p.Args {
+			for k, x := range p.Args[:2] {
 				if !stuck(x) || occurs(level, x, p.Args[1-k]) {
 					continue
 				}
@@ -335,7 +340,7 @@ func refute(level int, todo, atoms []Fact, bits uint, cases *int) bool {
 				atoms = append(atoms, f)
 				break
 			}
-			for k, x := range p.Args {
+			for k, x := range p.Args[:2] {
 				if b, ok := x.(VPrim); ok && isTable(b) {
 					n := prim("len", b)
 					todo = append(todo, Fact{prim("<=", VLit{int64(0)}, n), true}, Fact{prim("==", prim("len", p.Args[1-k]), n), true},
