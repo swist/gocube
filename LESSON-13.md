@@ -143,6 +143,12 @@ A slice in a proof is a value that never changes, so the checker makes sure that
 
 A slice from `make` is yours until you put it somewhere. Then it's a value, and writing to it is an error. `append` only works as `xs = append(xs, x)`. If you do that to a field, nobody can take the slice out of that field, because the next `append` may write to memory that they share.
 
+## Switch
+
+A `switch` on ordinary values works as in Go, with two limits: there's no `fallthrough`, and a `break` can't belong to the switch. If you switch on the result of a call, name it: `switch s := f(); s { ... }`.
+
+The checker knows which cases came before. It also knows that a type with three constants can hold a fourth value, so a missing `default` is often what a proof trips over.
+
 ## A struct that points to other structs
 
 ```go

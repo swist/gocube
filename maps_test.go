@@ -382,6 +382,8 @@ func TestMapsRandom(t *testing.T) {
 				return "for i := 0; i < 2; i++ { " + stmt(depth-1) + "; " + stmt(depth-1) + " }"
 			case 1:
 				return "for k, v := range " + some() + " { s[\"c\"] = k - v; " + stmt(depth-1) + pick("", "; break", "; "+stmt(depth-1)) + " }"
+			case 2:
+				return "switch y := " + expr() + "; y { " + pick("", "default: "+stmt(depth-1)+"; ") + "case 0: " + stmt(depth-1) + "; case 1, 2: " + stmt(depth-1) + " }"
 			}
 			return "if " + cond() + " { " + stmt(depth-1) + " } else { " + stmt(depth-1) + " }"
 		}

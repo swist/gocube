@@ -582,6 +582,120 @@ func (p *parser) dataSwitch() Stmt {
 	return s
 }
 
+// switchStmt parses a switch. One on ordinary values is Go as it is, and is checked as if
+// it were written with if and else.
+func (p *parser) switchStmt() Stmt {
+	start, erased := p.i, len(p.erase)
+	at := p.next().pos
+	back := p.inside(true)
+	var init Stmt
+	if p.assigns() {
+		init = p.simple()
+		p.want(token.SEMICOLON)
+	}
+	var x Expr
+	if p.peek().kind != token.LBRACE {
+		x = p.expr()
+	}
+	back()
+	p.want(token.LBRACE)
+	if init == nil && p.peek().kind == token.CASE && p.toks[p.i+1].kind == token.IDENT && p.toks[p.i+2].kind == token.LPAREN {
+		p.i, p.erase = start, p.erase[:erased]
+		return p.dataSwitch()
+	}
+	for e := x; e != nil; { // it's compared more than once
+		s, ok := e.(*Sel)
+		if !ok {
+			if _, ok := e.(*Ident); !ok {
+				fail(x.Pos(), "give this a name first, as in switch x := ...; x { ... }")
+			}
+			break
+		}
+		e = s.X
+	}
+	var conds []Expr
+	var bodies [][]Stmt
+	var other []Stmt
+	hasDefault := false
+	for p.peek().kind != token.RBRACE {
+		var cond Expr
+		if t := p.next(); t.kind == token.DEFAULT {
+			if hasDefault {
+				fail(t.pos, "there is a default already")
+			}
+			hasDefault = true
+		} else if t.kind == token.CASE {
+			for {
+				y := p.expr()
+				if x != nil {
+					y = &Binary{y.Pos(), token.EQL, x, y}
+				}
+				if cond == nil {
+					cond = y
+				} else {
+					cond = &Binary{y.Pos(), token.LOR, cond, y}
+				}
+				if !p.got(token.COMMA) {
+					break
+				}
+			}
+		} else {
+			fail(t.pos, "expected case or default")
+		}
+		p.want(token.COLON)
+		var body []Stmt
+		for k := p.peek().kind; k != token.CASE && k != token.DEFAULT && k != token.RBRACE; k = p.peek().kind {
+			body = append(body, p.stmt())
+			if !p.got(token.SEMICOLON) {
+				break
+			}
+		}
+		if j := leavesSwitch(body); j != nil {
+			fail(j.At, "this break only leaves the switch, which isn't supported in checked code. Use if and else")
+		}
+		if cond == nil {
+			other = body
+		} else {
+			conds, bodies = append(conds, cond), append(bodies, body)
+		}
+	}
+	end := p.next().pos
+	rest := other
+	for i := len(conds) - 1; i >= 0; i-- {
+		rest = []Stmt{&If{At: at, Cond: conds[i], Then: &Block{List: bodies[i], End: end}, Else: rest}}
+	}
+	return &Block{List: append(prefix(init), rest...), End: end}
+}
+
+// leavesSwitch finds a break that belongs to the switch around list.
+func leavesSwitch(list []Stmt) *Jump {
+	for _, s := range list {
+		var j *Jump
+		switch s := s.(type) {
+		case *Jump:
+			if s.Go == token.BREAK {
+				j = s
+			}
+		case *Block:
+			j = leavesSwitch(s.List)
+		case *If:
+			if j = leavesSwitch(s.Then.List); j == nil {
+				j = leavesSwitch(s.Else)
+			}
+		case *Switch:
+			for _, k := range s.Cases {
+				if j == nil {
+					j = leavesSwitch(k.Body.List)
+				}
+			}
+		}
+		if j != nil {
+			return j
+		}
+	}
+	return nil
+}
+
 // inside sets header, and returns a func that puts it back.
 func (p *parser) inside(header bool) func() {
 	old := p.header
@@ -695,7 +809,7 @@ func (p *parser) stmt() Stmt {
 	case token.FOR:
 		return p.loop()
 	case token.SWITCH:
-		return p.dataSwitch()
+		return p.switchStmt()
 	}
 	if s := p.assertion(); s != nil {
 		return s

@@ -99,9 +99,11 @@ func pass(name string, src []byte, taken map[string]bool, again bool) (decls []*
 // checked funcs can do that.
 func usedFirst(decls []*Decl, toks []tok) (out []*Decl) {
 	names := map[string][]*Decl{}
+	full := map[string]bool{}
 	for _, d := range decls {
 		short := shortName(d.Name)
 		names[short] = append(names[short], d)
+		full[d.Name] = true
 	}
 	seen := map[*Decl]bool{}
 	var add func(d *Decl)
@@ -114,7 +116,14 @@ func usedFirst(decls []*Decl, toks []tok) (out []*Decl) {
 			if toks[i].kind != token.IDENT {
 				continue
 			}
+			exact := ""
+			if i > 1 && toks[i-1].kind == token.PERIOD && full[toks[i-2].lit+"."+toks[i].lit] {
+				exact = toks[i-2].lit + "." + toks[i].lit // pkg.Name, and not a method that is also called Name
+			}
 			for _, u := range names[toks[i].lit] {
+				if exact != "" && u.Name != exact {
+					continue
+				}
 				if after := toks[max(i-1, 0)].kind == token.PERIOD; after && !u.Method && u.Kind != "trusted" {
 					continue // a field
 				}

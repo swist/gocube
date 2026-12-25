@@ -443,6 +443,9 @@ func TestRealGoRandom(t *testing.T) {
 			if r.IntN(3) == 0 {
 				return "for i := 0; i < 2; i++ { " + stmt(depth-1) + "; " + stmt(depth-1) + " }"
 			}
+			if r.IntN(4) == 0 {
+				return "switch y := " + expr() + "; y { " + pick("", "default: "+stmt(depth-1)+"; ") + "case 0: " + stmt(depth-1) + "; case 1, 2: " + stmt(depth-1) + " }"
+			}
 			return "if " + expr() + " < " + expr() + pick("", " && "+expr()+" != "+expr()) + " { " + stmt(depth-1) + " } else { " + stmt(depth-1) + " }"
 		}
 		return stmt(2)

@@ -174,6 +174,7 @@ func (ck *Checker) checked(d *Decl, c Ctx, doms []Term, kinds []kind) {
 
 // bodyOf checks the body of a checked func, and that its contract makes sense.
 func (ck *Checker) bodyOf(d *Decl, c Ctx, names []string, want Value, types []Value) {
+	ck.In, ck.Copied = d.At, 0
 	c.Locals = append([]Local(nil), c.Locals...)
 	for i := range c.Locals {
 		if lends(c.Locals[i].Type) {
@@ -305,6 +306,9 @@ func readable(held []cell) (out []cell) {
 // frame hides all variables and adds others, to look at a contract from outside
 // the func that it belongs to.
 func (c Ctx) frame(params []Local, vals Env) Ctx {
+	if c.Copied += len(c.Locals); c.Copied > 5_000_000 {
+		fail(c.In, "there are too many cases to go through here. Move a part of this func into one of its own")
+	}
 	c.Locals = append([]Local(nil), c.Locals...)
 	for i := range c.Locals {
 		c.Locals[i].Hidden = true
