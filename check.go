@@ -57,6 +57,8 @@ type Checker struct {
 	Missing  map[token.Pos]string // type arguments that were left out, see infer.go
 	Taken    map[string]bool      // names that other files of the package declare
 	Sync     bool                 // sync.WaitGroup is used
+	In       token.Pos            // the func whose body is checked
+	Copied   int                  // how many variables were copied for its calls, which grows with the cases
 	Cells    int                  // to number the memory that funcs hold
 	Axioms   []Fact               // what is trusted about variables, see trusted.go
 	Grows    map[string]bool      // the names of fields that are appended to, or that hold a map that is written to

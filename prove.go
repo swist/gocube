@@ -273,7 +273,7 @@ func refute(level int, todo, atoms []Fact, bits uint, cases *int) bool {
 				}
 				everies = append(everies, p)
 			} else { // it's wrong for some key
-				k := VVar{level, "k"}
+				k := VVar{level, someKey}
 				level++
 				todo = append(todo, Fact{instance(p, k), false})
 			}
@@ -286,7 +286,7 @@ func refute(level int, todo, atoms []Fact, bits uint, cases *int) bool {
 				everies = append(everies, p)
 				todo = append(todo, Fact{prim("same", p.Args[0], p.Args[1]), true})
 			} else { // they differ at some key
-				k := VVar{level, "k"}
+				k := VVar{level, someKey}
 				level++
 				todo = append(todo, Fact{agree(p, k), false})
 			}
@@ -412,7 +412,7 @@ func refute(level int, todo, atoms []Fact, bits uint, cases *int) bool {
 		return true
 	}
 	if len(split) == 0 {
-		return linearConflict(level, atoms, bits)
+		return linearConflict(level, atoms, bits) || pinned(level, atoms, keys, bits, cases)
 	}
 	var one, two []Fact
 	switch f := split[0]; v := f.V.(type) {
@@ -426,6 +426,33 @@ func refute(level int, todo, atoms []Fact, bits uint, cases *int) bool {
 	}
 	return refute(level, append(one, split[1:]...), atoms, bits, cases) &&
 		refute(level, append(two, split[1:]...), atoms, bits, cases)
+}
+
+// someKey is the name of a key that stands for any other. No variable is called that.
+const someKey = "some key"
+
+// pinned looks for an index that stands for any other, but that can only be one of those
+// that came up. Then what is known about that one goes for it too.
+func pinned(level int, atoms []Fact, keys []asKey, bits uint, cases *int) bool {
+	for _, k := range keys {
+		if x, ok := k.k.(VVar); !ok || x.Name != someKey || !equal(level, k.ty, vInt) {
+			continue
+		}
+		for _, j := range keys {
+			if equal(level, k.k, j.k) || !equal(level, j.ty, vInt) {
+				continue
+			}
+			never := func(x, y Value) bool {
+				with := append(atoms[:len(atoms):len(atoms)], Fact{prim("<", x, y), true})
+				return conflict(level, with, len(atoms), bits) || linearConflict(level, with, bits)
+			}
+			if same := prim("==", k.k, j.k); never(k.k, j.k) && never(j.k, k.k) &&
+				!slices.ContainsFunc(atoms, func(f Fact) bool { return f.Is && equal(level, f.V, same) }) {
+				return refute(level, []Fact{{same, true}}, atoms, bits, cases)
+			}
+		}
+	}
+	return false
 }
 
 // stuck reports whether v is an unknown, or a part of one.
@@ -743,7 +770,10 @@ func (a *arith) unknown(v Value) (int, *big.Int) {
 		if p.Op == "len" {
 			a.bounds = append(a.bounds, bound{0, r, zero})
 		}
-		if l, ok := p.Args[len(p.Args)-1].(VLit); ok && p.Op == "+" {
+		if p.Op != "+" {
+			return r, zero
+		}
+		if l, ok := p.Args[len(p.Args)-1].(VLit); ok {
 			k := big.NewInt(l.V.(int64))
 			if _, lit := p.Args[0].(VLit); !lit && k.Cmp(a.lo) >= 0 && k.Cmp(a.hi) <= 0 {
 				x, _ := a.unknown(p.Args[0])
