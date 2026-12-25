@@ -851,7 +851,7 @@ func (c Ctx) fieldwise(ty Value, l, r Term) Term {
 		case "sync.Mutex", "sync.RWMutex":
 			return TLit{true}
 		case "[]": // the prover doesn't know types, so the lengths help it
-			return and("len", TPrim{"same", []Term{l, r}})
+			return and("len", TPrim{"same", []Term{l, r, c.quote(p.Args[0])}})
 		}
 	}
 	d, ok := ty.(VData)
@@ -1028,6 +1028,8 @@ func show(names []string, v Value) string {
 			return "len(" + args[0] + ")"
 		case v.Op == "at" || v.Op == "get":
 			return args[0] + "[" + args[1] + "]"
+		case v.Op == "same":
+			return args[0] + " == " + args[1]
 		case v.Op == "has":
 			return args[0] + " has " + args[1]
 		case v.Op == "made":

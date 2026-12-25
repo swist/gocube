@@ -531,7 +531,7 @@ func (c Ctx) learnValue(v Value) Ctx {
 			return
 		}
 		for i, m := range c.Held {
-			for k, x := range eq.Args {
+			for k, x := range eq.Args[:2] {
 				if mentionsElement(eq.Args[1-k]) {
 					continue // that isn't easier
 				}

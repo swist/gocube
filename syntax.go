@@ -896,6 +896,18 @@ func isAssign(k token.Token) bool {
 	return k == token.ASSIGN || k == token.INC || k == token.DEC || k >= token.ADD_ASSIGN && k <= token.AND_NOT_ASSIGN
 }
 
+// isInvariant tells for invariant x { from a loop with a condition that is called invariant.
+func (p *parser) isInvariant() bool {
+	if t := p.peek(); t.kind != token.IDENT || t.lit != "invariant" {
+		return false
+	}
+	switch p.toks[p.i+1].kind {
+	case token.IDENT, token.NOT, token.INT:
+		return true
+	}
+	return false
+}
+
 func (p *parser) loop() Stmt {
 	defer p.inside(true)()
 	s := &For{At: p.next().pos}
@@ -924,7 +936,7 @@ func (p *parser) loop() Stmt {
 		if p.assigns() {
 			s.Post = p.simple()
 		}
-	} else if p.peek().kind == token.LBRACE {
+	} else if p.peek().kind == token.LBRACE || p.isInvariant() {
 		s.Cond = &Ident{At: s.At, Name: "true"}
 	} else {
 		s.Cond = p.expr()

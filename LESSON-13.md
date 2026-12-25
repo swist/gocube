@@ -143,6 +143,26 @@ A slice in a proof is a value that never changes, so the checker makes sure that
 
 A slice from `make` is yours until you put it somewhere. Then it's a value, and writing to it is an error. `append` only works as `xs = append(xs, x)`. If you do that to a field, nobody can take the slice out of that field, because the next `append` may write to memory that they share.
 
+In a contract, `a == b` says that two slices have the same length and the same elements. A loop that compares them proves it with an `every`:
+
+```go
+checked func same(a, b []int) bool
+	ensures result == (a == b)
+{
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a
+		invariant every(a, func(j, x int) bool { return i <= j || x == b[j] })
+	{
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+```
+
 ## Switch
 
 A `switch` on ordinary values works as in Go, with two limits: there's no `fallthrough`, and a `break` can't belong to the switch. If you switch on the result of a call, name it: `switch s := f(); s { ... }`.

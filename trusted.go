@@ -232,7 +232,7 @@ func (ck *Checker) trust(d *Decl) {
 // answer is what a trusted pure func gives: a value that only it knows.
 func answer(name string, arity int, args []Value) Value {
 	if len(args) == arity {
-		return VPrim{opaque + name, args}
+		return prim(opaque+name, args...)
 	}
 	return VLam{"x", func(x Value) Value {
 		return answer(name, arity, append(args[:len(args):len(args)], x))

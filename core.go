@@ -397,7 +397,21 @@ func identical(x, y Value) bool {
 		return ok && x.Field > 0 && x.Field == y.Field && x.D == y.D && identical(x.X, y.X)
 	case VPrim:
 		y, ok := y.(VPrim)
-		return ok && x.Op == "nil" && y.Op == "nil"
+		if !ok || x.Op != y.Op || len(x.Args) != len(y.Args) {
+			return false
+		}
+		if x.Op == "nil" {
+			return true
+		}
+		for i := range x.Args {
+			if !identical(x.Args[i], y.Args[i]) {
+				return false
+			}
+		}
+		return true
+	case VLit:
+		y, ok := y.(VLit)
+		return ok && x.V == y.V
 	}
 	return false
 }
@@ -411,7 +425,8 @@ func identical(x, y Value) bool {
 //	build                Build(n, f), a new slice
 //	type T               the bundle T, see bundle.go
 //	<  <=  ==            comparison of ints; the others are written with these
-//	same                 == for pointers, and for anything in a contract
+//	same                 == for pointers, and for anything in a contract. For slices,
+//	                     a third argument is the type of their elements
 //	zero                 the zero value of a type
 //	u<  u<=  u/  u%      the same for uints, see numbers.go
 //	to T                 an int, cut off to fit in T
@@ -469,6 +484,9 @@ func prim(op string, args ...Value) Value {
 	}
 	if v := mapPrim(op, args); v != nil {
 		return v
+	}
+	if op == "same" && len(args) == 3 { // the last is the type of the elements
+		return typedSame(prim("same", args[:2]...), args[2])
 	}
 	if len(args) != 2 || op == "at" || op == "build" || op == "map" || op == "results" || strings.HasPrefix(op, "type ") || strings.HasPrefix(op, opaque) {
 		return VPrim{op, args}

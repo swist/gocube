@@ -88,6 +88,9 @@ func sameKey(ty, k, j Value) Value {
 		if t.Op == "bool" {
 			return choose(k, func() Value { return j }, func() Value { return negate(j) })
 		}
+		if t.Op == "[]" {
+			return prim("same", k, j, t.Args[0])
+		}
 	case VData:
 		if !t.D.Struct {
 			break
@@ -189,6 +192,24 @@ func agree(alike VPrim, k Value) Value {
 		sameKey(vBool, has, prim("has", b, k, ty)),
 		implies(has, sameKey(alike.Args[3], prim("get", a, k, ty), prim("get", b, k, ty))),
 	)
+}
+
+// typedSame adds the type of the elements to every same in v, which compares slices.
+func typedSame(v, elem Value) Value {
+	switch v := v.(type) {
+	case VIf:
+		return choose(v.Cond, func() Value { return typedSame(v.Then, elem) }, func() Value { return typedSame(v.Else, elem) })
+	case VPrim:
+		return VPrim{v.Op, append(v.Args[:2:2], elem)}
+	}
+	return v
+}
+
+// differ says that two slices have different lengths, or something else at k.
+func differ(same VPrim, k Value) Value {
+	a, b := same.Args[0], same.Args[1]
+	return either(negate(prim("==", prim("len", a), prim("len", b))),
+		both(prim("<=", VLit{int64(0)}, k), prim("<", k, prim("len", a)), negate(sameKey(same.Args[2], prim("at", a, k), prim("at", b, k)))))
 }
 
 // equalMaps compares two maps, of which one was put together here.
