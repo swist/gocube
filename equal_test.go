@@ -18,11 +18,12 @@ func TestEqualSlices(t *testing.T) {
 		"pointers": "pure type T struct { N int }\n" + loop("*T", short, "a[i] != b[i]", "return true"),
 		"both ways": `checked func Same(a, b []int) bool ensures result == (a == b) { if len(a) != len(b) { return false }
 			for i := range a invariant every(a, func(j, x int) bool { return i <= j || x == b[j] }) { if a[i] != b[i] { return false } }; return true }`,
-		"one element":   `checked func F(a, b []int) requires len(a) == 1 && len(b) == 1 && a[0] == b[0] ensures a == b { }`,
-		"structs":       "pure type P struct { X, Y int }\n" + `checked func F(a, b []P) requires len(a) == 1 && len(b) == 1 && a[0].X == b[0].X && a[0].Y == b[0].Y ensures a == b { }`,
-		"in a struct":   "pure type P struct { Xs []int; N int }\n" + `checked func F(a, b P) requires len(a.Xs) == 1 && len(b.Xs) == 1 && a.Xs[0] == b.Xs[0] && a.N == b.N ensures a == b { }`,
-		"slice in each": "pure type P struct { Xs []int }\n" + `checked func F(a, b []P) requires len(a) == 1 && len(b) == 1 && a[0].Xs == b[0].Xs ensures a == b { }`,
-		"loop forever":  `checked func F(n int) int ensures result == 3 { x := 3; for invariant x == 3 { if n < x { break }; n -= 1 }; return x }`,
+		"one element":         `checked func F(a, b []int) requires len(a) == 1 && len(b) == 1 && a[0] == b[0] ensures a == b { }`,
+		"structs":             "pure type P struct { X, Y int }\n" + `checked func F(a, b []P) requires len(a) == 1 && len(b) == 1 && a[0].X == b[0].X && a[0].Y == b[0].Y ensures a == b { }`,
+		"in a struct":         "pure type P struct { Xs []int; N int }\n" + `checked func F(a, b P) requires len(a.Xs) == 1 && len(b.Xs) == 1 && a.Xs[0] == b.Xs[0] && a.N == b.N ensures a == b { }`,
+		"slice in each":       "pure type P struct { Xs []int }\n" + `checked func F(a, b []P) requires len(a) == 1 && len(b) == 1 && a[0].Xs == b[0].Xs ensures a == b { }`,
+		"trusted, from a map": "trusted type T\ntrusted pure func (t *T) size() int\n" + `checked func F(m, n map[string]*T, k string) requires m == n && m[k].size() == 3 ensures n[k].size() == 3 { }`,
+		"loop forever":        `checked func F(n int) int ensures result == 3 { x := 3; for invariant x == 3 { if n < x { break }; n -= 1 }; return x }`,
 	}
 	for name, src := range good {
 		if _, _, err := process("t.cube", []byte("package p\n"+src)); err != nil {
