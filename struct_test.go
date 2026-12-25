@@ -81,7 +81,7 @@ func TestStructsReject(t *testing.T) {
 		"nothing from nothing 2":    {`pure func G(xs []Never, i int) int { if 0 <= i && i < len(xs) { return xs[i].X }; return 0 }; pure func F(xs []Never, i int) int { if G(xs, i) == 3 || i == 4 { return 1 / 0 }; return 1 }`, "divisor"},
 		"itself":                    {`pure type Loop struct { X []Loop } requires true`, "undefined"},
 		"proof field":               {`pure type T struct { X int; P proof(x int) x == x } requires true`, "put the condition in the requires"},
-		"requires a bag":            {`pure func F(a, b Bag) bool { return a == b }`, "compares ints or bools"},
+		"requires a bag":            {`pure func F(a, b Bag) bool { return a == b }`, "compares ints, bools or pointers"},
 		"requires that crashes":     {`pure type T struct { X int } requires 1 / X == 1`, "divisor"},
 		"equation in code":          {`pure func F(x int) x == x { return x }`, "only in a proof"},
 		"different types":           {`proof P(x int, b bool) x == b { return Stay(x) }`, "type mismatch"},

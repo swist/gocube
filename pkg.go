@@ -79,7 +79,7 @@ func (s *source) scan() error {
 		case token.IDENT:
 			s.uses[t.lit] = true
 			switch next := toks[i+1]; {
-			case start && len(open) == 0 && t.lit == "pure" && next.kind != token.EOF && toks[i+2].kind == token.IDENT:
+			case start && len(open) == 0 && (t.lit == "pure" || t.lit == "checked") && next.kind != token.EOF && toks[i+2].kind == token.IDENT:
 				s.defines[toks[i+2].lit] = true
 			case start && len(open) == 0 && (t.lit == "proof" || t.lit == "data") && next.kind == token.IDENT:
 				s.defines[next.lit] = true

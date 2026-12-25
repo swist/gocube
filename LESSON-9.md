@@ -81,7 +81,7 @@ A path between records is a record of paths. The slot has to fit at every point 
 
 - **Ordinary Go can still make a bad one**, such as `Slot{}` or `Slot{3, 7}`. Keep the fields lower case and export a function that checks.
 - **In checked code, give every field.** Go would make a missing one zero, and that may not fit.
-- **Fields can't be assigned to**, and there are no pointers yet.
+- **No pointers yet.** They come in [lesson 10](LESSON-10.md), and so does assigning to a field.
 - **A struct that holds functions or proofs**, without a `requires`, exists only while checking, like `Functor`.
 - **More to trust:** the prover now also uses what a struct requires, and that paths between ints stand still. As before, it is tested and not proved.
 

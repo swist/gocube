@@ -126,6 +126,25 @@ func TestSame(t *testing.T) { if len(Same[Slice, int](Two(3))) != 2 { t.Fatal() 
 	goTool(t, dir, "test", ".")
 }
 
+// A checked func in one file can use one in a file that comes later, and an error
+// gives the lines as they are in the file.
+func TestPackageOwns(t *testing.T) {
+	files := map[string]string{
+		"z.cube": "package m\n\npure type T struct { X int }\n\nchecked func Close(p *T) requires owns(p) { }\n",
+		"a.cube": "package m\n\nchecked func F(p *T) requires owns(p) {\n\tClose(p)\n}\n",
+	}
+	dir := module(t, files)
+	if _, err := buildDir(dir, true); err != nil {
+		t.Fatal(err)
+	}
+	goTool(t, dir, "vet", ".")
+	files["a.cube"] = strings.Replace(files["a.cube"], "Close(p)\n", "Close(p)\n\tp.X = 1\n", 1)
+	_, err := buildDir(module(t, files), true)
+	if err == nil || !strings.Contains(err.Error(), "a.cube:5:2") || !strings.Contains(err.Error(), "Close took p on line 4") {
+		t.Error(err)
+	}
+}
+
 func TestPackageReject(t *testing.T) {
 	for _, c := range []struct {
 		name  string

@@ -73,6 +73,7 @@ func analyse(dir string, files []*source, taken map[string]bool) (a analysis) {
 		return a
 	}
 	ck := newChecker()
+	ck.File = file
 	ck.Taken = taken
 	failed := map[string]bool{}
 	for _, d := range decls {

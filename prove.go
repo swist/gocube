@@ -11,6 +11,7 @@ package main
 import (
 	"go/token"
 	"math/big"
+	"slices"
 	"strings"
 )
 
@@ -40,7 +41,9 @@ func (c Ctx) mustProve(pos token.Pos, what string, goal Value) {
 		if !f.Is {
 			v = negate(v)
 		}
-		known = append(known, c.show(v))
+		if s := c.show(v); !slices.Contains(known, s) {
+			known = append(known, s)
+		}
 	}
 	if known == nil {
 		known = []string{"nothing"}
@@ -131,6 +134,12 @@ func refute(level int, todo, atoms []Fact, bits uint, cases *int) bool {
 				split = append(split, f)
 			}
 		case VPrim:
+			if v.Op == "==" {
+				if e, shorter := cancel(level, v); shorter {
+					todo = append(todo, Fact{e, f.Is})
+					continue
+				}
+			}
 			if v.Op == "==" && !f.Is {
 				split = append(split, f)
 			} else {
@@ -160,6 +169,61 @@ func refute(level int, todo, atoms []Fact, bits uint, cases *int) bool {
 		refute(level, append(two, split[1:]...), atoms, bits, cases)
 }
 
+// cancel turns x + y == x + z into y == z. That is right even if both sums wrap.
+func cancel(level int, eq VPrim) (Value, bool) {
+	var addends func(v Value) []Value
+	addends = func(v Value) []Value {
+		if p, ok := v.(VPrim); ok && p.Op == "+" {
+			return append(addends(p.Args[0]), addends(p.Args[1])...)
+		}
+		return []Value{v}
+	}
+	xs, ys := addends(eq.Args[0]), addends(eq.Args[1])
+	if len(xs) == 1 && len(ys) == 1 {
+		return eq, false
+	}
+	before := len(xs)
+	for i := 0; i < len(xs); i++ {
+		for j, y := range ys {
+			if equal(level, xs[i], y) {
+				xs, ys = slices.Delete(xs, i, i+1), slices.Delete(ys, j, j+1)
+				i--
+				break
+			}
+		}
+	}
+	if len(xs) == before {
+		return eq, false
+	}
+	constant := func(v Value) bool { _, ok := v.(VLit); return ok }
+	if !slices.ContainsFunc(append(slices.Clone(xs), ys...), func(v Value) bool { return !constant(v) }) {
+		return eq, false // only constants differ, and that needs to know the size of an int
+	}
+	sum := func(vs []Value) (total Value) {
+		slices.SortStableFunc(vs, func(a, b Value) int { // constants last
+			switch {
+			case constant(b) && !constant(a):
+				return -1
+			case constant(a) && !constant(b):
+				return 1
+			}
+			return 0
+		})
+		for _, v := range vs {
+			if total == nil {
+				total = v
+			} else {
+				total = VPrim{"+", []Value{total, v}}
+			}
+		}
+		if total == nil {
+			total = VLit{int64(0)}
+		}
+		return total
+	}
+	return prim("==", sum(xs), sum(ys)), true
+}
+
 // A bound says: x - y <= c, where x and y number the unknown ints. Unknown 0
 // is the constant zero, so x - 0 <= 5 means x <= 5.
 type bound struct {
@@ -183,6 +247,9 @@ type arith struct {
 func conflict(level int, atoms []Fact, bits uint) bool {
 	one := big.NewInt(1)
 	half := new(big.Int).Lsh(one, bits-1)
+	if aliasConflict(level, atoms) {
+		return true
+	}
 	a := &arith{level: level, lo: new(big.Int).Neg(half), hi: new(big.Int).Sub(half, one)}
 	for i, f := range atoms {
 		if p, ok := f.V.(VPrim); ok && (p.Op == "<" || p.Op == "<=" || p.Op == "==") {
@@ -212,6 +279,39 @@ func conflict(level int, atoms []Fact, bits uint) bool {
 		return false // too many cases: give up, which is always safe
 	}
 	return a.impossible(a.bounds, a.sums, new(big.Int).Lsh(one, bits))
+}
+
+// aliasConflict looks for pointers that are different, and yet the same according
+// to the other atoms.
+func aliasConflict(level int, atoms []Fact) bool {
+	var groups [][]Value
+	find := func(v Value) int {
+		for i, g := range groups {
+			for _, w := range g {
+				if equal(level, v, w) {
+					return i
+				}
+			}
+		}
+		groups = append(groups, []Value{v})
+		return len(groups) - 1
+	}
+	each := func(is bool, f func(x, y Value)) {
+		for _, a := range atoms {
+			if p, ok := a.V.(VPrim); ok && p.Op == "same" && a.Is == is {
+				f(p.Args[0], p.Args[1])
+			}
+		}
+	}
+	each(true, func(x, y Value) {
+		if i, j := find(x), find(y); i != j {
+			groups[i] = append(groups[i], groups[j]...)
+			groups[j] = nil
+		}
+	})
+	bad := false
+	each(false, func(x, y Value) { bad = bad || find(x) == find(y) })
+	return bad
 }
 
 // leq records x <= y + c.

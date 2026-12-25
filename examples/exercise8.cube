@@ -1,0 +1,30 @@
+//go:build ignore
+
+package main
+
+import "fmt"
+
+pure type Account struct {
+	Balance int
+}
+
+// Swap is right, but it promises too little, so Main can't rely on it. Add to
+// its contract until Main passes. Don't change anything else.
+checked func Swap(a, b *Account)
+	requires owns(a) && owns(b)
+{
+	was := a.Balance
+	a.Balance = b.Balance
+	b.Balance = was
+}
+
+checked func Main() int
+	ensures result == 1
+{
+	one := &Account{Balance: 1}
+	two := &Account{Balance: 2}
+	Swap(one, two)
+	return two.Balance
+}
+
+func main() { fmt.Println(Main()) }

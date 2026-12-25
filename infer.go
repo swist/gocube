@@ -347,7 +347,7 @@ func (c Ctx) ownTypes(head Expr, args []argument) []argument {
 	for i := range c.Self.Types {
 		v := VVar{i, c.Locals[i].Name}
 		us = append(us, unknownType{answer: v})
-		out = append(out, argument{Expr: &Ident{head.Pos(), v.Name}, bracket: true})
+		out = append(out, argument{Expr: &Ident{At: head.Pos(), Name: v.Name}, bracket: true})
 	}
 	c.writeOut(head, head, us, 0)
 	return append(out, args...)
@@ -397,8 +397,8 @@ func (c Ctx) instantiate(e Expr, t Term, got, want Value) (Term, Value) {
 // writeOut notes the answers for a pure func. given is how many arguments are
 // already there in [ ].
 func (c Ctx) writeOut(e, head Expr, us unknownTypes, given int) {
-	if !c.Pure {
-		return
+	if !c.Pure || c.Spec {
+		return // this isn't kept
 	}
 	var texts []string
 	for _, u := range us {
@@ -461,6 +461,10 @@ func (c Ctx) typeText(v Value) (string, bool) {
 		if v.Op == "[]" {
 			s, ok := c.typeText(v.Args[0])
 			return "[]" + s, ok
+		}
+		if v.Op == "*" {
+			s, ok := c.typeText(v.Args[0])
+			return "*" + s, ok
 		}
 		return v.Op, (v.Op == "int" || v.Op == "bool") && c.lookup(v.Op) < 0
 	case VData:

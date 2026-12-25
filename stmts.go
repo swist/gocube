@@ -13,7 +13,10 @@ import "go/token"
 // body checks the body of a function. ret checks what is returned.
 func (c Ctx) body(b *Block, want Value, ret func(Ctx, Expr) Term) Term {
 	c.Return, c.Want, c.Break, c.Continue = ret, want, nil, nil
-	return c.stmts(b.List, func(Ctx) Term {
+	return c.stmts(b.List, func(c Ctx) Term {
+		if c.Owner {
+			return ret(c, nil)
+		}
 		fail(b.End, "the end can be reached without a return")
 		return nil
 	})
@@ -27,10 +30,19 @@ func (c Ctx) stmts(list []Stmt, then func(Ctx) Term) Term {
 
 	switch s := list[0].(type) {
 	case *Return:
+		if s.X == nil && !c.Owner {
+			fail(s.At, "this return needs a value")
+		}
 		return c.Return(c, s.X)
 
 	case *Assign:
 		return c.assign(s, next)
+
+	case *Store:
+		return c.store(s, next)
+
+	case *Do:
+		return c.do(s, next)
 
 	case *Jump:
 		jump := c.Break
@@ -108,35 +120,47 @@ func (c Ctx) block(list []Stmt, then func(Ctx) Term) Term {
 }
 
 func (c Ctx) assign(s *Assign, next func(Ctx) Term) Term {
+	if c.Owner && len(s.Names) == 1 && c.effectful(s.Values[0]) {
+		return c.assignEffect(s, next)
+	}
 	out := c
 	var vals []Term
 	for i, id := range s.Names {
 		if id.Name == "_" {
 			fail(id.At, "_ isn't supported here")
 		}
-		old := c.lookup(id.Name)
-		v := Local{Name: id.Name, ID: out.level()}
+		v := c.target(id, s.Define)
 		var t Term
 		if s.Define {
-			c.noShadow(id.Name, id.At)
-			if old >= 0 && c.Locals[old].ID >= c.Scope {
-				fail(id.At, "%s is already declared in this block, so use = instead", id.Name)
-			}
+			v.ID = out.level()
 			t, v.Type = c.infer(s.Values[i])
 		} else {
-			if old < 0 {
-				fail(id.At, "undefined variable: %s", id.Name)
-			}
-			if old < c.Literal {
-				fail(id.At, "a func literal can't change %s, which belongs to the function around it", id.Name)
-			}
-			v.Type, v.ID = c.Locals[old].Type, c.Locals[old].ID
 			t = c.check(s.Values[i], v.Type)
 		}
 		vals = append(vals, t)
 		out = out.add(v, eval(c.Env, t))
 	}
 	return TLet{vals, next(out)}
+}
+
+// target finds the variable that is assigned to. If it's new, the caller has to
+// fill in its type and ID.
+func (c Ctx) target(id *Ident, define bool) Local {
+	old := c.lookup(id.Name)
+	if define {
+		c.noShadow(id.Name, id.At)
+		if old >= 0 && c.Locals[old].ID >= c.Scope {
+			fail(id.At, "%s is already declared in this block, so use = instead", id.Name)
+		}
+		return Local{Name: id.Name}
+	}
+	if old < 0 {
+		fail(id.At, "undefined variable: %s", id.Name)
+	}
+	if old < c.Literal {
+		fail(id.At, "a func literal can't change %s, which belongs to the function around it", id.Name)
+	}
+	return Local{Name: id.Name, Type: c.Locals[old].Type, ID: c.Locals[old].ID}
 }
 
 // add puts one more variable in scope, with a known value.
@@ -164,6 +188,17 @@ func assigned(list []Stmt) (ids []*Ident) {
 			if !s.Define {
 				ids = append(ids, s.Names...)
 			}
+		case *Store: // p.X = 1 changes p, unless p is a pointer
+			for x := s.Place; x != nil; {
+				switch v := x.(type) {
+				case *Sel:
+					x = v.X
+					continue
+				case *Ident:
+					ids = append(ids, &Ident{At: v.At, Name: v.Name, Inside: x != s.Place})
+				}
+				break
+			}
 		case *Block:
 			ids = append(ids, assigned(s.List)...)
 		case *If:
@@ -187,15 +222,27 @@ func assigned(list []Stmt) (ids []*Ident) {
 
 // ---- Loops
 
-// loop checks a for loop. The idea: forget everything about the variables the
-// loop changes, except the invariants. Then one round stands for all of them.
-func (c Ctx) loop(s *For, after func(Ctx) Term) Term {
-	var vars []int // IDs of the variables that change
+// changes gives the IDs of the variables that a loop changes.
+func (c Ctx) changes(s *For) (vars []int) {
 	for _, id := range assigned([]Stmt{s}) {
-		if i := c.lookup(id.Name); i >= 0 && !contains(vars, c.Locals[i].ID) {
+		i := c.lookup(id.Name)
+		if i >= 0 && id.Inside && isPointer(c.Locals[i].Type) {
+			continue // the memory changes, and the pointer to it doesn't
+		}
+		if i >= 0 && !contains(vars, c.Locals[i].ID) {
 			vars = append(vars, c.Locals[i].ID)
 		}
 	}
+	return vars
+}
+
+// loop checks a for loop. The idea: forget everything about the variables the
+// loop changes, except the invariants. Then one round stands for all of them.
+func (c Ctx) loop(s *For, after func(Ctx) Term) Term {
+	if c.Owner {
+		return c.ownerLoop(s, after)
+	}
+	vars := c.changes(s)
 	if !c.Pure {
 		fail(s.At, "a proof can't contain a loop: use a switch and recursion")
 	}
@@ -340,7 +387,7 @@ func (c Ctx) measure(s *For) (out []func(Env) Value) {
 // the count is in range. The names with a dot can't clash with yours.
 func (c Ctx) rangeLoop(s *Range, next func(Ctx) Term) Term {
 	at := s.Loop.At
-	id := func(name string) *Ident { return &Ident{at, name} }
+	id := func(name string) *Ident { return &Ident{At: at, Name: name} }
 	bin := func(l Expr, op token.Token, r Expr) Expr { return &Binary{at, op, l, r} }
 	zero := &Num{at, 0}
 
