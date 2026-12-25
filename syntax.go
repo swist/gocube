@@ -77,6 +77,10 @@ type (
 		Type *FuncType
 		Body *Block
 	}
+	Routine struct { // func() { ... }, for wg.Go and go
+		At   token.Pos
+		Body *Block
+	}
 	StructLit struct { // Slot{Length: 3, Index: 1}
 		Type   Expr
 		Names  []*Ident // empty if the values are in order, without names
@@ -96,6 +100,7 @@ func (e *AddressOf) Pos() token.Pos { return e.At }
 func (e *Binary) Pos() token.Pos    { return e.L.Pos() }
 func (e *FuncType) Pos() token.Pos  { return e.At }
 func (e *FuncLit) Pos() token.Pos   { return e.Type.At }
+func (e *Routine) Pos() token.Pos   { return e.At }
 func (e *StructLit) Pos() token.Pos { return e.Type.Pos() }
 
 type Param struct {
@@ -128,6 +133,15 @@ type (
 		Value Expr
 	}
 	Do struct{ Call Expr } // a call on its own line
+	Go struct {            // go f(x) or go func() { ... }()
+		At   token.Pos
+		Call *Call
+	}
+	Var struct { // var wg sync.WaitGroup
+		At   token.Pos
+		Name *Ident
+		Type Expr
+	}
 	If struct {
 		At   token.Pos
 		Init Stmt // may be nil
@@ -619,7 +633,18 @@ func (p *parser) store() Stmt {
 	t := p.peek()
 	const expected = "expected return, if, for, switch, a call, or an assignment"
 	switch t.kind {
-	case token.GO, token.DEFER, token.SELECT:
+	case token.GO:
+		p.next()
+		call, ok := p.expr().(*Call)
+		if !ok {
+			fail(t.pos, "go needs a call, as in go f(x)")
+		}
+		return &Go{t.pos, call}
+	case token.VAR:
+		p.next()
+		id := p.want(token.IDENT)
+		return &Var{t.pos, &Ident{At: id.pos, Name: id.lit}, p.expr()}
+	case token.DEFER, token.SELECT:
 		fail(t.pos, "%s isn't supported yet", t.kind)
 	case token.IDENT, token.MUL, token.LPAREN:
 	default:
@@ -925,6 +950,11 @@ func (p *parser) parse(isType bool) Expr {
 			ft.Params = p.params(token.RBRACK)
 		}
 		open := p.want(token.LPAREN).pos
+		if len(ft.Params) == 0 && p.toks[p.i].kind == token.RPAREN && p.toks[p.i+1].kind == token.LBRACE {
+			p.next()
+			e = &Routine{t.pos, p.block()}
+			break
+		}
 		ft.Params = append(ft.Params, p.params(token.RPAREN)...)
 		if len(ft.Params) == 0 {
 			fail(open, "checked functions need at least one parameter")

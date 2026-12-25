@@ -46,6 +46,8 @@ type Checker struct {
 	Build   bool                 // Build is used in code that is kept
 	Missing map[token.Pos]string // type arguments that were left out, see infer.go
 	Taken   map[string]bool      // names that other files of the package declare
+	Sync    bool                 // sync.WaitGroup is used
+	Cells   int                  // to number the memory that funcs hold
 }
 
 type Ctx struct {
@@ -67,7 +69,7 @@ type Ctx struct {
 	Rec             *Rec  // set where recursive calls are allowed
 	Self            *Self
 	Break, Continue func(Ctx) Term
-	Assigned        map[string]bool // variables that change somewhere
+	Assigned        map[string]bool // variables that change somewhere: false if only a field does
 	Literal         int             // where the innermost func literal's Locals begin
 
 	Memory // see owns.go
@@ -77,11 +79,16 @@ func (ck *Checker) newCtx(d *Decl) Ctx {
 	fuel = 100000
 	c := Ctx{Checker: ck, Pure: !d.Proof, Learned: new([]Fact), Assigned: map[string]bool{}}
 	if d.Body != nil {
-		for _, id := range assigned(d.Body.List) {
-			c.Assigned[id.Name] = true
-		}
+		c.note(d.Body.List)
 	}
 	return c
+}
+
+// note adds the variables that these statements assign to.
+func (c Ctx) note(list []Stmt) {
+	for _, id := range assigned(list) {
+		c.Assigned[id.Name] = c.Assigned[id.Name] || !id.Inside
+	}
 }
 
 func (c Ctx) level() int { return len(c.Env) }
@@ -278,9 +285,7 @@ func (c Ctx) checkFunc(ps []Param, result Expr, body *Block, want Value, at toke
 		c.Literal = c.level()
 		c.Memory = Memory{Later: c.Owner || c.Later} // by the time it runs, the memory may be different
 		c.Assigned = maps.Clone(c.Assigned)
-		for _, id := range assigned(body.List) {
-			c.Assigned[id.Name] = true
-		}
+		c.note(body.List)
 		return c.body(body, want, func(c Ctx, e Expr) Term { return c.check(e, c.Want) })
 	}
 	p := ps[0]
@@ -341,12 +346,16 @@ func (c Ctx) infer(e Expr) (Term, Value) {
 	switch e := e.(type) {
 	case *Ident:
 		if i := c.lookup(e.Name); i >= 0 {
-			if i < c.Literal && c.Assigned[e.Name] {
+			whole, changes := c.Assigned[e.Name]
+			if i < c.Literal && changes && (whole || !isPointer(c.Locals[i].Type)) {
 				// Go's closures see later assignments, and ours wouldn't.
 				fail(e.At, "%s changes, so a func literal can't use it (copy it to a new variable first)", e.Name)
 			}
 			if c.Pure && c.Locals[i].Kind == kindLaw {
 				fail(e.At, "%s is a proof, and proofs are erased, so a pure func can't use it", e.Name)
+			}
+			if isGroup(c.Locals[i].Type) {
+				fail(e.At, "a WaitGroup can't be copied or passed on yet: only %s.Go(func() { ... }) and %s.Wait() work", e.Name, e.Name)
 			}
 			return TVar{len(c.Locals) - 1 - i}, c.Locals[i].Type
 		}
@@ -400,6 +409,9 @@ func (c Ctx) infer(e Expr) (Term, Value) {
 
 	case *Deref:
 		return c.deref(e)
+
+	case *Routine:
+		fail(e.At, "a func() without a result only makes sense in wg.Go(...) or after go")
 
 	case *AddressOf:
 		if !c.Owner {

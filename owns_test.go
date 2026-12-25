@@ -161,7 +161,7 @@ func TestOwnsReject(t *testing.T) {
 		"proof calls checked":    {`proof P(p *Account) int { return Peek(p) }`, "only a checked func can call it"},
 		"checked as a value":     {`checked func F() { f := Peek }`, "line of its own"},
 		"in a contract":          {`checked func F(p *Account) requires reads(p) && Peek(p) == 1 { }`, "a contract can't use it"},
-		"in a func literal":      {`checked func F(p *Account) requires owns(p) { f := func(n int) int { return p.Balance }; p.Balance = f(1) }`, "p changes, so a func literal"},
+		"in a func literal":      {`checked func F(p *Account) requires owns(p) { f := func(n int) int { return p.Balance }; p.Balance = f(1) }`, "look through a pointer"},
 		"load in a func literal": {`checked func F(p *Account) requires owns(p) { f := func(n int) int { return p.Balance } }`, "look through a pointer"},
 		"nested call":            {`checked func F(p *Account) int preserves owns(p) { return Peek(p) + 1 }`, "line of its own"},
 		"owns under or":          {`checked func F(p *Account) requires p == nil || owns(p) { }`, "joined to other conditions with &&"},
@@ -174,7 +174,7 @@ func TestOwnsReject(t *testing.T) {
 		"our own old":            {`pure func old(x int) int { return x }; checked func F(p *Account) preserves owns(p) { }`, "old is declared"},
 		"call moves the place":   {`checked func G(p *Pair) int preserves owns(p) { return 1 }; checked func F(p *Pair) preserves owns(p) && owns(p.Left) { p.Left.Balance = G(p) }`, "line of its own"},
 		"paths aren't respected": {`checked func F(b Bag) int { switch b { case Empty(): return 0 case Add(x, rest): return x case Swap(x, y, rest)(i): return 1 } }`, "has paths in it"},
-		"go":                     {`checked func F(p *Account) requires owns(p) { go Close(p) }`, "go isn't supported yet"},
+		"defer":                  {`checked func F(p *Account) requires owns(p) { defer Close(p) }`, "defer isn't supported yet"},
 		"method":                 {`checked func (p *Account) F() { }`, "can't be a method yet"},
 		"useless call":           {`checked func F() { Same(nil, nil) }`, "does nothing"},
 		"nil without a type":     {`checked func F() { p := nil }`, "nil has no type"},
@@ -189,7 +189,7 @@ func TestOwnsReject(t *testing.T) {
 		} else if !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v", name, err)
 		} else {
-			t.Logf("%s: %v", name, err)
+			t.Logf("refused %s: %v", name, err)
 		}
 	}
 }

@@ -10,6 +10,7 @@ package main
 import (
 	"cmp"
 	"fmt"
+	"go/ast"
 	goparser "go/parser"
 	"go/token"
 	"os"
@@ -78,7 +79,7 @@ func pass(name string, src []byte, taken map[string]bool, again bool) (decls []*
 	}
 	pieces := splitFiles(string(out))
 	for _, f := range pieces {
-		if err := checkErased(cmp.Or(f.name, name), []byte(f.text), ck.Build); err != nil {
+		if err := checkErased(cmp.Or(f.name, name), []byte(f.text), ck.Build, ck.Sync); err != nil {
 			return decls, nil, nil, err
 		}
 	}
@@ -90,7 +91,7 @@ func pass(name string, src []byte, taken map[string]bool, again bool) (decls []*
 
 // checkErased makes sure the output is Go, and that the unchecked part of the
 // file doesn't redefine a name the checker gave a meaning to.
-func checkErased(name string, out []byte, build bool) error {
+func checkErased(name string, out []byte, build, sync bool) error {
 	f, err := goparser.ParseFile(token.NewFileSet(), name, out, 0)
 	if err != nil {
 		return fmt.Errorf("after erasing proofs, this isn't valid Go: %w", err)
@@ -100,10 +101,34 @@ func checkErased(name string, out []byte, build bool) error {
 			return fmt.Errorf("%s: dot imports could hide a name the checker relies on", name)
 		}
 	}
+	if sync {
+		if err := checkSync(name, f); err != nil {
+			return err
+		}
+	}
 	for n := range builtin {
 		if f.Scope.Lookup(n) != nil && (n != "Build" || build) {
 			return fmt.Errorf("%s: %s is redefined, but the checker relies on its usual meaning", name, n)
 		}
+	}
+	return nil
+}
+
+// checkSync makes sure that sync.WaitGroup is the one from Go's own library.
+func checkSync(name string, f *ast.File) error {
+	used, imported := false, false
+	ast.Inspect(f, func(n ast.Node) bool {
+		if s, ok := n.(*ast.SelectorExpr); ok && s.Sel.Name == "WaitGroup" {
+			id, ok := s.X.(*ast.Ident)
+			used = used || ok && id.Name == "sync"
+		}
+		return true
+	})
+	for _, imp := range f.Imports {
+		imported = imported || imp.Path.Value == `"sync"` && imp.Name == nil
+	}
+	if used && !imported {
+		return fmt.Errorf("%s: sync.WaitGroup needs a plain import \"sync\"", name)
 	}
 	return nil
 }

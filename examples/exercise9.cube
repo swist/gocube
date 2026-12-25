@@ -1,0 +1,27 @@
+//go:build ignore
+
+package main
+
+import (
+	"fmt"
+	"sync"
+)
+
+pure type Account struct {
+	Balance int
+}
+
+// This has a race. Read the error, and then move one line to fix it.
+checked func Double(acc *Account) int
+	preserves owns(acc)
+	ensures result == old(acc.Balance) + old(acc.Balance)
+{
+	copied := &Account{Balance: 0}
+	var wg sync.WaitGroup
+	wg.Go(func() { copied.Balance = acc.Balance })
+	sum := copied.Balance + acc.Balance
+	wg.Wait()
+	return sum
+}
+
+func main() { fmt.Println(Double(&Account{21})) }

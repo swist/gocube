@@ -82,13 +82,13 @@ Read `owns.go`. The checker keeps a list next to the variables: what we hold, an
 - **`take`** proves a contract and hands over what it owns.
 - **`give`** assumes a contract and gets what it owns.
 
-A call is a `take` of the `requires` and then a `give` of the `ensures`. [DESIGN-MEMORY.md](DESIGN-MEMORY.md) shows how `go`, locks and channels are made of the same two.
+A call is a `take` of the `requires` and then a `give` of the `ensures`. [DESIGN-MEMORY.md](DESIGN-MEMORY.md) shows how goroutines, locks and channels are made of the same two.
 
 As a test, 1,500 random programs full of aliases are run both here and by the checker, and they agree.
 
 ## Limits
 
-- **One goroutine.** `go`, `defer`, channels and locks aren't supported yet.
+- **One goroutine.** More come in [lesson 11](LESSON-11.md). `defer`, channels and locks aren't supported yet.
 - **Ordinary Go isn't checked.** It can keep a copy of a pointer that it gave to a checked func, and nothing stops it.
 - **A checked func may run forever.** What it ensures is true if it returns. A loop only has to end if you write `decreases`.
 - **No methods yet.** Make the receiver the first parameter.
