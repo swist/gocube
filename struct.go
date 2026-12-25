@@ -77,6 +77,12 @@ func (ck *Checker) structure(d *Decl) {
 		}
 		con.Fields = append(con.Fields, t)
 		data.Names = append(data.Names, f.Name)
+		if isMutex(eval(c.Env, t)) {
+			if data.Mutex != "" {
+				fail(f.At, "a struct can only have one mutex for now, because it guards all the other fields")
+			}
+			data.Mutex = f.Name
+		}
 		in = in.bind(f.Name, eval(c.Env, t))
 	}
 	data.Cons = []*DataCon{con}
@@ -120,6 +126,10 @@ func (c Ctx) structLit(e *StructLit) (Term, Value) {
 	}
 	args := make([]Term, len(values))
 	for k, v := range values {
+		if v == nil && d.Names[k] == d.Mutex {
+			args[k] = TPrim{Op: "unlocked"} // the zero value
+			continue
+		}
 		if v == nil {
 			fail(e.End, "%s is missing. Go would make it zero, but in checked code you have to say so", d.Names[k])
 		}

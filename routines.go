@@ -21,6 +21,7 @@ package main
 import (
 	"go/token"
 	"maps"
+	"slices"
 )
 
 // routine is a goroutine that somebody can wait for.
@@ -30,6 +31,7 @@ type routine struct {
 	from  Ctx // where it was started
 	body  *Block
 	cells []cell // what it took. Read: it only reads this
+	locks []gone // the mutexes of others that it locks
 }
 
 var groupType = VPrim{Op: "sync.WaitGroup"}
@@ -93,15 +95,15 @@ func (c Ctx) groupCall(e Expr, next func(Ctx) Term) Term {
 		if !ok {
 			fail(call.Args[0].Pos(), "write the goroutine here: %s.Go(func() { ... })", id.Name)
 		}
-		out, cells := c.start(sel.At, f.Body, true)
+		out, cells, locks := c.start(sel.At, f.Body, true, true)
 		n := len(c.Started)
-		out.Started = append(c.Started[:n:n], &routine{sel.At, group, c, f.Body, cells})
+		out.Started = append(c.Started[:n:n], &routine{sel.At, group, c, f.Body, cells, locks})
 		return next(out)
 	case "Wait":
 		if len(call.Args) != 0 {
 			fail(sel.At, "Wait takes no arguments")
 		}
-		return c.wait(group, next)
+		return c.wait(sel.At, group, next)
 	case "Add", "Done":
 		fail(sel.At, "%s isn't supported. %s.Go(func() { ... }) does the counting for you", sel.Name, id.Name)
 	}
@@ -119,29 +121,47 @@ func (c Ctx) goStmt(s *Go, next func(Ctx) Term) Term {
 		if len(s.Call.Args) > 0 {
 			fail(s.Call.Args[0].Pos(), "this func takes no arguments")
 		}
-		out, _ := c.start(s.At, r.Body, true)
+		out, _, _ := c.start(s.At, r.Body, true, false)
 		return next(out)
 	}
 	if g, _, _ := c.callee(s.Call); g == nil {
 		fail(s.Call.Pos(), "go needs a checked func, or a func() { ... }()")
 	}
 	// The arguments are worked out right here, so they may use variables that change.
-	out, _ := c.start(s.At, &Block{List: []Stmt{&Do{s.Call}}, End: s.At}, false)
+	out, _, _ := c.start(s.At, &Block{List: []Stmt{&Do{s.Call}}, End: s.At}, false, false)
 	return next(out)
 }
 
 // start checks the body of a goroutine, and finds out what memory it uses. It
 // returns what is left for the code that started it, and what the goroutine has.
-func (c Ctx) start(at token.Pos, body *Block, literal bool) (Ctx, []cell) {
+func (c Ctx) start(at token.Pos, body *Block, literal, waited bool) (Ctx, []cell, []gone) {
 	uses := map[int]bool{}
+	var locks []gone
 	in := c.inner()
-	in.Uses, in.Started = uses, nil
+	in.Uses, in.Started, in.Outer, in.Locks = uses, nil, map[int]bool{}, &locks
+	for _, m := range c.Held {
+		in.Outer[m.ID] = true
+	}
 	if literal {
 		in.Literal = c.level()
 		in.Assigned = maps.Clone(c.Assigned)
 		in.note(body.List)
 	}
-	in.routineBody(body, c.Held, func(Ctx) Term { return done })
+	in.routineBody(body, c.Held, func(c2 Ctx) Term {
+		for _, m := range c2.Held {
+			if _, used := uses[m.ID]; hasMutex(m.Type) && !m.Read && (used || !in.Outer[m.ID]) && !waited {
+				c2.stillLocked(body.End, m)
+			}
+		}
+		return done
+	})
+	// Something that it made itself is nobody else's business.
+	locks = slices.DeleteFunc(locks, func(l gone) bool {
+		return !slices.ContainsFunc(c.Shared, func(s share) bool { return equal(c.level(), s.Ptr, l.ptr) }) && !c.among(c.Held, cell{Ptr: l.ptr, ID: -1})
+	})
+	for _, l := range locks {
+		c.locks(l.ptr, l.at)
+	}
 
 	var rest, cells []cell
 	for _, m := range c.Held {
@@ -163,14 +183,15 @@ func (c Ctx) start(at token.Pos, body *Block, literal bool) (Ctx, []cell) {
 		cells = append(cells, mine)
 	}
 	c.Held = rest
-	return c, cells
+	return c, cells, locks
 }
 
 // routineBody runs a body that has no result, up to each place where it can end.
 // held is what it started with.
 func (c Ctx) routineBody(b *Block, held []cell, then func(Ctx) Term) Term {
-	c.Want, c.Break, c.Continue, c.Rec = noResult, nil, nil, nil
+	c.Want, c.Break, c.Continue, c.Rec, c.Deferred = noResult, nil, nil, nil, nil
 	end := func(c Ctx, at token.Pos) Term {
+		c = c.runDeferred(at)
 		c.settled(at, held)
 		return then(c)
 	}
@@ -185,12 +206,13 @@ func (c Ctx) routineBody(b *Block, held []cell, then func(Ctx) Term) Term {
 
 // wait runs the goroutines of a group, one after the other. Their order makes no
 // difference. Then it goes on with next, holding what they give back.
-func (c Ctx) wait(group int, next func(Ctx) Term) Term {
+func (c Ctx) wait(at token.Pos, group int, next func(Ctx) Term) Term {
 	for i, r := range c.Started {
 		if r.group != group {
 			continue
 		}
 		c.Started = append(append([]*routine(nil), c.Started[:i]...), c.Started[i+1:]...)
+		c.wouldBlock(at, r)
 		c.Held = append([]cell(nil), c.Held...)
 		for i, m := range c.Held { // what it was reading
 			for _, x := range r.cells {
@@ -208,18 +230,22 @@ func (c Ctx) wait(group int, next func(Ctx) Term) Term {
 		}
 		in = in.inner()
 		in.Literal, in.Spec, in.Again = in.level(), false, true
-		in.Held, in.Started, in.Uses = r.cells, nil, nil
+		in.Held, in.Started, in.Uses, in.Outer, in.Locks = r.cells, nil, nil, nil, nil
 		return in.routineBody(r.body, r.cells, func(c2 Ctx) Term {
 			out := c2.unframe(c)
 			out.Want, out.Return, out.Break, out.Continue, out.Rec, out.Scope = c.Want, c.Return, c.Break, c.Continue, c.Rec, c.Scope
 			out.Again, out.Started, out.Uses = c.Again, c.Started, c.Uses
+			out.Outer, out.Locks, out.Deferred = c.Outer, c.Locks, c.Deferred
 			out.Held = c.Held
 			for _, m := range c2.Held {
+				if hasMutex(m.Type) && !m.Read && !c2.among(r.cells, m) {
+					c2.stillLocked(r.body.End, m)
+				}
 				if !m.Read {
 					out = out.hold(m)
 				}
 			}
-			return out.wait(group, next)
+			return out.wait(at, group, next)
 		})
 	}
 	return next(c)

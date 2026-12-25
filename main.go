@@ -114,11 +114,11 @@ func checkErased(name string, out []byte, build, sync bool) error {
 	return nil
 }
 
-// checkSync makes sure that sync.WaitGroup is the one from Go's own library.
+// checkSync makes sure that sync is the one from Go's own library.
 func checkSync(name string, f *ast.File) error {
 	used, imported := false, false
 	ast.Inspect(f, func(n ast.Node) bool {
-		if s, ok := n.(*ast.SelectorExpr); ok && s.Sel.Name == "WaitGroup" {
+		if s, ok := n.(*ast.SelectorExpr); ok && (s.Sel.Name == "WaitGroup" || s.Sel.Name == "Mutex") {
 			id, ok := s.X.(*ast.Ident)
 			used = used || ok && id.Name == "sync"
 		}
@@ -128,7 +128,7 @@ func checkSync(name string, f *ast.File) error {
 		imported = imported || imp.Path.Value == `"sync"` && imp.Name == nil
 	}
 	if used && !imported {
-		return fmt.Errorf("%s: sync.WaitGroup needs a plain import \"sync\"", name)
+		return fmt.Errorf("%s: sync needs a plain import \"sync\"", name)
 	}
 	return nil
 }

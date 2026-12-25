@@ -137,6 +137,10 @@ type (
 		At   token.Pos
 		Call *Call
 	}
+	Defer struct {
+		At   token.Pos
+		Call *Call
+	}
 	Var struct { // var wg sync.WaitGroup
 		At   token.Pos
 		Name *Ident
@@ -644,7 +648,14 @@ func (p *parser) store() Stmt {
 		p.next()
 		id := p.want(token.IDENT)
 		return &Var{t.pos, &Ident{At: id.pos, Name: id.lit}, p.expr()}
-	case token.DEFER, token.SELECT:
+	case token.DEFER:
+		p.next()
+		call, ok := p.expr().(*Call)
+		if !ok {
+			fail(t.pos, "defer needs a call, as in defer c.mu.Unlock()")
+		}
+		return &Defer{t.pos, call}
+	case token.SELECT:
 		fail(t.pos, "%s isn't supported yet", t.kind)
 	case token.IDENT, token.MUL, token.LPAREN:
 	default:

@@ -215,6 +215,7 @@ func (c Ctx) typ(e Expr) (Term, int) {
 	if !ok {
 		fail(e.Pos(), "expected a type, but this has type %s", c.show(ty))
 	}
+	c.noMutex(e.Pos(), eval(c.Env, t))
 	return t, u.Level
 }
 
@@ -271,6 +272,9 @@ func (c Ctx) check(e Expr, want Value) Term {
 	t, got := c.infer(e)
 	c.Need = nil
 	t, got = c.instantiate(e, t, got, want)
+	if _, ok := want.(VUniv); ok {
+		c.noMutex(e.Pos(), eval(c.Env, t))
+	}
 	c.fits(e, got, want)
 	return t
 }
@@ -357,6 +361,9 @@ func (c Ctx) infer(e Expr) (Term, Value) {
 			if isGroup(c.Locals[i].Type) {
 				fail(e.At, "a WaitGroup can't be copied or passed on yet: only %s.Go(func() { ... }) and %s.Wait() work", e.Name, e.Name)
 			}
+			if isMutex(c.Locals[i].Type) {
+				fail(e.At, "a mutex isn't a value, so it can't be used here")
+			}
 			return TVar{len(c.Locals) - 1 - i}, c.Locals[i].Type
 		}
 		if c.Pure && (e.Name == "any" || e.Name == "Interval" || e.Name == "Path" || e.Name == "Transport" || e.Name == "CloseBox" || e.Name == "ByArithmetic" || e.Name == "PathFromConversion") {
@@ -390,7 +397,7 @@ func (c Ctx) infer(e Expr) (Term, Value) {
 			fail(e.At, "len needs one argument")
 		case "nil":
 			fail(e.At, "nil has no type of its own, so it can only be used where a pointer is needed")
-		case "owns", "reads", "old":
+		case "owns", "reads", "shared", "old":
 			fail(e.At, "%s needs one argument, as in %s(p)", e.Name, e.Name)
 		case "Interval":
 			fail(e.At, "Interval is only allowed as the type of a parameter")
@@ -405,7 +412,9 @@ func (c Ctx) infer(e Expr) (Term, Value) {
 		return c.field(e)
 
 	case *StructLit:
-		return c.structLit(e)
+		t, ty := c.structLit(e)
+		c.noMutex(e.Pos(), ty)
+		return t, ty
 
 	case *Deref:
 		return c.deref(e)

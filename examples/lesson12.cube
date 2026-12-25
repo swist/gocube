@@ -1,0 +1,75 @@
+//go:build ignore
+
+package main
+
+import (
+	"fmt"
+	"sync"
+)
+
+// ---- 1. A mutex guards the other fields
+
+pure type Stock struct {
+	mu   sync.Mutex
+	Left int
+	Sold int
+} requires 0 <= Left && 0 <= Sold
+
+checked func NewStock(n int) *Stock
+	requires 0 <= n
+	ensures shared(result)
+{
+	return &Stock{Left: n, Sold: 0}
+}
+
+// owns(s) means that the caller has it locked.
+checked func count(s *Stock)
+	preserves owns(s)
+	ensures s.Left == old(s.Left)
+{
+	if s.Sold + 1 > 0 { // or it would wrap around
+		s.Sold++
+	}
+}
+
+// Sell never sells what isn't there, however many goroutines call it.
+checked func Sell(s *Stock) bool
+	requires shared(s)
+{
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Left == 0 {
+		return false
+	}
+	s.Left--
+	count(s)
+	return true
+}
+
+checked func Left(s *Stock) int
+	requires shared(s)
+	ensures 0 <= result
+{
+	s.mu.Lock()
+	left := s.Left
+	s.mu.Unlock()
+	return left
+}
+
+// ---- 2. Goroutines that share
+
+checked func Rush(s *Stock)
+	requires shared(s)
+{
+	var wg sync.WaitGroup
+	wg.Go(func() { Sell(s) })
+	wg.Go(func() { Sell(s) })
+	wg.Wait()
+}
+
+func main() {
+	s := NewStock(5)
+	Rush(s)
+	Rush(s)
+	fmt.Println(Left(s), Sell(s), Sell(s))
+}

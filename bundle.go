@@ -212,14 +212,21 @@ func (c Ctx) isBundle(v Value) bool {
 }
 
 func (c Ctx) field(e *Sel) (Term, Value) {
+	if id, ok := e.X.(*Ident); ok && id.Name == "sync" && c.lookup("sync") < 0 {
+		if e.Name != "Mutex" {
+			fail(e.At, "sync.%s isn't supported here", e.Name)
+		}
+		c.Sync = true
+		return TPrim{Op: mutexType.Op}, VUniv{0}
+	}
 	x, ty := c.infer(e.X)
 	if data, ok := ty.(VData); ok && data.D.Struct {
-		return c.structField(e, x, data)
+		return c.plainField(e, x, data)
 	}
 	if isPointer(ty) { // p.X means (*p).X
 		x, ty = c.load(e.X, eval(c.Env, x), ty)
 		if data, ok := ty.(VData); ok && data.D.Struct {
-			return c.structField(e, x, data)
+			return c.plainField(e, x, data)
 		}
 	}
 	if !c.isBundle(ty) {

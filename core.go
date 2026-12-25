@@ -180,6 +180,7 @@ type Data struct {
 	Struct   bool
 	Names    []string // of its fields
 	Requires []Term   // conditions on its type parameters and fields
+	Mutex    string   // the field that is a sync.Mutex, if there is one
 }
 
 type DataCon struct {
