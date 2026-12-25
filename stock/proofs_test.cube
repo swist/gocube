@@ -1,0 +1,24 @@
+package stock
+
+// What you just added can always be taken again, and then nothing has changed.
+checked func addThenTake(s *Stock, item string, n int) error
+	preserves owns(s)
+	ensures s.counts == old(s.counts)
+{
+	if err := s.add(item, n); err != nil {
+		return err
+	}
+	if err := s.take(item, n); err != nil {
+		panic("there are enough")
+	}
+	return nil
+}
+
+// Taking one item leaves the others alone.
+checked func takeAnother(s *Stock, item, other string, n int) error
+	preserves owns(s)
+	requires item != other
+	ensures s.counts[other] == old(s.counts)[other]
+{
+	return s.take(item, n)
+}

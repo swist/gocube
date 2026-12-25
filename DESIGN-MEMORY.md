@@ -1,6 +1,6 @@
 # Memory and goroutines
 
-How checked code deals with memory that changes. Lessons 10 to 13 work today. **Everything under "Later" is a plan, and its syntax isn't settled.**
+How checked code deals with memory that changes. Lessons 10 to 14 work today. **Everything under "Later" is a plan, and its syntax isn't settled.**
 
 ## The shape
 
@@ -55,6 +55,14 @@ How checked code deals with memory that changes. Lessons 10 to 13 work today. **
 - **A slice variable is yours until it's used as a value.** That goes by the text of the func: any earlier use that lets somebody else have it stops you from writing. `reads(xs)` and `owns(xs)` borrow a slice from the caller.
 - **`append` freezes the field instead of the slice.** Two slices can share the room behind their last element. So nobody can take the slice out of a field that is appended to, and `cap` isn't part of its value.
 - **Two readers of a struct may assume that its parts are different**, so whoever lends it has to prove that.
+
+## Choices made for maps
+
+- **A map is a value too**, with a length, and for each key whether it's there. `put` and `delete` give a new one. Two maps are the same if they agree at every key.
+- **It's borrowed and handed over like a slice.** Everyone who has a Go map sees it change, so a field that something writes to never lets go of its map.
+- **`every` is the only statement about all keys.** The prover tries it for each key that comes up in the facts and the goal, and makes up a new key to prove one. So it always ends, but it can miss a proof that needs a key nobody mentioned.
+- **A loop over a map takes some key that is in it now.** That is all that Go promises if the loop also changes the map.
+- **Numbers of other sizes are ints that get cut.** `uint32(x)` is an operation on an `int`, and the prover knows its range and when it changes nothing. That needs at least as many bits as the type has, so there is no `int64`.
 
 ## Later
 

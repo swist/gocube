@@ -75,7 +75,7 @@ func (c Ctx) zeroVar(s *Var, next func(Ctx) Term) Term {
 		fail(s.At, "%s has no zero value that is allowed or known here", c.show(ty))
 	}
 	v := c.target(s.Name, true)
-	v.Type, v.ID, v.New = ty, c.level(), isSlice(ty)
+	v.Type, v.ID, v.New = ty, c.level(), lends(ty)
 	q := c.quote(z)
 	return TLet{[]Term{q}, next(c.add(v, z))}
 }
@@ -152,8 +152,8 @@ func (c Ctx) goStmt(s *Go, next func(Ctx) Term) Term {
 		fail(s.Call.Pos(), "go needs a checked func, or a func() { ... }()")
 	}
 	for k, x := range s.Call.Args {
-		if id, ok := x.(*Ident); ok && c.borrows(s.Call.Fn, k) == "owns" && c.lookup(id.Name) >= 0 && isSlice(c.Locals[c.lookup(id.Name)].Type) {
-			fail(id.At, "a goroutine can't own a slice yet, so it can't write to %s. Put the slice in a struct, and give it a pointer to that", id.Name)
+		if id, ok := x.(*Ident); ok && c.borrows(s.Call.Fn, k) == "owns" && c.lookup(id.Name) >= 0 && lends(c.Locals[c.lookup(id.Name)].Type) {
+			fail(id.At, "a goroutine can't own a slice or a map yet, so it can't write to %s. Put it in a struct, and give it a pointer to that", id.Name)
 		}
 	}
 	// The arguments are worked out right here, so they may use variables that change.

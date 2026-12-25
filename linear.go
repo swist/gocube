@@ -72,7 +72,7 @@ func (l *linearSums) add(f *form, v Value, n int64) {
 	switch v := v.(type) {
 	case VLit:
 		k := v.V.(int64)
-		if k > 1<<31 || k < -1<<31 {
+		if k > 1<<33 || k < -1<<33 {
 			l.tooBig = true
 			return
 		}

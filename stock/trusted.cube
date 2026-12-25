@@ -1,0 +1,6 @@
+package stock
+
+import "fmt"
+
+trusted func fmt.Errorf(format string, args ...any) error
+	ensures err != nil

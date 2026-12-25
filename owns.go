@@ -176,12 +176,17 @@ func (ck *Checker) checked(d *Decl, c Ctx, doms []Term, kinds []kind) {
 func (ck *Checker) bodyOf(d *Decl, c Ctx, names []string, want Value, types []Value) {
 	c.Locals = append([]Local(nil), c.Locals...)
 	for i := range c.Locals {
-		if isSlice(c.Locals[i].Type) {
+		if lends(c.Locals[i].Type) {
 			c.Locals[i].Borrow = borrowed(d, c.Locals[i].Name)
 			c.Locals[i].Entry = c.Env[i]
 		}
 	}
 	params, vals := c.Locals, c.Env
+	for i, l := range c.Locals {
+		if r := inRange(l.Type, c.Env[i]); r != nil {
+			c = c.assume(r, true)
+		}
+	}
 	c.Owner = true
 	c = c.give(d.Requires, "")
 	entry := c.Held
@@ -210,7 +215,7 @@ func (ck *Checker) bodyOf(d *Decl, c Ctx, names []string, want Value, types []Va
 			fail(r.Type.Pos(), "a result with a name starts as zero, and that isn't allowed or not known here")
 		}
 		named = true
-		c = c.add(Local{Name: r.Name, Type: types[i], ID: c.level(), At: r.Type.Pos()}, z)
+		c = c.add(Local{Name: r.Name, Type: types[i], ID: c.level(), At: r.Type.Pos(), Result: true}, z)
 	}
 
 	c.body(d.Body, want, func(c Ctx, e Expr) Term {
@@ -404,9 +409,9 @@ func (c Ctx) claim(e Expr) claim {
 		c = c.assume(c.Under, false)
 	}
 	t, ty := c.infer(call.Args[0])
-	if isSlice(ty) && id.Name != "shared" {
+	if lends(ty) && id.Name != "shared" {
 		if x, ok := call.Args[0].(*Ident); !ok || c.lookup(x.Name) < 0 {
-			fail(call.Args[0].Pos(), "%s of a slice only works for a parameter for now", id.Name)
+			fail(call.Args[0].Pos(), "%s of a slice or a map only works for a parameter for now", id.Name)
 		}
 		return claim{kind: "slice"}
 	}
@@ -1111,6 +1116,14 @@ func (c Ctx) effects(e Expr, want []Value, then func(Ctx, []Value) Term) Term {
 // call takes what a func requires, forgets the rest of what it could change, and
 // gives what it ensures.
 func (c Ctx) call(e *Call, g *Global, id *Ident, args []argument, need Value) (Ctx, []Value, []Value) {
+	if g.Decl.Any && len(args) > g.Arity {
+		for _, a := range args[g.Arity:] {
+			if _, ty := c.infer(a.Expr); isPointer(ty) {
+				fail(a.Pos(), "%s could look at what this points to, and nothing says that it may", id.Name)
+			}
+		}
+		args = args[:g.Arity]
+	}
 	args = c.complete(e, id, g.Type, args, need)
 	if len(args) != g.Arity {
 		fail(e.Pos(), "%s takes %s, not %d", id.Name, plural(g.Arity, "argument"), len(args))
@@ -1122,7 +1135,7 @@ func (c Ctx) call(e *Call, g *Global, id *Ident, args []argument, need Value) (C
 	for i, a := range args {
 		pi := ty.(VPi)
 		how := ""
-		if isSlice(pi.Dom) {
+		if lends(pi.Dom) {
 			how = borrowed(g.Decl, pi.Name)
 		}
 		if how == "owns" {
@@ -1134,6 +1147,9 @@ func (c Ctx) call(e *Call, g *Global, id *Ident, args []argument, need Value) (C
 		}
 		if how != "" && a.term == nil {
 			a.term, a.typ = c.peek(a.Expr)
+			if _, name := a.Expr.(*Ident); !name && isMap(pi.Dom) && g.changes() {
+				fail(a.Pos(), "%s changes something too, and that could be this map", id.Name)
+			}
 		}
 		v := eval(c.Env, c.arg(a, pi.Dom))
 		l := Local{Name: pi.Name, Type: pi.Dom}
@@ -1162,7 +1178,11 @@ func (c Ctx) call(e *Call, g *Global, id *Ident, args []argument, need Value) (C
 		f = f.hidden("("+c.Locals[k].Name+" after "+id.Name+")", params[i].Type)
 		v := f.Env[f.level()-1]
 		news[k] = v
-		f = f.assume(prim("==", prim("len", v), prim("len", vals[i])), true)
+		if isMap(params[i].Type) {
+			f = f.assume(sameKey(vBool, prim("made", v), prim("made", vals[i])), true)
+		} else {
+			f = f.assume(prim("==", prim("len", v), prim("len", vals[i])), true)
+		}
 		f = f.add(Local{Name: params[i].Name, Type: params[i].Type, ID: f.level(), Entry: vals[i]}, v)
 	}
 	var out []Value
@@ -1206,6 +1226,9 @@ func (c Ctx) do(s *Do, next func(Ctx) Term) Term {
 	}
 	if call := c.builtinCall(s.Call, "copy"); call != nil {
 		return c.copyCall(call, next)
+	}
+	if call := c.builtinCall(s.Call, "delete"); call != nil {
+		return c.deleteCall(call, next)
 	}
 	if call := c.builtinCall(s.Call, "panic"); call != nil {
 		if len(call.Args) != 1 {
@@ -1289,12 +1312,12 @@ func (c Ctx) assignEffect(s *Assign, next func(Ctx) Term) Term {
 func (c Ctx) store(s *Store, next func(Ctx) Term) Term {
 	return c.hoist(s.Value, true, func(c Ctx, value Expr) Term {
 		c.mayWrite(s.Place)
-		_, want := c.peek(s.Place)
+		want := c.typeOf(s.Place)
 		if g, _, _ := c.callee(value); g != nil && throughMemory(s.Place) {
 			fail(value.Pos(), "this call could change where the result goes, so give it a line of its own first")
 		}
-		if f, ok := s.Place.(*Sel); ok && isSlice(want) && c.Grows[f.Name] && appended(value) == nil && !isNew(value) {
-			fail(value.Pos(), "%s grows with append, so it needs a slice of its own: make(...)", f.Name)
+		if f, ok := s.Place.(*Sel); ok && lends(want) && c.Grows[f.Name] && appended(value) == nil && !c.handedOver(value) {
+			c.needsOwn(value.Pos(), f.Name, want)
 		}
 		c, value = c.appendTo(s.Place, value)
 		return c.effect(value, want, func(c Ctx, t Term, _ Value) Term {
@@ -1303,12 +1326,40 @@ func (c Ctx) store(s *Store, next func(Ctx) Term) Term {
 	})
 }
 
+// needsOwn reports a slice or a map that others may have, where that can't be.
+func (c Ctx) needsOwn(at token.Pos, field string, ty Value) {
+	if isMap(ty) {
+		fail(at, "something writes to the map in %s, so it needs one of its own: make(...), or a variable that isn't used again", field)
+	}
+	fail(at, "%s grows with append, so it needs a slice of its own: make(...), or a variable that isn't used again", field)
+}
+
+// typeOf gives the type of a place to write to. An element of a map doesn't have to be
+// there yet.
+func (c Ctx) typeOf(place Expr) Value {
+	if e, ok := place.(*Call); ok {
+		if _, ty := c.peek(e.Fn); isMap(ty) {
+			return ty.(VPrim).Args[1]
+		}
+	}
+	_, ty := c.peek(place)
+	return ty
+}
+
 // mayWrite makes sure that we own the memory that a place is in, if it is in any.
 func (c Ctx) mayWrite(place Expr) {
 	var x Expr
 	switch p := place.(type) {
 	case *Call:
-		c.writable(p.Fn.(*Ident), "write to")
+		if _, ty := c.peek(p.Fn); isMap(ty) {
+			c.mayWriteMap(p.Fn)
+			return
+		}
+		id, ok := p.Fn.(*Ident)
+		if !ok {
+			fail(p.Pos(), "only the elements of a variable can be assigned to for now, as in xs[i] = x, unless this is a map")
+		}
+		c.writable(id, "write to")
 		return
 	case *Sel:
 		x = p.X
@@ -1370,6 +1421,19 @@ func throughMemory(place Expr) bool {
 			if _, ok := place.(*Ident); !ok {
 				return true
 			}
+		case *Call: // the index is worked out after the call, but in Go it may be before
+			_, number := x.Args[0].(*Num)
+			_, text := x.Args[0].(*Str)
+			_, name := x.Args[0].(*Ident)
+			if !number && !text && !name {
+				return true
+			}
+			if place = x.Fn; place != nil {
+				if _, ok := place.(*Ident); !ok {
+					return true
+				}
+			}
+			return false
 		default:
 			return false
 		}
@@ -1502,10 +1566,7 @@ func (c Ctx) rounds(s *For, drop map[dropped]bool, after func(Ctx) Term) Term {
 	for _, id := range c.changes(s) {
 		k := c.current(id)
 		l := c.Locals[k]
-		top = top.add(l, top.fresh(l.Name))
-		if isSlice(l.Type) && keepsLength(s, l.Name) {
-			top = top.assume(prim("==", prim("len", top.Env[top.level()-1]), prim("len", c.Env[k])), true)
-		}
+		top = top.unknown(l).kept(s, l, c.Env[k])
 	}
 	changes := c.writes([]Stmt{s})
 	mine := func(m cell) bool { return !m.Read && len(m.Readers) == 0 } // a goroutine that reads it keeps it as it is

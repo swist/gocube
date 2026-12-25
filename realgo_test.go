@@ -204,7 +204,7 @@ func TestRealGoReject(t *testing.T) {
 		"a call in a loop":       {`checked func Put(xs []int) requires 0 < len(xs) preserves owns(xs) ensures xs[0] == 3 { xs[0] = 3 }; checked func F() int ensures result == 0 { d := make([]int, 2); for i := 0; i < 2; i++ { Put(d) }; return d[0] }`, "can't prove"},
 		"a call and a closure":   {`checked func F() int ensures result == 0 { d := make([]int, 2); f := func(i int) int { return d[0] }; Fill(d); return f(0) }`, "can't use it"},
 		"a reused variable":      {`checked func G() (int, int) ensures result == 1 && result2 == 5 { return 1, 5 }; checked func F() int ensures result == 1 { a := 1; f := func(i int) int { return a }; b, a := G(); a, c := G(); return f(b + c) }`, "can't use it"},
-		"nil or empty":           {`checked func F(xs []int) bool { return xs == nil }`, "use len instead"},
+		"nil or empty":           {`checked func F(xs []int) requires xs == nil { }`, "use len instead"},
 		"half a promise":         {`pure type T struct { mu sync.Mutex; A, B int } requires A == B; checked func F(p *T) requires shared(p) { p.mu.Lock(); p.A++; p.mu.Unlock() }`, "T requires, before this unlocks it"},
 		"share a broken promise": {`pure type T struct { mu sync.Mutex; A, B int } requires A == B; checked func F() *T ensures shared(result) { return &T{A: 1} }`, "T requires"},
 
@@ -266,14 +266,24 @@ checked func (t *Two) Pick(first bool) *Box requires reads(t) ensures first && r
 checked func NewBox(n int) (*Box, error) ensures err != nil || owns(result) && result.N == n && len(result.L) == 0 ensures (err == nil) == (n != 3) { if n == 3 { return nil, errors.New("three") }; return &Box{N: n, L: make([]int, 0, 1)}, nil }
 `
 
-// TestRealGoRandom writes programs with slices, pointers and structs that own them,
-// and runs them. The checker must never prove something else than what happens.
-func TestRealGoRandom(t *testing.T) {
-	programs, seed := 24, 0
+// randomPrograms says how to write programs at random.
+type randomPrograms struct {
+	header string   // what they all have
+	start  string   // how each begins
+	used   string   // names the variables, because Go wants all of them to be used
+	look   []string // what to look at in the end: ints
+	stmt   func(r *rand.Rand, none string) string
+}
+
+// run writes programs and runs them. The checker must never prove something else than
+// what happens.
+func (p randomPrograms) run(t *testing.T, programs int) {
+	seed := 0
 	if s := os.Getenv("PROGRAMS"); s != "" {
 		fmt.Sscan(s, &programs)
 		fmt.Sscan(os.Getenv("SEED"), &seed)
 	}
+	look := p.look
 	bodies, ends := make([]string, programs), make([]string, programs)
 	each := func(f func(i int)) {
 		var wg sync.WaitGroup
@@ -286,18 +296,86 @@ func TestRealGoRandom(t *testing.T) {
 		}
 		wg.Wait()
 	}
-	const start = "a := 1; b := 2; xs := make([]int, 2); ys := []int{4, 5}; p := &Box{N: 6, L: make([]int, 0, 4)}; q := &Box{N: 7, L: make([]int, 1, 4)}; " +
-		"c := &Box{N: 8, L: make([]int, 1)}; d := &Box{N: 9, L: make([]int, 0, 1)}; t := &Two{A: c, B: d, K: 1}; n := Note{N: 3, T: []int{1, 2}}; m := &May{}; "
-	// Afterwards, look at all that is left.
-	look := []string{"a", "b", "len(xs)", "len(ys)", "n.N", "n.T[0]", "xs[1]", "ys[0]", "p.N", "len(p.L)", "q.N", "len(q.L)", "t.A.N", "len(t.A.L)", "t.B.N", "len(t.B.L)", "t.K", "p.L[0]", "q.L[0]", "t.A.L[0]", "t.B.L[0]"}
 	results := "(" + strings.Repeat("int, ", len(look)-1) + "int) "
 	check := func(body, end, ensures string) error {
-		_, _, err := process("t.cube", []byte(randomGo+"checked func F() "+results+ensures+" { "+body+"return "+end+" }"))
+		_, _, err := process("t.cube", []byte(p.header+"checked func F() "+results+ensures+" { "+body+"return "+end+" }"))
 		return err
 	}
 	none := strings.Repeat("0, ", len(look)-1) + "0"
 	each(func(i int) {
 		r := rand.New(rand.NewPCG(uint64(i+seed), 9))
+		// Keep what the checker accepts.
+		body := p.start
+		for range 20 {
+			if next := body + p.stmt(r, none) + "; "; check(next, none, "") == nil {
+				body = next
+			}
+		}
+		end := make([]string, len(look))
+		for k, x := range look {
+			end[k] = "0"
+			if check(body, x+strings.Repeat(", 0", len(look)-1), "") == nil {
+				end[k] = x
+			}
+		}
+		bodies[i], ends[i] = body, strings.Join(end, ", ")
+	})
+
+	src := strings.TrimSpace(p.header) + "\n"
+	run := ""
+	for i, b := range bodies {
+		src += fmt.Sprintf("checked func F%d() %s{ %sreturn %s }\n", i, results, b, ends[i])
+		run += fmt.Sprintf("fmt.Println(F%d()); ", i)
+	}
+	_, out, err := process("t.cube", []byte(src+"func main() { "+run+" }"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Go wants every variable to be used, and the checker doesn't.
+	blanks := strings.Repeat("_, ", strings.Count(p.used, ",")) + "_"
+	text := strings.ReplaceAll(string(out), p.start, p.start+blanks+" = "+p.used+"; ")
+	file := filepath.Join(t.TempDir(), "main.go")
+	if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	printed, err := exec.Command("go", "run", file).CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v\n%s", err, printed)
+	}
+	lines := strings.Split(string(printed), "\n")
+	var proved, asked atomic.Int64
+	each(func(i int) {
+		for k, n := range strings.Fields(lines[i]) {
+			if strings.Split(ends[i], ", ")[k] == "0" {
+				continue
+			}
+			name := "result"
+			if k > 0 {
+				name = fmt.Sprintf("result%d", k+1)
+			}
+			asked.Add(1)
+			if err := check(bodies[i], ends[i], "ensures "+name+" == "+n); err == nil {
+				proved.Add(1)
+			} else {
+				t.Logf("didn't prove that %s is %s: %v\n%s", look[k], n, err, bodies[i])
+			}
+			if check(bodies[i], ends[i], "ensures "+name+" != "+n) == nil {
+				t.Errorf("%s is %s, and the checker proved that it isn't:\n%s", look[k], n, bodies[i])
+			}
+		}
+	})
+	t.Logf("proved %d of %d values", proved.Load(), asked.Load())
+	if proved.Load() < asked.Load()/2 {
+		t.Errorf("only proved %d of %d values", proved.Load(), asked.Load())
+	}
+}
+
+// TestRealGoRandom writes programs with slices, pointers and structs that own them.
+func TestRealGoRandom(t *testing.T) {
+	const start = "a := 1; b := 2; xs := make([]int, 2); ys := []int{4, 5}; p := &Box{N: 6, L: make([]int, 0, 4)}; q := &Box{N: 7, L: make([]int, 1, 4)}; " +
+		"c := &Box{N: 8, L: make([]int, 1)}; d := &Box{N: 9, L: make([]int, 0, 1)}; t := &Two{A: c, B: d, K: 1}; n := Note{N: 3, T: []int{1, 2}}; m := &May{}; "
+	look := []string{"a", "b", "len(xs)", "len(ys)", "n.N", "n.T[0]", "xs[1]", "ys[0]", "p.N", "len(p.L)", "q.N", "len(q.L)", "t.A.N", "len(t.A.L)", "t.B.N", "len(t.B.L)", "t.K", "p.L[0]", "q.L[0]", "t.A.L[0]", "t.B.L[0]"}
+	randomPrograms{randomGo, start, "a, b, xs, ys, p, q, t, n, m", look, func(r *rand.Rand, none string) string {
 		pick := func(list ...string) string { return list[r.IntN(len(list))] }
 		box := func() string { return pick("p", "q", "p", "q", "t.A", "t.B", "m.P", "o", "c") }
 		var expr func() string
@@ -367,69 +445,8 @@ func TestRealGoRandom(t *testing.T) {
 			}
 			return "if " + expr() + " < " + expr() + pick("", " && "+expr()+" != "+expr()) + " { " + stmt(depth-1) + " } else { " + stmt(depth-1) + " }"
 		}
-		// Keep what the checker accepts.
-		body := start
-		for range 20 {
-			if next := body + stmt(2) + "; "; check(next, none, "") == nil {
-				body = next
-			}
-		}
-		end := make([]string, len(look))
-		for k, x := range look {
-			end[k] = "0"
-			if check(body, x+strings.Repeat(", 0", len(look)-1), "") == nil {
-				end[k] = x
-			}
-		}
-		bodies[i], ends[i] = body, strings.Join(end, ", ")
-	})
-
-	src := strings.TrimSpace(randomGo) + "\n"
-	run := ""
-	for i, b := range bodies {
-		src += fmt.Sprintf("checked func F%d() %s{ %sreturn %s }\n", i, results, b, ends[i])
-		run += fmt.Sprintf("fmt.Println(F%d()); ", i)
-	}
-	_, out, err := process("t.cube", []byte(src+"func main() { "+run+" }"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Go wants every variable to be used, and the checker doesn't.
-	text := strings.ReplaceAll(string(out), "m := &May{};", "m := &May{}; _, _, _, _, _, _, _, _, _ = a, b, xs, ys, p, q, t, n, m;")
-	file := filepath.Join(t.TempDir(), "main.go")
-	if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	printed, err := exec.Command("go", "run", file).CombinedOutput()
-	if err != nil {
-		t.Fatalf("%v\n%s", err, printed)
-	}
-	lines := strings.Split(string(printed), "\n")
-	var proved, asked atomic.Int64
-	each(func(i int) {
-		for k, n := range strings.Fields(lines[i]) {
-			if strings.Split(ends[i], ", ")[k] == "0" {
-				continue
-			}
-			name := "result"
-			if k > 0 {
-				name = fmt.Sprintf("result%d", k+1)
-			}
-			asked.Add(1)
-			if err := check(bodies[i], ends[i], "ensures "+name+" == "+n); err == nil {
-				proved.Add(1)
-			} else {
-				t.Logf("didn't prove that %s is %s: %v\n%s", look[k], n, err, bodies[i])
-			}
-			if check(bodies[i], ends[i], "ensures "+name+" != "+n) == nil {
-				t.Errorf("%s is %s, and the checker proved that it isn't:\n%s", look[k], n, bodies[i])
-			}
-		}
-	})
-	t.Logf("proved %d of %d values", proved.Load(), asked.Load())
-	if proved.Load() < asked.Load()/2 {
-		t.Errorf("only proved %d of %d values", proved.Load(), asked.Load())
-	}
+		return stmt(2)
+	}}.run(t, 24)
 }
 
 // TestPartsRandom starts goroutines that use the parts of a struct. A program is fine

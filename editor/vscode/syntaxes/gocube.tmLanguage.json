@@ -21,7 +21,7 @@
         { "match": "\\bproof(?=\\s*[\\[(])", "name": "keyword.other.gocube" },
         { "match": "(?<!\\.)\\b(Interval|Path)\\b", "name": "support.type.gocube" },
         {
-          "match": "(?<!\\.)\\b(Transport|CloseBox|When|PathFromConversion|ByArithmetic|Build|owns|reads|shared|old)(?=\\s*[\\[(])",
+          "match": "(?<!\\.)\\b(Transport|CloseBox|When|PathFromConversion|ByArithmetic|Build|owns|reads|every|shared|old)(?=\\s*[\\[(])",
           "name": "support.function.gocube"
         }
       ]

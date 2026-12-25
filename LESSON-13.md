@@ -178,15 +178,17 @@ You also believe the checker itself, `prove.go` and `linear.go` most of all. Not
 
 These need another way of writing it, or have to stay in an ordinary `.go` file behind a `trusted func`:
 
-- channels, `select`, maps, interfaces of your own, embedded structs and type assertions
-- funcs with `...` arguments, such as `fmt.Errorf`. Use `errors.New`, or wrap it in a func of your own that you trust.
+- channels, `select`, interfaces of your own, embedded structs and type assertions
+- funcs of your own with `...` arguments. Trusted ones can end in `args ...any`, as `fmt.Errorf` does.
 - `xs[i].Field = x`, and slices of slices such as `xs[1:3]`
 - `atomic`, `sync.Once`, and a `WaitGroup` that is passed on
 - a struct with a pointer to its own type, such as a linked list
 - calling the same thing twice. `if ctx.Err() != nil { return ctx.Err() }` could return `nil`, as far as the checker knows. Write `if err := ctx.Err(); err != nil { return err }`.
-- ints of other sizes, floats, and bit operations
+- `int64`, `uint64`, floats, and bit operations
 
 Not found: goroutines that wait for each other's locks in a circle, and anything that ordinary Go in the same package does to your fields.
+
+[Lesson 14](LESSON-14.md) is about maps and numbers of other sizes.
 
 ## Tests
 

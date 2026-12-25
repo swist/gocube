@@ -26,6 +26,7 @@ type Local struct {
 	New    bool      // it was made here
 	Borrow string    // reads or owns, if a contract says so
 	Entry  Value     // its value at first, for old
+	Result bool      // a result with a name, which a plain return gives to the caller
 }
 
 type Global struct {
@@ -44,22 +45,24 @@ type Global struct {
 var builtin = map[string]bool{
 	"any": true, "Interval": true, "Path": true, "Transport": true, "CloseBox": true, "When": true, "PathFromConversion": true, "ByArithmetic": true,
 	"int": true, "bool": true, "string": true, "byte": true, "error": true, "append": true, "copy": true, "cap": true, "make": true, "panic": true,
-	"true": true, "false": true, "nil": true, "len": true, "Build": true,
+	"true": true, "false": true, "nil": true, "len": true, "Build": true, "delete": true,
+	"uint": true, "int8": true, "int16": true, "int32": true, "uint8": true, "uint16": true, "uint32": true,
 }
 
 type Checker struct {
-	File    *token.File // for messages that mention another line
-	Globals map[string]*Global
-	Bundles map[string]*Bundle
-	Build   bool                 // Build is used in code that is kept
-	Missing map[token.Pos]string // type arguments that were left out, see infer.go
-	Taken   map[string]bool      // names that other files of the package declare
-	Sync    bool                 // sync.WaitGroup is used
-	Cells   int                  // to number the memory that funcs hold
-	Axioms  []Fact               // what is trusted about variables, see trusted.go
-	Grows   map[string]bool      // the names of fields that are appended to
-	Answers map[asked][]Fact     // what was proved or not before
-	Bodies  []func()             // the bodies of checked funcs, which may use each other
+	File     *token.File // for messages that mention another line
+	Globals  map[string]*Global
+	Bundles  map[string]*Bundle
+	Build    bool                 // Build is used in code that is kept
+	Missing  map[token.Pos]string // type arguments that were left out, see infer.go
+	Taken    map[string]bool      // names that other files of the package declare
+	Sync     bool                 // sync.WaitGroup is used
+	Cells    int                  // to number the memory that funcs hold
+	Axioms   []Fact               // what is trusted about variables, see trusted.go
+	Grows    map[string]bool      // the names of fields that are appended to, or that hold a map that is written to
+	Replaced map[string]bool      // the names of fields that are assigned to
+	Answers  map[asked][]Fact     // what was proved or not before
+	Bodies   []func()             // the bodies of checked funcs, which may use each other
 }
 
 type Ctx struct {
@@ -118,6 +121,9 @@ func (c Ctx) bind(name string, typ Value) Ctx {
 	x := c.fresh(name)
 	c.Locals = append(c.Locals[:n:n], Local{Name: name, Type: typ, ID: n})
 	c.Env = append(c.Env[:n:n], x)
+	if r := inRange(typ, x); r != nil {
+		c = c.assume(r, true)
+	}
 	return c
 }
 
@@ -291,9 +297,13 @@ func (c Ctx) check(e Expr, want Value) Term {
 			}
 			return TEnd{n.N == 1}
 		}
+		if isNum(want) {
+			literalFits(n, want)
+			return TLit{n.N}
+		}
 	}
-	if id, ok := e.(*Ident); ok && id.Name == "nil" && c.lookup("nil") < 0 && isSlice(want) {
-		return c.quote(c.zero(want)) // an empty slice
+	if id, ok := e.(*Ident); ok && id.Name == "nil" && c.lookup("nil") < 0 && lends(want) {
+		return c.quote(c.zero(want))
 	}
 	if id, ok := e.(*Ident); ok && id.Name == "nil" && c.lookup("nil") < 0 && isNilable(want) {
 		return c.quote(null(want))
@@ -430,13 +440,15 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 		switch e.Name {
 		case "any":
 			return TUniv{0}, VUniv{1}
-		case "int", "bool", "string", "byte", "error":
+		case "int", "bool", "string", "byte", "error", "uint", "int8", "int16", "int32", "uint8", "uint16", "uint32":
 			return TPrim{Op: e.Name}, VUniv{0}
+		case "int64", "uint64":
+			fail(e.At, "%s isn't supported, because on some machines an int has fewer bits than that", e.Name)
 		case "true", "false":
 			return TLit{e.Name == "true"}, vBool
 		case "Build":
 			fail(e.At, "write Build[A](n, func(i int) A { ... })")
-		case "len", "cap", "make", "append", "copy", "panic":
+		case "len", "cap", "make", "append", "copy", "panic", "delete":
 			fail(e.At, "%s has to be called right here, as in %s(...)", e.Name, e.Name)
 		case "nil":
 			fail(e.At, "nil has no type of its own, so it can only be used where a pointer is needed")
@@ -489,6 +501,15 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 
 	case *Num:
 		return TLit{e.N}, vInt
+
+	case *MapType:
+		return c.mapType(e)
+
+	case *MapLit:
+		return c.mapLit(e)
+
+	case *Ellipsis:
+		fail(e.At, "... only works at the end of the parameters of a trusted func, as ...any")
 
 	case *Slice:
 		t, l := c.typ(e.Elem)
@@ -561,8 +582,8 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 				fail(id.At, "len needs one argument")
 			}
 			xs, ty := c.peek(e.Args[0])
-			if s, ok := ty.(VPrim); !ok || s.Op != "[]" {
-				fail(e.Args[0].Pos(), "len needs a slice, but this has type %s", c.show(ty))
+			if s, ok := ty.(VPrim); !ok || s.Op != "[]" && s.Op != "map" {
+				fail(e.Args[0].Pos(), "len needs a slice or a map, but this has type %s", c.show(ty))
 			}
 			return TPrim{"len", []Term{xs}}, vInt
 		}
@@ -573,6 +594,10 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 			if id, ok := call.Fn.(*Ident); ok && call != e && c.lookup(id.Name) < 0 &&
 				(id.Name == "Path" || id.Name == "Transport" || id.Name == "CloseBox" || id.Name == "ByArithmetic" || id.Name == "PathFromConversion" || id.Name == "len") {
 				break // these are complete on their own
+			}
+			if id, ok := call.Fn.(*Ident); ok && call != e && c.Spec && !call.Bracket && c.lookup(id.Name) < 0 && c.Globals[id.Name] == nil &&
+				(id.Name == "old" || id.Name == "put" || id.Name == "delete") {
+				break // and so are these, in a contract
 			}
 			var these []argument
 			for _, a := range call.Args {
@@ -622,10 +647,15 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 					c.learn(g, vals[:g.Arity:g.Arity], eval(c.Env, fn))
 				}
 			case VPrim:
+				if f.Op == "map" && arg.bracket {
+					_, v := c.lookUp(eval(c.Env, fn), f, arg.Expr)
+					fn, ty = c.quote(v), f.Args[1]
+					continue
+				}
 				if f.Op != "[]" || !arg.bracket {
 					fail(arg.Pos(), "can't call a value of type %s", c.show(ty))
 				}
-				i := c.check(arg.Expr, vInt)
+				i := c.index(arg.Expr)
 				iv, xv := eval(c.Env, i), eval(c.Env, fn)
 				c.mustProve(arg.Pos(), "that this index isn't negative", prim("<=", VLit{int64(0)}, iv))
 				c.mustProve(arg.Pos(), "that this index is below the length", prim("<", iv, prim("len", xv)))
@@ -664,8 +694,12 @@ func (c Ctx) binary(e *Binary) (Term, Value) {
 		if id, ok := e.L.(*Ident); ok && id.Name == "nil" && c.lookup("nil") < 0 {
 			e = &Binary{e.At, e.Op, e.R, e.L}
 		}
+		if _, literal := e.L.(*Num); literal { // its type depends on the other side
+			e = &Binary{e.At, e.Op, e.R, e.L}
+		}
 		in := c
 		in.Need = vInt
+		in.Peek = isNil(e.R) && c.lookup("nil") < 0
 		l, ty := in.infer(e.L)
 		if t := c.sameTerm(ty, l, e.R); t != nil {
 			if e.Op == token.EQL {
@@ -687,7 +721,13 @@ func (c Ctx) binary(e *Binary) (Term, Value) {
 				return TIf{l, r, not}, vBool
 			}
 			return TIf{l, not, r}, vBool
-		} else if !ok || p.Op != "int" {
+		} else if isNum(ty) {
+			same := TPrim{"==", []Term{l, c.check(e.R, ty)}}
+			if e.Op == token.EQL {
+				return same, vBool
+			}
+			return TIf{same, TLit{false}, TLit{true}}, vBool
+		} else {
 			fail(e.Pos(), "a %s that gives a bool compares ints, bools, strings, errors or pointers, but this has type %s", e.Op, c.show(ty))
 		}
 	}
@@ -698,23 +738,20 @@ func (c Ctx) binary(e *Binary) (Term, Value) {
 			return TPrim{opaque + "join", []Term{l, c.check(e.R, ty)}}, ty
 		}
 	}
-	l, r := c.check(e.L, vInt), c.check(e.R, vInt)
-	op := func(op string, l, r Term) Term { return TPrim{op, []Term{l, r}} }
+	l, r, ty := c.numbers(e.L, e.R)
 	switch e.Op {
-	case token.LSS, token.LEQ, token.EQL:
-		return op(e.Op.String(), l, r), vBool
+	case token.LSS, token.LEQ:
+		return compare(e.Op.String(), l, r, ty), vBool
 	case token.GTR:
-		return op("<", r, l), vBool
+		return compare("<", r, l, ty), vBool
 	case token.GEQ:
-		return op("<=", r, l), vBool
-	case token.NEQ:
-		return TIf{op("==", l, r), TLit{false}, TLit{true}}, vBool
+		return compare("<=", r, l, ty), vBool
 	case token.QUO, token.REM:
 		zero := prim("==", eval(c.Env, r), VLit{int64(0)})
 		c.mustProve(e.R.Pos(), "that this divisor isn't zero", negate(zero))
-		return op(e.Op.String(), l, r), vInt
+		return arithmetic(e.Op, l, r, ty), ty
 	case token.ADD, token.SUB, token.MUL:
-		return op(e.Op.String(), l, r), vInt
+		return arithmetic(e.Op, l, r, ty), ty
 	}
 	fail(e.At, "the operator %s isn't supported yet", e.Op)
 	return nil, nil
@@ -741,16 +778,28 @@ func (c Ctx) special(e *Call) (Term, Value, bool) {
 			fail(e.Pos(), "%s has no result here, so it needs a line of its own", name)
 		}
 	}
+	if t, ty := c.specCall(e); t != nil {
+		return t, ty, true
+	}
 	id, ok := e.Fn.(*Ident)
 	if !ok || e.Bracket || len(e.Args) != 1 || c.lookup(id.Name) >= 0 {
 		return nil, nil, false
 	}
 	g := c.Globals[id.Name]
-	if g == nil && id.Name != "int" && id.Name != "string" || g != nil && (g.Decl == nil || g.Decl.Kind != "type" || len(g.Decl.TParams) > 0) {
+	if _, num := limits[id.Name]; g == nil && !num && id.Name != "string" || g != nil && (g.Decl == nil || g.Decl.Kind != "type" && (g.Decl.Kind != "trusted" || g.Decl.Sort != "type" || g.Decl.Result == nil) || len(g.Decl.TParams) > 0) {
 		return nil, nil, false
 	}
 	t, _ := c.typ(id)
 	ty := eval(c.Env, t)
+	if isNum(ty) {
+		return c.convert(e.Args[0], ty), ty, true
+	}
+	if p, ok := ty.(VPrim); ok && p.Op == "string" {
+		x, from := c.peek(e.Args[0]) // this copies the bytes
+		if equal(c.level(), from, prim("[]", VPrim{Op: "byte"})) {
+			return TPrim{opaque + "string", []Term{x}}, ty, true
+		}
+	}
 	return c.check(e.Args[0], ty), ty, true
 }
 
@@ -764,11 +813,14 @@ func (c Ctx) sameTerm(ty Value, l Term, r Expr) Term {
 		if isNil && isSlice(ty) {
 			fail(id.At, "the checker can't tell nil from an empty slice, so use len instead")
 		}
+		if isNil && isMap(ty) {
+			return TIf{TPrim{"made", []Term{l}}, TLit{false}, TLit{true}}
+		}
 	}
 	switch {
 	case prim && (p.Op == "string" || p.Op == "byte" || p.Op == "error"):
 	case prim && isNilable(ty) && (isNil || isPointer(ty)):
-	case c.Spec && prim && p.Op != "int" && p.Op != "bool" && !isPointer(ty):
+	case c.Spec && prim && !isNum(p) && p.Op != "bool" && !isPointer(ty):
 	case c.Spec && !prim:
 		if d, ok := ty.(VData); !ok || !d.D.Struct {
 			return nil
@@ -782,15 +834,22 @@ func (c Ctx) sameTerm(ty Value, l Term, r Expr) Term {
 // fieldwise says that two values are the same. For structs, that is about each field.
 func (c Ctx) fieldwise(ty Value, l, r Term) Term {
 	if p, ok := ty.(VPrim); ok {
-		switch p.Op {
-		case "int":
+		if isNum(p) {
 			return TPrim{"==", []Term{l, r}}
+		}
+		and := func(op string, rest Term) Term {
+			return TIf{TPrim{"==", []Term{TPrim{op, []Term{l}}, TPrim{op, []Term{r}}}}, rest, TLit{false}}
+		}
+		switch p.Op {
+		case "map":
+			made := func(m Term) Term { return TPrim{"made", []Term{m}} }
+			return TIf{TIf{made(l), made(r), TIf{made(r), TLit{false}, TLit{true}}}, and("len", TPrim{"alike", []Term{l, r, c.quote(p.Args[0]), c.quote(p.Args[1])}}), TLit{false}}
 		case "bool":
 			return TIf{l, r, TIf{r, TLit{false}, TLit{true}}}
 		case "sync.Mutex", "sync.RWMutex":
 			return TLit{true}
 		case "[]": // the prover doesn't know types, so the lengths help it
-			return TIf{TPrim{"==", []Term{TPrim{"len", []Term{l}}, TPrim{"len", []Term{r}}}}, TPrim{"same", []Term{l, r}}, TLit{false}}
+			return and("len", TPrim{"same", []Term{l, r}})
 		}
 	}
 	d, ok := ty.(VData)
@@ -965,14 +1024,36 @@ func show(names []string, v Value) string {
 			return "nil"
 		case v.Op == "len":
 			return "len(" + args[0] + ")"
-		case v.Op == "at":
+		case v.Op == "at" || v.Op == "get":
 			return args[0] + "[" + args[1] + "]"
+		case v.Op == "has":
+			return args[0] + " has " + args[1]
+		case v.Op == "made":
+			return args[0] + " isn't nil"
+		case v.Op == "map":
+			return "map[" + args[0] + "]" + args[1]
+		case v.Op == "none":
+			return "nil"
+		case v.Op == "empty":
+			return "map{}"
+		case v.Op == "put":
+			return "put(" + strings.Join(args[:3], ", ") + ")"
+		case v.Op == "del":
+			return "delete(" + strings.Join(args[:2], ", ") + ")"
+		case v.Op == "every":
+			f := v.Args[1].(VLam)
+			k, rest := under(f.Name, f.Body) // the rest is another func
+			return "every(" + args[0] + ", func(" + k + ", " + strings.TrimPrefix(rest, "func(") + ")"
+		case strings.HasPrefix(v.Op, cutTo):
+			return v.Op[len(cutTo):] + "(" + args[0] + ")"
+		case strings.HasPrefix(v.Op, "u") && len(args) == 2:
+			return args[0] + " " + v.Op[1:] + " " + args[1]
 		case len(args) == 0:
 			return v.Op
 		case v.Op == "+" && strings.HasPrefix(args[1], "-"):
 			return args[0] + " - " + args[1][1:]
 		}
-		if v.Op == "same" {
+		if v.Op == "same" || v.Op == "alike" {
 			return args[0] + " == " + args[1]
 		}
 		return args[0] + " " + v.Op + " " + args[1]

@@ -464,11 +464,16 @@ func (c Ctx) typeText(v Value) (string, bool) {
 			s, ok := c.typeText(v.Args[0])
 			return "[]" + s, ok
 		}
+		if v.Op == "map" {
+			k, ok1 := c.typeText(v.Args[0])
+			s, ok2 := c.typeText(v.Args[1])
+			return "map[" + k + "]" + s, ok1 && ok2
+		}
 		if v.Op == "*" {
 			s, ok := c.typeText(v.Args[0])
 			return "*" + s, ok
 		}
-		return v.Op, (v.Op == "int" || v.Op == "bool") && c.lookup(v.Op) < 0
+		return v.Op, (isNum(v) || v.Op == "bool" || v.Op == "string" || v.Op == "byte" || v.Op == "error") && c.lookup(v.Op) < 0
 	case VData:
 		if c.lookup(v.D.Name) >= 0 {
 			return "", false
