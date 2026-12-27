@@ -32,6 +32,8 @@ func (c Ctx) hoists(e Expr) bool {
 		return any(e.List...)
 	case *Sel:
 		return any(e.X)
+	case *Recv:
+		return true
 	case *Not:
 		return any(e.X)
 	case *Deref:
@@ -60,6 +62,9 @@ func (c Ctx) hoists(e Expr) bool {
 		if f, ok := e.Fn.(*Call); ok && any(f) {
 			return true
 		}
+		if call, _ := c.makesChan(e); call != nil {
+			return true
+		}
 		if c.builtinCall(e, "make") != nil {
 			return any(e.Args[1:]...)
 		}
@@ -83,6 +88,16 @@ func (c Ctx) hoist(e Expr, top bool, then func(Ctx, Expr) Term) Term {
 		return c.hoistAll(e.List, func(c Ctx, es []Expr) Term { return then(c, &Tuple{es}) })
 	case *Sel:
 		return c.hoist(e.X, false, func(c Ctx, x Expr) Term { return then(c, &Sel{x, e.At, e.Name}) })
+	case *Recv:
+		return c.hoist(e.X, false, func(c Ctx, x Expr) Term {
+			e := &Recv{At: e.At, X: x, Range: e.Range, Leaves: e.Leaves}
+			if top {
+				return then(c, e)
+			}
+			return c.receiveOne(e, func(c Ctx, t Term, ty Value) Term {
+				return then(c, &Known{e.At, eval(c.Env, t), ty})
+			})
+		})
 	case *Not:
 		return c.hoist(e.X, false, func(c Ctx, x Expr) Term { return then(c, &Not{e.At, x}) })
 	case *Deref:
@@ -136,6 +151,11 @@ func (c Ctx) hoist(e Expr, top bool, then func(Ctx, Expr) Term) Term {
 		}
 		return c.hoistAll(e.Args, func(c Ctx, args []Expr) Term {
 			e := &Call{e.Fn, args, e.Bracket, e.End}
+			if call, ty := c.makesChan(e); call != nil && !top {
+				return c.makeChan(call, ty, func(c Ctx, t Term, ty Value) Term {
+					return then(c, &Known{e.Pos(), eval(c.Env, t), ty})
+				})
+			}
 			if c.builtinCall(e, "cap") != nil {
 				return c.capCall(e, then)
 			}

@@ -275,6 +275,19 @@ type randomPrograms struct {
 	stmt   func(r *rand.Rand, none string) string
 }
 
+// each calls f with 0 up to n, on a few threads.
+func each(n int, f func(i int)) {
+	var wg sync.WaitGroup
+	for part := range 4 {
+		wg.Go(func() {
+			for i := part; i < n; i += 4 {
+				f(i)
+			}
+		})
+	}
+	wg.Wait()
+}
+
 // run writes programs and runs them. The checker must never prove something else than
 // what happens.
 func (p randomPrograms) run(t *testing.T, programs int) {
@@ -285,24 +298,13 @@ func (p randomPrograms) run(t *testing.T, programs int) {
 	}
 	look := p.look
 	bodies, ends := make([]string, programs), make([]string, programs)
-	each := func(f func(i int)) {
-		var wg sync.WaitGroup
-		for part := range 4 {
-			wg.Go(func() {
-				for i := part; i < programs; i += 4 {
-					f(i)
-				}
-			})
-		}
-		wg.Wait()
-	}
 	results := "(" + strings.Repeat("int, ", len(look)-1) + "int) "
 	check := func(body, end, ensures string) error {
 		_, _, err := process("t.cube", []byte(p.header+"checked func F() "+results+ensures+" { "+body+"return "+end+" }"))
 		return err
 	}
 	none := strings.Repeat("0, ", len(look)-1) + "0"
-	each(func(i int) {
+	each(programs, func(i int) {
 		r := rand.New(rand.NewPCG(uint64(i+seed), 9))
 		// Keep what the checker accepts.
 		body := p.start
@@ -344,7 +346,7 @@ func (p randomPrograms) run(t *testing.T, programs int) {
 	}
 	lines := strings.Split(string(printed), "\n")
 	var proved, asked atomic.Int64
-	each(func(i int) {
+	each(programs, func(i int) {
 		for k, n := range strings.Fields(lines[i]) {
 			if strings.Split(ends[i], ", ")[k] == "0" {
 				continue

@@ -33,6 +33,10 @@ func TestRoutines(t *testing.T) {
 		"written before":          `checked func F(p *Account) preserves owns(p) ensures p.Balance == 2 { p.Balance = 1; var wg sync.WaitGroup; wg.Go(func() { p.Balance++ }); wg.Wait() }`,
 		"wait for nothing":        `checked func F() { var wg sync.WaitGroup; wg.Wait() }`,
 		"never ends":              `checked func F(p *Account) requires owns(p) ensures owns(p) && p.Balance == 7 { var wg sync.WaitGroup; wg.Go(func() { for { p.Balance = 1 } }); wg.Wait() }`,
+		"many readers":            `checked func F(p *Account, n int) preserves owns(p) ensures p.Balance == 1 { var wg sync.WaitGroup; for i := 0; i < n; i++ { wg.Go(func() { x := Peek(p) }) }; wg.Wait(); p.Balance = 1 }`,
+		"many with their own":     `checked func F(n int) { var wg sync.WaitGroup; for i := 0; i < n; i++ { p := &Account{i}; wg.Go(func() { p.Balance = 1 }) }; wg.Wait() }`,
+		"a goroutine waits":       `checked func F(p, q *Account) requires owns(p) && owns(q) { var wg sync.WaitGroup; wg.Go(func() { p.Balance = 1 }); go func() { wg.Wait(); p.Balance++; assert p.Balance == 2 }(); q.Balance = 1 }`,
+		"a goroutine waits, back": `checked func F(p *Account) preserves owns(p) ensures p.Balance == 2 { var wg sync.WaitGroup; var out sync.WaitGroup; wg.Go(func() { p.Balance = 1 }); out.Go(func() { wg.Wait(); p.Balance++ }); out.Wait() }`,
 		"wait on both paths":      `checked func F(p *Account, b bool) preserves owns(p) { var wg sync.WaitGroup; wg.Go(func() { p.Balance = 1 }); if b { wg.Wait(); return }; wg.Wait() }`,
 	} {
 		if err := goCheck(racing + src); err != nil && !unused(err) {
@@ -80,8 +84,16 @@ func TestRoutinesReject(t *testing.T) {
 		"borrowed after go":      {`checked func F(p *Account) requires reads(p) { go Peek(p) }`, "only borrowed"},
 		"returned while read":    {`checked func F(p *Account) preserves owns(p) { go Peek(p) }`, "may still be reading"},
 		"inner go keeps reading": {`checked func F(p *Account) preserves owns(p) { ` + wg + `wg.Go(func() { go Peek(p) }); wg.Wait() }`, ""},
-		"start in a loop":        {`checked func F(p *Account, n int) preserves owns(p) { ` + wg + `for i := 0; i < n; i++ { wg.Go(func() { x := 1 }) }; wg.Wait() }`, "same round"},
-		"wait in a loop":         {`checked func F(p *Account, n int) preserves owns(p) { ` + wg + `wg.Go(func() { p.Balance = 1 }); for i := 0; i < n; i++ { wg.Wait(); p.Balance = 2 }; wg.Wait() }`, "same round"},
+		"a group in the loop":    {`checked func F(p *Account, n int) preserves owns(p) { for i := 0; i < n; i++ { ` + wg + `wg.Go(func() { x := 1 }) } }`, "same round"},
+		"many write":             {`checked func F(p *Account, n int) preserves owns(p) { ` + wg + `for i := 0; i < n; i++ { wg.Go(func() { p.Balance = 1 }) }; wg.Wait() }`, "possible race"},
+		"many read, one writes":  {`checked func F(p *Account, n int) preserves owns(p) { ` + wg + `for i := 0; i < n; i++ { p.Balance = 1; wg.Go(func() { x := Peek(p) }) }; wg.Wait() }`, "still be reading"},
+		"write before all end":   {`checked func F(p *Account, n int) preserves owns(p) { ` + wg + `for i := 0; i < n; i++ { wg.Go(func() { x := Peek(p) }) }; p.Balance = 1; wg.Wait() }`, "still be reading"},
+		"write after break":      {`checked func F(p *Account, n int) preserves owns(p) { ` + wg + `for i := 0; i < n; i++ { wg.Go(func() { x := Peek(p) }); if i == 3 { break } }; p.Balance = 1; wg.Wait() }`, "still be reading"},
+		"many never waited for":  {`checked func F(p *Account, n int) requires owns(p) { ` + wg + `for i := 0; i < n; i++ { wg.Go(func() { x := Peek(p) }) } }`, "may still be running"},
+		"wait in a loop":         {`checked func F(p *Account, n int) preserves owns(p) { ` + wg + `wg.Go(func() { p.Balance = 1 }); for i := 0; i < n; i++ { wg.Wait(); p.Balance = 2 }; wg.Wait() }`, "only be done once"},
+		"wait by a goroutine":    {`checked func F(p *Account) requires owns(p) { ` + wg + `wg.Go(func() { p.Balance = 1 }); go func() { wg.Wait() }(); p.Balance = 2 }`, "possible race"},
+		"wait by both":           {`checked func F(p *Account) requires owns(p) { ` + wg + `wg.Go(func() { p.Balance = 1 }); go func() { wg.Wait(); p.Balance = 2 }(); wg.Wait() }`, "nobody else can use it"},
+		"start after a waiter":   {`checked func F(p *Account) requires owns(p) { ` + wg + `go func() { wg.Wait() }(); wg.Go(func() { p.Balance = 1 }) }`, "nobody else can use it"},
 		"closed inside":          {`checked func F(p *Account) preserves owns(p) { ` + wg + `wg.Go(func() { Close(p) }); wg.Wait() }`, "Close took p"},
 
 		// Knowing too much

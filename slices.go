@@ -169,7 +169,7 @@ func (c Ctx) zero(ty Value) Value {
 			return VLit{""}
 		case "[]":
 			return VPrim{"build", []Value{VLit{int64(0)}, VLam{"i", func(Value) Value { return prim("zero", t.Args[0]) }}}}
-		case "*", "error":
+		case "*", "error", "chan", "<-chan", "chan<-":
 			return null(ty)
 		case "sync.Mutex", "sync.RWMutex":
 			return VPrim{Op: "unlocked"}
@@ -201,6 +201,12 @@ func (c Ctx) zero(ty Value) Value {
 
 // makeSlice handles make([]T, n), make([]T, n, room) and make(map[K]V).
 func (c Ctx) makeSlice(e *Call) (Term, Value) {
+	if call, _ := c.makesChan(e); call != nil {
+		if c.Spec || !c.Owner {
+			fail(e.Pos(), "only a checked func can make a channel, and only in its body")
+		}
+		fail(e.Pos(), "give this channel a name first: ch := make(...)")
+	}
 	const how = "write make([]T, length), make([]T, length, capacity) or make(map[K]V)"
 	if len(e.Args) == 0 {
 		fail(e.Pos(), how)
@@ -468,7 +474,8 @@ func (c Ctx) borrows(fn Expr, k int) string {
 		if g == nil || g.Decl == nil || k >= len(g.Decl.Params) {
 			return ""
 		}
-		if _, pointer := g.Decl.Params[k].Type.(*Deref); pointer {
+		switch g.Decl.Params[k].Type.(type) {
+		case *Deref, *ChanType: // that is about memory, and not about a variable
 			return ""
 		}
 		return borrowed(g.Decl, g.Decl.Params[k].Name)

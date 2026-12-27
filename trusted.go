@@ -242,7 +242,7 @@ func answer(name string, arity int, args []Value) Value {
 // isNilable reports whether a type has the value nil that == can look for.
 func isNilable(ty Value) bool {
 	p, ok := ty.(VPrim)
-	return ok && (p.Op == "*" || p.Op == "error" || strings.HasPrefix(p.Op, opaque))
+	return ok && (p.Op == "*" || isChan(ty) || p.Op == "error" || strings.HasPrefix(p.Op, opaque))
 }
 
 // qualified recognises errors.Is and time.Time, if they are declared as trusted.
