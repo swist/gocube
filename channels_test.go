@@ -111,6 +111,8 @@ func TestChannelsReject(t *testing.T) {
 		"send next to a closer":    {`checked func F() { ch := make(chan int); go func() { close(ch) }(); ch <- 1 }`, "may close it at any time"},
 		"two closers":              {`checked func F() { ch := make(chan int); go Finish(ch); go Finish(ch) }`, "may close it at any time"},
 		"workers that close":       {`checked func F() { ch := make(chan int); for range 3 { go Finish(ch) } }`, "may close it at any time"},
+		"workers with workers":     {`checked func F() { ch := make(chan int, 9); ` + wg + `for range 2 { wg.Go(func() { go Emit(ch, 1) }) }; wg.Wait(); close(ch) }`, "leaves another goroutine running"},
+		"readers with readers":     {`checked func F(p *Account) requires owns(p) { ` + wg + `for range 2 { wg.Go(func() { go Peek(p) }) }; wg.Wait(); p.Balance = 1 }`, "leaves another goroutine running"},
 		"no wait before close":     {`checked func F() { ch := make(chan int); ` + wg + `wg.Go(func() { ch <- 1 }); go func() { close(ch); wg.Wait() }() }`, "may still send on ch"},
 		"the wrong group":          {`checked func F() { ch := make(chan int); var a sync.WaitGroup; var b sync.WaitGroup; a.Go(func() { ch <- 1 }); go func() { b.Wait(); close(ch) }(); a.Wait() }`, "may still send on ch"},
 		"loan kept by go":          {`checked func F(ch chan int) requires sends(ch) { go Emit(ch, 1) }`, "nobody sends on ch any more"},
@@ -321,7 +323,7 @@ func chanStmt(r *rand.Rand, depth, seed int) string {
 		}
 		return s
 	}
-	kinds := 21
+	kinds := 22
 	if depth > 0 {
 		kinds = 14
 	}
@@ -367,6 +369,8 @@ func chanStmt(r *rand.Rand, depth, seed int) string {
 		return "wg.Wait()"
 	case 19:
 		return "go func() { wg.Wait(); " + inner() + " }()"
+	case 20:
+		return "for range 2 { wg.Go(func() { go func() { " + inner() + " }() }) }"
 	}
 	return "for range 2 { " + inner() + " }"
 }

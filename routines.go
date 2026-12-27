@@ -218,6 +218,12 @@ func (c Ctx) start(at token.Pos, body *Block, literal, waited bool) (Ctx, *routi
 				}
 				r.leaves = "it leaves " + c2.show(m.Ptr) + " locked"
 			}
+			// Wait notices this too, but not if there are many of these.
+			for _, before := range c.Held {
+				if m.ID == before.ID && len(m.Readers) > len(before.Readers) {
+					r.leaves = "it leaves another goroutine running, which " + map[bool]string{false: "reads ", true: "sends on "}[isOpen(m.Type)] + c2.show(m.Ptr)
+				}
+			}
 		}
 		return done
 	})
