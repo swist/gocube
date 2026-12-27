@@ -339,7 +339,7 @@ func (c Ctx) checkFunc(ps []Param, result Expr, body *Block, want Value, at toke
 		}
 		c.Literal = c.level()
 		c.Body = body
-		c.Memory = Memory{Later: c.Owner || c.Later} // by the time it runs, the memory may be different
+		c.Memory = Memory{Later: c.Owner || c.Later, Ends: c.ends()} // by the time it runs, the memory may be different
 		c.Assigned = maps.Clone(c.Assigned)
 		var params []Param // some of these belong to the code around it, which does no harm
 		for _, l := range c.Locals {
@@ -423,6 +423,7 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 			if isMutex(c.Locals[i].Type) {
 				fail(e.At, "a mutex isn't a value, so it can't be used here")
 			}
+			c.leaks(e, c.Env[i], c.Locals[i].Type)
 			return TVar{len(c.Locals) - 1 - i}, c.Locals[i].Type
 		}
 		if c.Pure && (e.Name == "any" || e.Name == "Interval" || e.Name == "Path" || e.Name == "Transport" || e.Name == "CloseBox" || e.Name == "ByArithmetic" || e.Name == "PathFromConversion") {
@@ -458,7 +459,7 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 			fail(e.At, "%s has to be called right here, as in %s(...)", e.Name, e.Name)
 		case "nil":
 			fail(e.At, "nil has no type of its own, so it can only be used where a pointer is needed")
-		case "owns", "reads", "sends", "shared", "old":
+		case "owns", "reads", "sends", "receives", "shared", "old", "owed", "coming", "drained":
 			fail(e.At, "%s needs one argument, as in %s(p)", e.Name, e.Name)
 		case "Interval":
 			fail(e.At, "Interval is only allowed as the type of a parameter")
@@ -718,6 +719,7 @@ func (c Ctx) binary(e *Binary) (Term, Value) {
 		if _, literal := e.L.(*Num); literal { // its type depends on the other side
 			e = &Binary{e.At, e.Op, e.R, e.L}
 		}
+		e = &Binary{e.At, e.Op, c.named(e.L), c.named(e.R)}
 		in := c
 		in.Need = vInt
 		in.Peek = isNil(e.R) && c.lookup("nil") < 0
@@ -753,6 +755,7 @@ func (c Ctx) binary(e *Binary) (Term, Value) {
 		}
 	}
 	if e.Op == token.ADD {
+		e = &Binary{e.At, e.Op, c.named(e.L), c.named(e.R)}
 		in := c
 		in.Need = vInt
 		if l, ty := in.infer(e.L); equal(c.level(), ty, VPrim{Op: "string"}) {
@@ -1043,6 +1046,12 @@ func show(names []string, v Value) string {
 			return v.Op + args[0]
 		case v.Op == "nil":
 			return "nil"
+		case v.Op == "<-":
+			return "<-" + args[0]
+		case v.Op == "coming":
+			return "the receiving end of a chan " + args[0]
+		case v.Op == "drained":
+			return "drained(" + args[0] + ")"
 		case v.Op == "open":
 			return "an open chan " + args[0]
 		case v.Op == "chan" || v.Op == "<-chan" || v.Op == "chan<-":

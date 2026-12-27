@@ -7,6 +7,7 @@ package digest
 
 import (
 	"context"
+	"fmt"
 	"sync"
 )
 
@@ -34,8 +35,9 @@ import (
 		close(files) // only now, because no worker can still be sending
 	}()
 
-	sums := map[string]string{}
+	sums, got := map[string]string{}, 0
 	for f := range files {
+		got++
 		if f.Err != nil {
 			return nil, f.Err
 		}
@@ -43,6 +45,9 @@ import (
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if got != len(paths) { // no promise says that they all come, because ctx may stop it
+		return nil, fmt.Errorf("%d of %d files went missing", len(paths)-got, len(paths))
 	}
 	return sums, nil
 }

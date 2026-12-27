@@ -1,11 +1,16 @@
 package digest
 
-import "context"
+import (
+	"context"
+	"fmt"
+)
 
 // What the proofs believe about code that nobody checked.
 
 trusted type context.Context
 trusted func (ctx context.Context) Done() <-chan struct{}
 trusted func (ctx context.Context) Err() error
+
+trusted func fmt.Errorf(format string, args ...any) error
 
 trusted func sumFile(path string) (string, error)

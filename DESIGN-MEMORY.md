@@ -1,6 +1,6 @@
 # Memory and goroutines
 
-How checked code deals with memory that changes. Lessons 10 to 15 work today. **Everything under "Later" is a plan, and its syntax isn't settled.**
+How checked code deals with memory that changes. Lessons 10 to 16 work today. **Everything under "Later" is a plan, and its syntax isn't settled.**
 
 ## The shape
 
@@ -74,9 +74,18 @@ How checked code deals with memory that changes. Lessons 10 to 15 work today. **
 - **In a goroutine, new memory may be something that the code around it had.** So nothing says that the two differ, unless the goroutine has used the old one itself.
 - **Goroutines from a loop are kept as one that stands for many.** The loop is checked once more with these already running. What they leave behind isn't known, only that they are done.
 
+## Choices made for counts
+
+- **Two counts that go down, one for each end.** They need no word for the total, and a worker's promise is short: `owed(out) == coming(todo)`.
+- **Only a channel with a promise has them.** Others stay as they were, and receiving from them needs no right. The price is that the two kinds don't mix: a channel with a promise can only go where a contract says who receives.
+- **The promise is one number, made before anybody else has the channel.** Everyone may rely on it from then on, because `close` has to prove it.
+- **A goroutine's share is taken off when it starts**, although it hasn't done anything yet. Nobody can use a count for anything final while somebody else has a part of that end. So a loop that starts workers only needs an ordinary invariant, and nothing has to be added up at `Wait`.
+- **That something is drained needs somebody who saw it.** With no workers at all, nobody did. So the checker keeps track of whether a loop has surely started one.
+- **It all counts what happens if the channel is closed.** That it will be isn't part of the promise.
+
 ## Later
 
-**What a channel says about all its values.** At least a count, so that `for range n { job := <-out }` needs no `ok`. Also a `done` channel that gives memory back when it is closed.
+**What a channel says about all its values.** The count is there now. The next step is which values they are, for example all of `nums`, in any order. Also a `done` channel that gives memory back when it is closed.
 
 **A `WaitGroup` that is passed on**, and one goroutine per element. The first needs a contract for what a group still owes, and the second needs to split a slice.
 

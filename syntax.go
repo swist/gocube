@@ -816,6 +816,9 @@ func (p *parser) stmt() Stmt {
 	if s := p.assertion(); s != nil {
 		return s
 	}
+	if s := p.promise(); s != nil {
+		return s
+	}
 	if !p.assigns() {
 		return p.store()
 	}

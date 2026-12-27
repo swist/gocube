@@ -401,7 +401,7 @@ func (c Ctx) escaped(id *Ident, declared token.Pos) (found token.Pos) {
 			}
 		case *StructLit: // not the names of the fields
 			each(n.Values)
-		case *Assert, *Var: // erased, and a declaration
+		case *Assert, *Promise, *Var: // erased, and a declaration
 		case *For: // without what is erased
 			walk(n.Init)
 			walk(n.Cond)

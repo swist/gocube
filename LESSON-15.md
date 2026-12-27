@@ -12,18 +12,18 @@ go run . build ./digest && go test -race ./digest
 **A send hands over what a pointer points to.** From then on it belongs to whoever receives it:
 
 ```
-digest.cube:72:4: possible race: can't prove that f may be written to here
-    f was sent away on line 71, so whoever receives it may be using it
+digest.cube:77:4: possible race: can't prove that f may be written to here
+    f was sent away on line 76, so whoever receives it may be using it
 ```
 
 **Sending and closing need a right.** In Go, a send on a closed channel crashes the program, and so does a second `close`. Whoever makes a channel gets the right to close it, once. It can be lent to goroutines that only send. Leave out `wg.Wait()` before the `close`:
 
 ```
-digest.cube:30:3: possible panic: can't close files here
-    the goroutine started on line 27 may still send on files. Wait for it first
+digest.cube:31:3: possible panic: can't close files here
+    the goroutine started on line 28 may still send on files. Wait for it first
 ```
 
-Receiving needs no right.
+Receiving needs no right, unless somebody counts what comes. That is [lesson 16](LESSON-16.md).
 
 ## What you write
 
@@ -81,7 +81,7 @@ A channel's type can't say how many values come, in which order, or which were s
 case files <- &File{Path: path}: // forgets the checksum
 ```
 
-Only the test in `digest_test.go` finds that. Compare lesson 11, where `ParallelSum` is proved equal to the simple version. There, each goroutine had its own memory, and the checker knew all of it. Through a channel, it forgets.
+Only the test in `digest_test.go` finds that. If a worker sends too little, `digest` returns an error, but it only notices when it runs. [Lesson 16](LESSON-16.md) proves how many come, for channels where that is known from the start. Compare lesson 11, where `ParallelSum` is proved equal to the simple version. There, each goroutine had its own memory, and the checker knew all of it. Through a channel, it forgets.
 
 The other design describes the whole conversation: first a path, then an answer, and after that a close. Papers call it session types, or protocols. It can prove that nothing is lost. But then you write that protocol down for each channel, and prove at each send how far along you are. With several workers, whose order nobody knows, you also need a way to add up what each of them did.
 
@@ -118,7 +118,7 @@ can't prove that nil may be read here
     the receive on line 13 gives nil if the channel is closed. To rule that out, use v, ok := <-ch and look at ok
 ```
 
-A closed channel gives zero values, and the reason why it isn't closed yet is the count from the first point. So you write an `ok` that is always true.
+A closed channel gives zero values, and the reason why it isn't closed yet is the count from the first point. So you write an `ok` that is always true, or you prove the count, as in [lesson 16](LESSON-16.md).
 
 It's easy to be wrong about that, though. The same loop over `files` in `digest` would be a real bug: after a cancel, the workers stop early, `files` is closed, and the program crashes on a nil pointer.
 
