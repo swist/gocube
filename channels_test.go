@@ -38,6 +38,7 @@ func TestChannels(t *testing.T) {
 		"assign to old":           `checked func F(in <-chan int) int { x := 1; ok := true; x, ok = <-in; if ok { return x }; return 0 }`,
 		"zero when closed":        `checked func F(in <-chan int) int ensures 0 <= result { x, ok := <-in; if ok { return 0 }; return x }`,
 		"own what comes":          `checked func F(in <-chan *Job) int ensures 0 <= result { j, ok := <-in; if !ok { return 0 }; j.N = 3; return j.N }`,
+		"send on what comes":      `checked func F(in <-chan *Job, out chan<- *Job) requires sends(out) { if j, ok := <-in; ok { j.N = 1; out <- j } }`,
 		"look at nil":             `checked func F(in <-chan *Job) int ensures 0 <= result { j := <-in; if j == nil { return 0 }; return j.N }`,
 		"what the type requires":  `checked func F(in <-chan Span) { for s := range in { assert s.Lo < s.Hi } }`,
 		"zero isn't allowed":      `checked func F(in <-chan Span) int { s, ok := <-in; if ok { return s.Hi }; return 0 }`,

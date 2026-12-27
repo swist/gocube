@@ -98,7 +98,7 @@ func (c Ctx) stmt(list []Stmt, then func(Ctx) Term) Term {
 						in.replace(b.Level, VLit{true}).assume(cv, true).inner().stmts(s.Then.List, out),
 						in.replace(b.Level, VLit{false}).assume(cv, false).inner().stmts(s.Else, out)}
 				}
-				if is, ok := cv.(VLit); ok && c.Twice { // the other branch never runs
+				if is, ok := cv.(VLit); ok && in.Twice { // the other branch never runs
 					return in.assume(cv, is.V == true).sharpen().inner().stmts(map[bool][]Stmt{true: s.Then.List, false: s.Else}[is.V == true], out)
 				}
 				return TIf{cond,
