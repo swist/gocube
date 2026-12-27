@@ -35,9 +35,10 @@ package main
 // In the list of what is held, a channel is a cell like any other, with nothing in it.
 //
 // Not covered: which values arrive, in which order, and whether anybody is there to
-// receive them. A program that hangs is accepted.
+// receive them. The last one is in hangs.go.
 
 import (
+	"fmt"
 	"go/token"
 	"slices"
 )
@@ -54,14 +55,16 @@ type (
 		// In a range. It only ends when the channel is closed, or if something in its body
 		// leaves the loop.
 		Range, Leaves bool
+		Chosen        bool // in a select, which does the waiting
 	}
 	EmptyStruct struct { // struct{}, or its value struct{}{}
 		At    token.Pos
 		Value bool
 	}
 	Send struct { // Ch <- X
-		At    token.Pos
-		Ch, X Expr
+		At     token.Pos
+		Ch, X  Expr
+		Chosen bool // in a select, which does the waiting
 	}
 	Select struct {
 		At    token.Pos
@@ -181,15 +184,23 @@ func (c Ctx) makeChan(e *Call, ty Value, then func(Ctx, Term, Value) Term) Term 
 	if len(e.Args) > 2 {
 		fail(e.Pos(), "write make(chan T) or make(chan T, capacity)")
 	}
+	c.Room = nil
 	if len(e.Args) == 2 {
 		room := eval(c.Env, c.index(e.Args[1]))
 		c.mustProve(e.Args[1].Pos(), "that this capacity isn't negative", prim("<=", VLit{int64(0)}, room))
+		c.Room = room
 	}
 	out := c.hidden("a new channel", ty)
 	ch, open := out.Env[c.level()], openChan(ty)
 	out = out.unlikeHeld(ch, ty, open)
 	out = out.hold(cell{Ptr: ch, Val: uncounted, Type: open})
 	out.Made = ch
+	name := fmt.Sprint("@", e.Pos())
+	out = out.nameChan(ch, name)
+	out.Duties = append(out.Duties[:len(out.Duties):len(out.Duties)], ch)
+	if out.logging() {
+		out.Thread.log.made = append(out.Thread.log.made, name)
+	}
 	return then(out, out.quote(ch), ty)
 }
 
@@ -227,7 +238,7 @@ func (c Ctx) inValue(ty, v Value) Ctx {
 }
 
 // handOver takes what comes with v from the sender.
-func (c Ctx) handOver(at token.Pos, v, ty Value) Ctx {
+func (c Ctx) handOver(at token.Pos, v, ty Value, by string) Ctx {
 	es := c.carries(at, ty)
 	if len(es) == 0 {
 		return c
@@ -240,6 +251,7 @@ func (c Ctx) handOver(at token.Pos, v, ty Value) Ctx {
 	}
 	before := len(c.Gone)
 	f := c.inValue(ty, v)
+	f.Via = by
 	f = f.take(es, at, "what this send hands over", "", nil)
 	f.Gone = slices.Clone(f.Gone)
 	for i := before; i < len(f.Gone); i++ {
@@ -315,8 +327,11 @@ func (c Ctx) send(s *Send, next func(Ctx) Term) Term {
 			return c.effect(x, elem, func(c Ctx, t Term, _ Value) Term {
 				i := c.stillOpen(on.Pos(), ch, ty)
 				c.used(c.Held[i], false)
+				if !s.Chosen {
+					c.waitsFor(s.At, c.sending(ch))
+				}
 				c = c.minus(i)
-				return next(c.handOver(x.Pos(), eval(c.Env, t), elem))
+				return next(c.handOver(x.Pos(), eval(c.Env, t), elem, c.nameOf(ch)))
 			})
 		})
 	})
@@ -372,6 +387,9 @@ func (c Ctx) receive(e *Recv, comma bool, then func(c Ctx, v, ty, ok Value) Term
 	ch, elem := eval(c.Env, t), ty.(VPrim).Args[0]
 	es := c.carries(e.At, elem)
 	if p, ok := ch.(VPrim); ok && p.Op == "nil" {
+		if !e.Chosen {
+			c.waitsFor(e.At)
+		}
 		return done // it waits for ever, so nothing after this runs
 	}
 
@@ -388,6 +406,9 @@ func (c Ctx) receive(e *Recv, comma bool, then func(c Ctx, v, ty, ok Value) Term
 		*c.Drains = append(*c.Drains, gone{ptr: ch, at: e.At})
 	}
 
+	if !e.Chosen {
+		c.waitsFor(e.At, c.receiving(ch))
+	}
 	count := c.receivesFrom(e.X.Pos(), ch) // before the zero value, because that doesn't count
 	sent := c.hidden("the value from "+c.show(ch), elem)
 	v := sent.Env[c.level()]
@@ -411,6 +432,8 @@ func (c Ctx) receive(e *Recv, comma bool, then func(c Ctx, v, ty, ok Value) Term
 		if !comma && shut.proves(VLit{false}) {
 			return done // more must be coming, so it isn't closed
 		}
+	} else {
+		shut = shut.assume(drained(ch), true)
 	}
 	shut.Shut = append(c.Shut[:len(c.Shut):len(c.Shut)], e.At)
 	if zero == nil {
@@ -501,17 +524,18 @@ func (c Ctx) selects(s *Select, next func(Ctx) Term) Term {
 		}
 	}
 	return c.hoistAll(es, func(c Ctx, es []Expr) Term {
+		c.selectWaits(s, es)
 		for _, k := range s.Cases {
 			var do []Stmt
 			switch d := k.Do.(type) {
 			case *Send:
-				do, es = []Stmt{&Send{d.At, es[0], es[1]}}, es[2:]
+				do, es = []Stmt{&Send{d.At, es[0], es[1], true}}, es[2:]
 			case *Do:
-				do, es = []Stmt{&Do{&Recv{At: d.Call.Pos(), X: es[0]}}}, es[1:]
+				do, es = []Stmt{&Do{&Recv{At: d.Call.Pos(), X: es[0], Chosen: true}}}, es[1:]
 			case *Assign:
-				do, es = []Stmt{&Assign{d.At, d.Define, d.Names, []Expr{&Recv{At: d.Values[0].Pos(), X: es[0]}}}}, es[1:]
+				do, es = []Stmt{&Assign{d.At, d.Define, d.Names, []Expr{&Recv{At: d.Values[0].Pos(), X: es[0], Chosen: true}}}}, es[1:]
 			case *Store:
-				do, es = []Stmt{&Store{d.At, d.Place, &Recv{At: d.Value.Pos(), X: es[0]}}}, es[1:]
+				do, es = []Stmt{&Store{d.At, d.Place, &Recv{At: d.Value.Pos(), X: es[0], Chosen: true}}}, es[1:]
 			}
 			out := func(c2 Ctx) Term { return next(c2.leave(c)) }
 			in := c.inner()
@@ -545,4 +569,32 @@ func (c Ctx) neverClosed(at token.Pos, r *routine) {
 			}
 		}
 	}
+}
+
+// selectWaits notes what a select waits for, unless it has a default. es has the channels
+// and values of its cases.
+func (c Ctx) selectWaits(s *Select, es []Expr) {
+	w := &wait{at: s.At, pick: true}
+	for i, k := range s.Cases {
+		if k.Do == nil {
+			return
+		}
+		t, _ := c.infer(c.named(es[0]))
+		ch := eval(c.Env, t)
+		_, sends := k.Do.(*Send)
+		es = es[1:]
+		if sends {
+			es = es[1:]
+		}
+		if isNilChan(ch) {
+			continue
+		}
+		o := c.receiving(ch)
+		if sends {
+			o = c.sending(ch)
+		}
+		o.index = i
+		w.on = append(w.on, o)
+	}
+	c.noteWait(w)
 }

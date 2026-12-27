@@ -65,6 +65,7 @@ type Checker struct {
 	Grows    map[string]bool      // the names of fields that are appended to, or that hold a map that is written to
 	Replaced map[string]bool      // the names of fields that are assigned to
 	Answers  map[asked][]Fact     // what was proved or not before
+	Logs     map[string]*funcLog  // who waits for what, see hangs.go
 	Bodies   []func()             // the bodies of checked funcs, which may use each other
 }
 
@@ -320,7 +321,11 @@ func (c Ctx) check(e Expr, want Value) Term {
 		}
 	}
 	c.Need = want
-	t, got := c.infer(e)
+	in := c
+	if _, ok := e.(*Ident); ok && isChan(want) && !receivable(want) {
+		in.Named = true // nobody can receive from it there
+	}
+	t, got := in.infer(e)
 	c.Need = nil
 	t, got = c.instantiate(e, t, got, want)
 	if _, ok := want.(VUniv); ok {
@@ -459,7 +464,7 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 			fail(e.At, "%s has to be called right here, as in %s(...)", e.Name, e.Name)
 		case "nil":
 			fail(e.At, "nil has no type of its own, so it can only be used where a pointer is needed")
-		case "owns", "reads", "sends", "receives", "shared", "old", "owed", "coming", "drained":
+		case "owns", "reads", "sends", "receives", "shared", "old", "owed", "coming", "drained", "arrives":
 			fail(e.At, "%s needs one argument, as in %s(p)", e.Name, e.Name)
 		case "Interval":
 			fail(e.At, "Interval is only allowed as the type of a parameter")

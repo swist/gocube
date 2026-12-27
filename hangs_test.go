@@ -1,0 +1,365 @@
+package main
+
+import (
+	"fmt"
+	"math/rand/v2"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+var hanging = counting + `checked func Consume(in <-chan int) { for range in { } }
+checked func Consumer(in <-chan int) { go Consume(in) }
+checked func Double(in <-chan int) <-chan int { out := make(chan int); go func() { defer close(out); for x := range in { out <- x + x } }(); return out }
+checked func Upto(n int) <-chan int { out := make(chan int); go func() { defer close(out); for i := range n { out <- i } }(); return out }
+checked func First(in <-chan int) int { return <-in }
+pure type Left struct { mu sync.Mutex; N int }
+pure type Right struct { mu sync.Mutex; N int }
+checked func LockLeft(l *Left) requires shared(l) { l.mu.Lock(); l.mu.Unlock() }
+pure type Ask struct { N int; Reply chan<- int } requires owns(Reply) && owed(Reply) == 1
+checked func Answer(in <-chan *Ask) { for q := range in { q.Reply <- q.N; close(q.Reply) } }
+`
+
+const group = "var wg sync.WaitGroup; "
+
+func TestNoHangs(t *testing.T) {
+	for name, src := range map[string]string{
+		"a generator":           `checked func F(n int) int { sum := 0; for x := range Upto(n) { sum += x }; return sum }`,
+		"a pipeline":            `checked func F(n int) int { sum := 0; for x := range Double(Double(Upto(n))) { sum += x }; return sum }`,
+		"consume in a call":     `checked func F(n int) { Consume(Upto(n)) }`,
+		"consume in go":         `checked func F(n int) { go Consume(Upto(n)) }`,
+		"consume in both":       `checked func F(n int) { Consumer(Double(Upto(n))) }`,
+		"room for all":          `checked func F() { ch := make(chan int, 2); promise owed(ch) == 2; ch <- 1; ch <- 2 }`,
+		"room, never received":  `checked func F() { ch := make(chan int, 1); promise owed(ch) == 1; go func() { ch <- 1 }() }`,
+		"one result":            `checked func F() int { ch := make(chan int); promise owed(ch) == 1; go func() { ch <- 1 }(); return <-ch }`,
+		"done":                  `checked func F() { done := make(chan struct{}); go func() { close(done) }(); <-done }`,
+		"done, by defer":        `checked func F(p *Account) requires owns(p) { done := make(chan struct{}); go func() { defer close(done); p.Balance = 1 }(); <-done }`,
+		"workers":               `checked func F(n int) { ch := make(chan int); ` + group + `for range 3 { wg.Go(func() { for range ch { } }) }; for i := range n { ch <- i }; close(ch); wg.Wait() }`,
+		"workers, some":         `checked func F(n, k int) requires 1 <= k { ch := make(chan int); ` + group + `for range k { wg.Go(func() { for range ch { } }) }; for i := range n { ch <- i }; close(ch); wg.Wait() }`,
+		"wait and close":        `checked func F(n int) { ch := make(chan int); ` + group + `for range n { wg.Go(func() { ch <- 1 }) }; go func() { wg.Wait(); close(ch) }(); for range ch { } }`,
+		"fan in":                `checked func F(a, b <-chan int) <-chan int { out := make(chan int); ` + group + `wg.Go(func() { for x := range a { out <- x } }); wg.Go(func() { for x := range b { out <- x } }); go func() { wg.Wait(); close(out) }(); return out }`,
+		"lock while receiving":  `checked func F(c *Counter, n int) requires shared(c) { for range Upto(n) { x := Get(c) } }`,
+		"one order":             `checked func F(l *Left, r *Right) requires shared(l) && shared(r) { l.mu.Lock(); r.mu.Lock(); r.mu.Unlock(); l.mu.Unlock() }; checked func G(l *Left, r *Right) requires shared(l) && shared(r) { l.mu.Lock(); defer l.mu.Unlock(); r.mu.Lock(); r.mu.Unlock() }`,
+		"one by one":            `checked func F(a, b *Left) requires shared(a) && shared(b) { LockLeft(a); LockLeft(b) }`,
+		"select on either":      `checked func F(n int) int { done := make(chan struct{}); go func() { close(done) }(); in := Upto(n); x := 0; select { case x = <-in: case <-done: }; for range in { }; return x }`,
+		"select with default":   `checked func F(ch chan int) requires sends(ch) { select { case ch <- 1: default: } }`,
+		"the second case":       "trusted type context.Context\ntrusted func (ctx context.Context) Done() <-chan struct{}\nchecked func F(ctx context.Context, n int) { in := Upto(n); select { case <-ctx.Done(): case <-in: }; for range in { } }",
+		"arrives":               "trusted func after(n int) <-chan int\n\tensures arrives(result)\nchecked func F() int { return <-after(3) }",
+		"a reply":               `checked func F(qs chan<- *Ask) int requires sends(qs) { re := make(chan int, 1); promise owed(re) == 1; qs <- &Ask{N: 1, Reply: re}; return <-re }`,
+		"a server":              `checked func F() int { qs := make(chan *Ask); go Answer(qs); re := make(chan int, 1); promise owed(re) == 1; qs <- &Ask{N: 1, Reply: re}; close(qs); return <-re }`,
+		"recursion":             `checked func F(in <-chan int, n int) { if n > 0 { F(in, n-1); return }; for range in { } }`,
+		"through a second name": `checked func F(n int) { a := Upto(n); b := a; for range b { } }`,
+		"not used":              `checked func F() { ch := make(chan int) }`,
+		"closed, not received":  `checked func F() { ch := make(chan int); close(ch) }`,
+		"in a loop":             `checked func F(n int) { for i := range n { for range Upto(i) { } } }`,
+		"for others":            `checked func F(in <-chan int, out chan<- int) requires sends(out) { x := <-in; out <- x }`,
+	} {
+		full := hanging + src
+		if name == "arrives" {
+			full += "\nfunc after(n int) <-chan int { return nil }"
+		}
+		if name == "the second case" {
+			full = strings.Replace(full, `import "sync"`, "import (\"sync\"; \"context\")", 1)
+		}
+		if err := goCheck(full); err != nil && !unused(err) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestHangsReject(t *testing.T) {
+	for name, c := range map[string]struct{ src, want string }{
+		// Nobody is there
+		"never closed":           {`checked func F() { ch := make(chan int); go func() { ch <- 1 }(); for range ch { break }; <-ch }`, "maybe nobody does|may never come"},
+		"range, never closed":    {`checked func F(n int) { ch := make(chan int); ` + group + `for range n { wg.Go(func() { ch <- 1 }) }; go func() { wg.Wait() }(); for range ch { } }`, "never ends|without close(ch)"},
+		"nobody receives":        {`checked func F() { ch := make(chan int); ch <- 1 }`, "maybe nobody does"},
+		"nobody receives, go":    {`checked func F() { ch := make(chan int); go func() { ch <- 1 }() }`, "maybe nobody does"},
+		"stops early":            {`checked func F(n int) int { for x := range Upto(n) { if x > 3 { return x } }; return 0 }`, "maybe nobody does"},
+		"receives one":           {`checked func F(n int) int { return First(Upto(n)) }`, "maybe nobody does"},
+		"dropped":                {`checked func F(n int) { x := Upto(n) }`, "maybe nobody does"},
+		"dropped in a loop":      {`checked func F(n int) { for i := range n { x := Upto(i) } }`, "maybe nobody does"},
+		"maybe no workers":       {`checked func F(n, k int) { ch := make(chan int); ` + group + `for range k { wg.Go(func() { for range ch { } }) }; for i := range n { ch <- i }; close(ch); wg.Wait() }`, "maybe none is started"},
+		"a worker that stops":    {`checked func F(n int) { ch := make(chan int); go func() { for x := range ch { if x > 3 { return } } }(); for i := range n { ch <- i }; close(ch) }`, "maybe nobody does"},
+		"too little room":        {`checked func F() { ch := make(chan int, 1); promise owed(ch) == 2; ch <- 1; ch <- 2 }`, "maybe nobody does"},
+		"more than promised":     {`checked func F() { ch := make(chan int, 1); promise owed(ch) == 1; ch <- 1; ch <- 2 }`, "exactly as many"},
+		"fewer than promised":    {`checked func F(b bool) int { ch := make(chan int); promise owed(ch) == 1; go func() { if b { ch <- 1 } }(); return <-ch }`, "exactly as many"},
+		"closed in one branch":   {`checked func F(b bool) { ch := make(chan int); go func() { if b { close(ch) } }(); <-ch }`, "without close(ch)"},
+		"closed after for ever":  {`checked func F() { ch := make(chan int); go func() { for { }; close(ch) }(); <-ch }`, "without close(ch)|unreachable"},
+		"select on nothing":      {`checked func F() { select { } }`, "may never come"},
+		"nil":                    {`checked func F() { var ch <-chan int; <-ch }`, "may never come"},
+		"trusted":                {"trusted func after(n int) <-chan int\nchecked func F() int { return <-after(3) }", "arrives(result)"},
+		"one of a slice":         {`checked func F(chs []chan int) requires 1 <= len(chs) { <-chs[0] }`, "may never come"},
+		"put in a struct":        {`checked func F() { ch := make(chan int); t := &Topic{subs: ch}; <-ch }`, "may never come"},
+		"no reply":               {`checked func F(in <-chan *Req) { for r := range in { } }; checked func G(in chan<- *Req) requires sends(in) { re := make(chan int); in <- &Req{N: 1, Reply: re}; for range re { } }`, "without close"},
+		"one more than promised": {`checked func F() { ch := make(chan int, 1); promise owed(ch) == 1; ch <- 1; <-ch; <-ch }`, "without close"},
+
+		// In a circle
+		"wait first":            {`checked func F() { ch := make(chan int); ` + group + `wg.Go(func() { ch <- 1 }); wg.Wait(); close(ch); for range ch { } }`, "wait for each other"},
+		"send first":            {`checked func F(n int) { ch := make(chan int); for i := range n { ch <- i }; close(ch); for range ch { } }`, "wait for each other"},
+		"all in, then out":      {`checked func F(n int) { todo := make(chan int); out := Double(todo); for i := range n { todo <- i }; close(todo); for range out { } }`, "wait for each other"},
+		"no go around wait":     {`checked func F(n int) { ch := make(chan int); ` + group + `for range n { wg.Go(func() { ch <- 1 }) }; wg.Wait(); close(ch); for range ch { } }`, "wait for each other"},
+		"each for the other":    {`checked func F() { a := make(chan int); b := make(chan int); go func() { <-a; close(b) }(); <-b; close(a) }`, "wait for each other"},
+		"two locks":             {`checked func F(l *Left, r *Right) requires shared(l) && shared(r) { l.mu.Lock(); r.mu.Lock(); r.mu.Unlock(); l.mu.Unlock() }; checked func G(l *Left, r *Right) requires shared(l) && shared(r) { r.mu.Lock(); l.mu.Lock(); l.mu.Unlock(); r.mu.Unlock() }`, "same order"},
+		"two locks, in a call":  {`checked func F(l *Left, r *Right) requires shared(l) && shared(r) { l.mu.Lock(); r.mu.Lock(); r.mu.Unlock(); l.mu.Unlock() }; checked func G(l *Left, r *Right) requires shared(l) && shared(r) { r.mu.Lock(); LockLeft(l); r.mu.Unlock() }`, "same order"},
+		"the same type":         {`checked func F(a, b *Left) requires shared(a) && shared(b) { a.mu.Lock(); b.mu.Lock(); b.mu.Unlock(); a.mu.Unlock() }`, "other way around"},
+		"send with a lock":      {`checked func F(l *Left) requires shared(l) { ch := make(chan int); go func() { for range ch { LockLeft(l) } }(); l.mu.Lock(); ch <- 1; l.mu.Unlock(); close(ch) }`, "wait for each other"},
+		"receive with a lock":   {`checked func F(l *Left) requires shared(l) { ch := make(chan int); go func() { l.mu.Lock(); l.mu.Unlock(); close(ch) }(); l.mu.Lock(); <-ch; l.mu.Unlock() }`, "wait for each other"},
+		"wait with a lock":      {`checked func Tell(l *Left, ch chan int) requires shared(l) && owns(ch) { LockLeft(l); close(ch) }; checked func F(l *Left) requires shared(l) { ch := make(chan int); go Tell(l, ch); l.mu.Lock(); <-ch; l.mu.Unlock() }`, "wait for each other"},
+		"a group for a channel": {`checked func F() { a := make(chan int); ` + group + `wg.Go(func() { <-a }); wg.Wait(); close(a) }`, "wait for each other"},
+		"in a call":             {`checked func Both(a, b <-chan int) { for range a { }; for range b { } }; checked func F() { a := make(chan int); b := make(chan int); go func() { b <- 1; close(b); a <- 1; close(a) }(); Both(a, b) }`, "wait for each other"},
+		"across a result":       {`checked func Late(in <-chan int) <-chan int { out := make(chan int); go func() { for range in { }; close(out) }(); return out }; checked func F() { a := make(chan int); b := Late(a); <-b; close(a) }`, "wait for each other"},
+		"reply without room":    {`checked func F(b bool) { ch := make(chan int); ch <- 1; if b { for range ch { } }; close(ch) }`, "never ends|each other|maybe nobody"},
+	} {
+		err := goCheck(hanging + c.src)
+		if err == nil || unused(err) {
+			t.Errorf("%s: accepted", name)
+			continue
+		}
+		ok := false
+		for _, w := range strings.Split(c.want, "|") {
+			ok = ok || strings.Contains(err.Error(), w)
+		}
+		if !ok {
+			t.Errorf("%s: %v", name, err)
+		} else {
+			t.Logf("refused %s: %v", name, err)
+		}
+	}
+}
+
+// hangsToo is for tests about something else: whether this is one of the programs in list,
+// which are fine apart from maybe waiting for ever.
+func hangsToo(t *testing.T, src, name string, list ...string) bool {
+	if !slices.Contains(list, name) {
+		return false
+	}
+	if err := goCheck(src); err == nil || !strings.Contains(err.Error(), "possible deadlock") {
+		t.Errorf("%s: may hang, but: %v", name, err)
+	}
+	mayHang(t)
+	if err := goCheck(src); err != nil && !unused(err) {
+		t.Errorf("%s: %v", name, err)
+	}
+	allowHangs = false
+	return true
+}
+
+// mayHang lets the checker accept programs that hang, until the test ends.
+func mayHang(t *testing.T) {
+	allowHangs = true
+	t.Cleanup(func() { allowHangs = false })
+}
+
+// node is a statement, or several with something around them.
+type node struct {
+	text  string // with a % for what is inside
+	block bool
+	in    []*node
+}
+
+func (n *node) String() string {
+	if !n.block {
+		return n.text
+	}
+	inner := ""
+	for _, x := range n.in {
+		inner += x.String() + "; "
+	}
+	return strings.Replace(n.text, "%", inner, 1)
+}
+
+func (n *node) copy() *node {
+	out := &node{n.text, n.block, nil}
+	for _, x := range n.in {
+		out.in = append(out.in, x.copy())
+	}
+	return out
+}
+
+func (n *node) blocks() (out []*node) {
+	if n.block {
+		out = append(out, n)
+	}
+	for _, x := range n.in {
+		out = append(out, x.blocks()...)
+	}
+	return out
+}
+
+func one(text string) *node                 { return &node{text: text} }
+func around(text string, in ...*node) *node { return &node{text, true, in} }
+
+// change makes a small change somewhere.
+func (n *node) change(r *rand.Rand) {
+	blocks := n.blocks()
+	b := blocks[r.IntN(len(blocks))]
+	if len(b.in) == 0 {
+		return
+	}
+	i := r.IntN(len(b.in))
+	x := b.in[i]
+	without := func() { b.in = append(b.in[:i:i], b.in[i+1:]...) }
+	put := func(x *node) {
+		to := blocks[r.IntN(len(blocks))]
+		k := r.IntN(len(to.in) + 1)
+		to.in = append(to.in[:k:k], append([]*node{x}, to.in[k:]...)...)
+	}
+	inside := func(k *node) bool { return slices.ContainsFunc(x.blocks(), func(o *node) bool { return o == k }) }
+	switch r.IntN(9) {
+	case 0:
+		without()
+	case 1, 2: // move
+		without()
+		blocks = slices.DeleteFunc(blocks, inside)
+		put(x)
+	case 3:
+		put(x.copy())
+	case 4:
+		b.in[i] = around("if yes() { % }", x)
+	case 5:
+		b.in[i] = around("go func() { % }()", x)
+	case 6:
+		if x.block { // take away what is around it
+			b.in = append(b.in[:i:i], append(slices.Clone(x.in), b.in[i+1:]...)...)
+		}
+	case 7:
+		b.in[i] = around(oneOf(r, "for range 2 { % }", "wg.Go(func() { % })", "for range some() { % }"), x)
+	case 8:
+		put(one(oneOf(r, "a <- 1", "<-a", "b <- 1", "<-b", "<-c", "c <- 1", "close(a)", "close(b)", "for range a { }", "for range b { }", "wg.Wait()", "Consume(a)", "Consumer(b)", "LockLeft(l)", "return",
+			"l.mu.Lock()", "l.mu.Unlock()", "m.mu.Lock()", "m.mu.Unlock()", "select { case <-a: case <-b: }", "select { case a <- 1: case <-b: }", "select { case b <- 1: default: }", "a <- <-b", "for range Double(a) { }", "for x := range a { b <- x }")))
+	}
+}
+
+func oneOf(r *rand.Rand, from ...string) string { return from[r.IntN(len(from))] }
+
+// hangShapes are programs that end, to begin with.
+func hangShapes() []*node {
+	send := func(ch string) *node { return around("for range 3 { % }", one(ch+" <- 1")) }
+	drain := func(ch string, in ...*node) *node { return around("for range "+ch+" { % }", in...) }
+	run := func(in ...*node) *node { return around("go func() { % }()", in...) }
+	wait := func(in ...*node) *node { return around("wg.Go(func() { % })", in...) }
+	lock := func(l string, in ...*node) *node {
+		return around("%", append(append([]*node{one(l + ".mu.Lock()")}, in...), one(l+".mu.Unlock()"))...)
+	}
+	return []*node{
+		around("%", run(send("a"), one("close(a)")), drain("a")),
+		around("%", run(send("a"), one("close(a)")), run(drain("a", one("b <- 1")), one("close(b)")), drain("b")),
+		around("%", around("for range 2 { % }", wait(drain("a", one("b <- 1")))), run(send("a"), one("close(a)")), run(one("wg.Wait()"), one("close(b)")), drain("b")),
+		around("%", wait(drain("a")), send("a"), one("close(a)"), one("wg.Wait()"), one("close(b)")),
+		around("%", run(one("close(a)")), one("<-a"), run(one("<-a"), one("close(b)")), one("<-b")),
+		around("%", run(one("c <- 1"), one("c <- 1")), one("<-c"), one("<-c")),
+		around("%", wait(one("c <- 1")), wait(one("c <- 1")), one("wg.Wait()"), one("<-c")),
+		around("%", wait(lock("l", lock("m"))), wait(lock("l"), lock("m")), lock("l"), one("wg.Wait()"), lock("m")),
+		around("%", run(lock("l"), one("close(a)")), one("<-a"), lock("l", lock("m"))),
+		around("%", run(send("a"), one("close(a)")), drain("a", lock("m"))),
+		around("%", wait(send("a")), wait(send("b")), run(drain("a")), run(drain("b")), one("wg.Wait()"), one("close(a)"), one("close(b)")),
+		around("%", run(send("a"), one("close(a)")), run(one("close(b)")), one("select { case <-a: case <-b: }"), drain("a")),
+		around("%", run(drain("Double(a)")), send("a"), one("close(a)")),
+		around("%", one("Consumer(a)"), send("a"), one("close(a)")),
+	}
+}
+
+// TestHangsRandom changes programs that end in small ways, a few times each. Go runs those
+// that the checker still accepts, and all their goroutines have to end. It also runs some
+// that were refused, to see how many of those would have been fine.
+func TestHangsRandom(t *testing.T) {
+	programs, seed := 800, 1
+	fmt.Sscan(os.Getenv("PROGRAMS"), &programs)
+	fmt.Sscan(os.Getenv("SEED"), &seed)
+	const header = `package main
+import "sync"
+pure type Left struct { mu sync.Mutex; N int }
+pure type Right struct { mu sync.Mutex; N int }
+trusted func yes() bool
+trusted func some() int
+checked func LockLeft(l *Left) requires shared(l) { l.mu.Lock(); l.mu.Unlock() }
+checked func Consume(in <-chan int) { for range in { } }
+checked func Consumer(in <-chan int) { go Consume(in) }
+checked func Double(in <-chan int) <-chan int { out := make(chan int); go func() { defer close(out); for x := range in { out <- x + x } }(); return out }
+`
+	const start = "a := make(chan int); b := make(chan int); c := make(chan int, %d); promise owed(c) == 2; var wg sync.WaitGroup; l := &Left{N: 0}; m := &Right{N: 0}; "
+	type result struct {
+		body string
+		err  error
+	}
+	all := make([]result, programs)
+	shapes := hangShapes()
+	each(programs, func(i int) {
+		r := rand.New(rand.NewPCG(uint64(i+seed), 5))
+		p := shapes[r.IntN(len(shapes))].copy()
+		if len(p.blocks()) > 0 && r.IntN(3) == 0 { // two at once
+			p.in = append(p.in, shapes[r.IntN(len(shapes))].copy().in...)
+		}
+		for range r.IntN(5) {
+			p.change(r)
+		}
+		body := fmt.Sprintf(start, r.IntN(3)) + p.String()
+		_, _, err := process("t.cube", []byte(header+"checked func F() { "+body+" }"))
+		if err != nil && strings.Contains(err.Error(), "bug in gocube") {
+			t.Error(err)
+		}
+		all[i] = result{body, err}
+	})
+	src, funcs, runs, accepted, refused := header, "", "", 0, 0
+	for i, p := range all {
+		if p.err == nil {
+			accepted++
+			src += fmt.Sprintf("checked func Good%d() { %s }\n", i, p.body)
+			runs += fmt.Sprintf("try(\"Good%d\", Good%d, 6)\n", i, i)
+		} else if strings.Contains(p.err.Error(), "possible deadlock") && refused < 200 && !strings.Contains(p.body, "return; ") {
+			refused++
+			funcs += fmt.Sprintf("func Bad%d() { %s }\n", i, erased(p.body))
+			runs += fmt.Sprintf("try(\"Bad%d\", Bad%d, 2)\n", i, i)
+		}
+	}
+	_, out, err := process("t.cube", []byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.ReplaceAll(string(out)+funcs, "m := &Right{N: 0}; ", "m := &Right{N: 0}; _, _, _, _, _, _ = a, b, c, l, m, &wg; ")
+	text = strings.Replace(text, `import "sync"`, `import ("sync"; "fmt"; "math/rand/v2"; "runtime"; "time")
+func yes() bool { runtime.Gosched(); return rand.IntN(2) == 0 }
+func some() int { return rand.IntN(3) }
+func try(name string, f func(), times int) {
+	for range times {
+		before := runtime.NumGoroutine()
+		go f()
+		ended := false
+		for i := 0; i < 1100 && !ended; i++ {
+			if i < 1000 { runtime.Gosched() } else { time.Sleep(20 * time.Microsecond) }
+			ended = runtime.NumGoroutine() <= before
+		}
+		if !ended && name[0] == 'G' { // maybe the computer is only slow
+			time.Sleep(300 * time.Millisecond)
+			ended = runtime.NumGoroutine() <= before
+		}
+		if !ended { fmt.Println("HANGS", name); return }
+	}
+}
+`, 1)
+	file := filepath.Join(t.TempDir(), "main.go")
+	if err := os.WriteFile(file, []byte(text+"func main() { "+runs+" }"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	printed, err := exec.Command("go", "run", file).CombinedOutput()
+	lines := string(printed)
+	hung := 0
+	for i, p := range all {
+		if strings.Contains(lines, fmt.Sprintf("HANGS Good%d\n", i)) {
+			t.Errorf("accepted, but it hangs:\n%s", p.body)
+		}
+		if strings.Contains(lines, fmt.Sprintf("HANGS Bad%d\n", i)) {
+			hung++
+		}
+	}
+	if err != nil {
+		t.Fatalf("%v\n%.3000s", err, printed)
+	}
+	if accepted < programs/20 {
+		t.Errorf("only %d of %d accepted", accepted, programs)
+	}
+	t.Logf("%d of %d programs accepted. Of %d refused because they may hang, %d did", accepted, programs, refused, hung)
+}

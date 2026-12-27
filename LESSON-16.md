@@ -110,9 +110,9 @@ A worker that sends `&Job{}` for each number passes. All `n` come, and all are e
 
 For a part of it you don't need channels: what the `requires` of `Job` says is true for each one that you receive. With `requires Square == N * N`, an empty job is still fine, but a wrong square isn't.
 
-### 2. It may still never end
+### 2. The count itself doesn't say that it ends
 
-The promise says how many were sent **if** the channel is closed. A sender that stops too early, and never closes it, is accepted. Then the receiver waits for ever, and no line after that runs. Nothing false was proved, but you don't have your result either.
+The promise says how many were sent **if** the channel is closed. That somebody gets there is for [lesson 17](LESSON-17.md) to check.
 
 ### 3. More to write
 
@@ -120,7 +120,7 @@ The promise says how many were sent **if** the channel is closed. A sender that 
 
 ### 4. Correct programs are refused
 
-- **A channel with a promise can't go into a struct, a slice or another channel.** Somebody could take it out there and receive, and then your count would be wrong.
+- **A channel with a promise can't go into a struct, a slice or another channel**, except as a `chan<-`. Somebody could take it out there and receive, and then your count would be wrong.
 - **A func that only gets `<-chan T` can't have it either.** It has to say `receives(ch)` or `owns(<-ch)`. So this spreads to the funcs that you call.
 - **The number has to be known when the channel is made.** A search that sends what it finds has none.
 - **Stopping early breaks the promise.** That is why `digest` has none: if the context is cancelled, not all files come.
@@ -146,10 +146,10 @@ That works in any Go. It needs no wrapper around the channel, because only the r
 | Known for | every run | the runs that happen |
 | Cost | invariants | one int, and an error that somebody has to handle |
 | Stopping early | not possible | fine |
-| Everybody waits for ever | not noticed | not noticed |
+| Everybody waits for ever | the build fails, by [lesson 17](LESSON-17.md) | not noticed |
 
 ## What is still only believed
 
-The same as in lesson 15: `trusted`, ordinary Go in the same package, and the checker. The rules for the counts are new, and nobody has proved them. `TestCountsRandom` writes random pipelines and runs them. Of 500 that were accepted, none crashed, raced or counted wrong, and 179 never finished. Leaving out the check at `close` made it fail at once. Three other rules could be left out one at a time without the random programs noticing. For those, only the cases in `TestCountsReject` say that they are needed.
+The same as in lesson 15: `trusted`, ordinary Go in the same package, and the checker. The rules for the counts are new, and nobody has proved them. `TestCountsRandom` writes random pipelines and runs them. Of 500 that were accepted, none crashed, raced or counted wrong. 179 never finished, which lesson 17 is about. Leaving out the check at `close` made it fail at once. Three other rules could be left out one at a time without the random programs noticing. For those, only the cases in `TestCountsReject` say that they are needed.
 
 Read `counts.go`. `promises`, `allSent` and `empty` are the three rules, and `endings` is about the workers.

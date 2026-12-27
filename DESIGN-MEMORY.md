@@ -1,6 +1,6 @@
 # Memory and goroutines
 
-How checked code deals with memory that changes. Lessons 10 to 16 work today. **Everything under "Later" is a plan, and its syntax isn't settled.**
+How checked code deals with memory that changes. Lessons 10 to 17 work today. **Everything under "Later" is a plan, and its syntax isn't settled.**
 
 ## The shape
 
@@ -81,7 +81,16 @@ How checked code deals with memory that changes. Lessons 10 to 16 work today. **
 - **The promise is one number, made before anybody else has the channel.** Everyone may rely on it from then on, because `close` has to prove it.
 - **A goroutine's share is taken off when it starts**, although it hasn't done anything yet. Nobody can use a count for anything final while somebody else has a part of that end. So a loop that starts workers only needs an ordinary invariant, and nothing has to be added up at `Wait`.
 - **That something is drained needs somebody who saw it.** With no workers at all, nobody did. So the checker keeps track of whether a loop has surely started one.
-- **It all counts what happens if the channel is closed.** That it will be isn't part of the promise.
+- **It all counts what happens if the channel is closed.** That it will be isn't part of the promise. The check for hanging uses both.
+
+## Choices made for hanging
+
+- **It's a second check, after the first.** Ownership is checked one func at a time, by contracts. Who waits for whom is worked out for the whole package afterwards, from what the first check wrote down. So there are no levels or orders to write, as in [Chalice](https://doi.org/10.1007/978-3-642-11957-6_22). The price is that an error can be about lines that are far apart, and that a contract doesn't tell you what a func may wait for.
+- **Two questions: is there anybody, and can they get there?** The first goes by what is left undone at the end of each func and goroutine. The second is a graph without circles.
+- **A channel has two sides in the graph.** Without that, any two goroutines with a channel between them would be a circle. A blocked send and a blocked receive on one channel can't exist together, which is why it's sound to leave those arrows out.
+- **Mutexes go by type.** One order for all structs of the same type is simple to follow, and Linux's [lockdep](https://docs.kernel.org/6.7/locking/lockdep-design.html) also goes by classes of locks. The price is that nobody can hold two of one type.
+- **Goroutines that are left behind count too**, even if nobody waits for them.
+- **One case of a select has to be enough.** Nothing is known about two cases that only work together, such as "somebody receives, or else the context is cancelled".
 
 ## Later
 
@@ -94,8 +103,6 @@ How checked code deals with memory that changes. Lessons 10 to 16 work today. **
 **Parts of slices.** Two slices can overlap, so `xs[:k]` and `xs[k:]` have to split `owns(xs)`. A goroutine could then own a part.
 
 **Linked structures.** A name for "all the memory of this list", defined by recursion.
-
-**Deadlocks.** Locking something twice is found, but two goroutines that lock in a different order aren't. Nor are goroutines that wait for each other's channels. That takes an order on everything that can wait, and comes last.
 
 ## What others do
 

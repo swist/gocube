@@ -58,6 +58,9 @@ func TestCounts(t *testing.T) {
 		"promise what is coming": `checked func F(n int) requires 0 <= n { in := Gen(n); out := make(chan int); promise owed(out) == coming(in); go func() { for x := range in invariant owed(out) == coming(in) { out <- x } }() }`,
 		"a stage":                `checked func F(in <-chan int) <-chan int requires owns(<-in) ensures owns(<-result) && coming(result) == old(coming(in)) { out := make(chan int); promise owed(out) == coming(in); go Pump(in, out); return out }; checked func Pump(in <-chan int, out chan<- int) requires owns(<-in) && owns(out) && owed(out) == coming(in) { defer close(out); for x := range in invariant owed(out) == coming(in) { out <- x } }`,
 	} {
+		if hangsToo(t, counting+src, name, "give up counting", "unrelated loop", "call in a loop", "nil check", "a call each", "select", "promise what is coming") {
+			continue
+		}
 		if err := goCheck(counting + src); err != nil && !unused(err) {
 			t.Errorf("%s: %v", name, err)
 		}

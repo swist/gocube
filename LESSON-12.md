@@ -56,11 +56,11 @@ So is locking twice, also when the second lock is inside another function. In Go
 
 It also finds a `Wait` for a goroutine that needs a lock you're holding.
 
-**It doesn't find all deadlocks.** If one goroutine locks `a` and then `b`, and another locks `b` and then `a`, both can hang. Ruling that out needs an order on locks.
+If one goroutine locks `a` and then `b`, and another locks `b` and then `a`, both can hang. That is refused as well, and [lesson 17](LESSON-17.md) says how.
 
 ## Tests
 
-1,500 random programs with goroutines, two mutexes and several names for them are compared with a simple model of the rules. The 608 that are accepted were also run 20 times each under Go's race detector, which found nothing, and none of them hung.
+1,500 random programs with goroutines, two mutexes and several names for them are compared with a simple model of the rules. The 608 that are accepted were also run 20 times each under Go's race detector, which found nothing, and none of them hung. These may hold both locks in any order, so the check from lesson 17 is off for them.
 
 ## Limits
 

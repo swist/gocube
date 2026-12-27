@@ -115,6 +115,11 @@ func analyse(dir string, files []*source, taken map[string]bool) (a analysis) {
 			report(e, false)
 		}
 	}
+	if len(a.problems) == 0 {
+		for _, e := range ck.noHangs() {
+			report(e, false)
+		}
+	}
 	if len(a.problems) > 0 {
 		return a
 	}

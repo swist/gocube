@@ -36,7 +36,9 @@ checked func Count(n int) <-chan int {
 
 // ---- 3. Many senders, and one who closes
 
-checked func Squares(in <-chan int, workers int) <-chan int {
+checked func Squares(in <-chan int, workers int) <-chan int
+	requires 1 <= workers
+{
 	out := make(chan int)
 	var wg sync.WaitGroup
 	for range workers {
@@ -69,8 +71,8 @@ checked func First(in <-chan *Job) int
 
 pure type Question struct {
 	N     int
-	Reply chan int
-} requires owns(Reply)
+	Reply chan<- int
+} requires owns(Reply) && owed(Reply) == 1
 
 checked func Serve(questions <-chan *Question) {
 	for q := range questions {
@@ -82,6 +84,7 @@ checked func Ask(questions chan<- *Question, n int) int
 	requires sends(questions)
 {
 	reply := make(chan int, 1)
+	promise owed(reply) == 1
 	questions <- &Question{N: n, Reply: reply}
 	return <-reply
 }
@@ -94,6 +97,7 @@ func main() {
 	jobs := make(chan *Job, 1)
 	Hand(jobs, &Job{N: 7})
 	questions := make(chan *Question)
+	defer close(questions)
 	go Serve(questions)
 	fmt.Println(total, First(jobs), Ask(questions, 21))
 }

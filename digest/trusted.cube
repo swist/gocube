@@ -1,15 +1,13 @@
 package digest
 
-import (
-	"context"
-	"fmt"
-)
+import "fmt"
 
 // What the proofs believe about code that nobody checked.
 
-trusted type context.Context
-trusted func (ctx context.Context) Done() <-chan struct{}
-trusted func (ctx context.Context) Err() error
+trusted type job
+trusted func (ctx job) Done() <-chan struct{}
+trusted func (ctx job) Err() error
+trusted func (ctx job) stop()
 
 trusted func fmt.Errorf(format string, args ...any) error
 

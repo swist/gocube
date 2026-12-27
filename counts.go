@@ -184,6 +184,12 @@ func (c Ctx) promises(s *Promise, made Value) Ctx {
 	n := eval(c.Env, spec.check(b.R, vInt))
 	c.Held = slices.Clone(c.Held)
 	c.Held[c.find(ch)].Val = n
+	c.Duties = slices.DeleteFunc(slices.Clone(c.Duties), func(v Value) bool { return equal(c.level(), v, ch) })
+	if c.logging() {
+		log, name := c.Thread.log, c.nameOf(ch)
+		log.promised[name] = true
+		log.tight[name] = log.tight[name] || c.Room == nil || !c.proves(prim("<=", n, c.Room))
+	}
 	return c.hold(cell{Ptr: end(ch), Val: n, Type: comingFrom(ty)})
 }
 
@@ -655,7 +661,7 @@ func (top Ctx) didRun(s *For, c Ctx, ids []int, drop map[dropped]bool) Ctx {
 		}
 	}
 	for _, r := range c.Started {
-		if !r.many || r.at < s.At || r.at > s.Body.End || len(r.empty) == 0 {
+		if !r.many || r.at < s.At || r.at > s.Body.End || !r.matters() {
 			continue
 		}
 		top = top.hidden("a goroutine"+top.onLine(r.at)+" was started", vBool)
@@ -671,11 +677,24 @@ func (top Ctx) didRun(s *For, c Ctx, ids []int, drop map[dropped]bool) Ctx {
 // stillRan makes sure that a round has started what didRun says.
 func (c Ctx) stillRan(s *For, drop map[dropped]bool) {
 	for _, r := range c.Started {
-		if !r.many || r.at < s.At || r.at > s.Body.End || len(r.empty) == 0 {
+		if !r.many || r.at < s.At || r.at > s.Body.End || !r.matters() {
 			continue
 		}
 		if d := (dropped{s, -1, int(r.at)}); !drop[d] && (c.Ran[r.at] == nil || !c.proves(c.Ran[r.at])) {
 			panic(d)
 		}
 	}
+}
+
+// matters reports whether anybody wants to know if r was started.
+func (r *routine) matters() bool {
+	if len(r.empty) > 0 {
+		return true
+	}
+	for i := range r.run.cands {
+		if r.run.mayDrain(i) {
+			return true
+		}
+	}
+	return false
 }

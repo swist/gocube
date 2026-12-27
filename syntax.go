@@ -863,7 +863,7 @@ func (p *parser) store() Stmt {
 	x := p.expr()
 	op := p.peek()
 	if p.got(token.ARROW) {
-		return &Send{op.pos, x, p.expr()}
+		return &Send{op.pos, x, p.expr(), false}
 	}
 	if !isAssign(op.kind) {
 		switch x.(type) {

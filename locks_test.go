@@ -36,6 +36,9 @@ func TestLocks(t *testing.T) {
 		"nobody else has it":     `checked func F() { c := New(); d := New(); c.mu.Lock(); d.mu.Lock(); d.mu.Unlock(); c.mu.Unlock() }`,
 		"preserves shared":       `checked func F(c *Counter) preserves shared(c) { Get(c); Get(c) }`,
 	} {
+		if hangsToo(t, locking+src, name, "two mutexes", "nobody else has it") {
+			continue
+		}
 		if err := goCheck(locking + src); err != nil && !unused(err) {
 			t.Errorf("%s: %v", name, err)
 		}
@@ -127,6 +130,7 @@ func TestLocksReject(t *testing.T) {
 // several names. A program is fine if every access is under the right lock, no
 // lock is taken twice, and all are given back.
 func TestLocksRandom(t *testing.T) {
+	mayHang(t) // it holds two locks in any order
 	r := rand.New(rand.NewPCG(7, 8))
 	fine := 0
 	const programs = 1500

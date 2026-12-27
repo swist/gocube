@@ -19,6 +19,7 @@ package main
 // with the result. It mustn't use any of that before: a goroutine may never finish.
 
 import (
+	"fmt"
 	"go/token"
 	"maps"
 	"slices"
@@ -39,6 +40,7 @@ type routine struct {
 	outer   []*routine    // goroutines that it may wait for itself
 	settled map[int]Value // the counts of what it borrowed, once it's done
 	empty   []Value       // the channels that are drained then
+	run     *thread       // what it waits for
 	leaves  string        // why there can't be many of these, if there is a reason
 
 	// It's one of many, all started by the same line in a loop. These have used nothing
@@ -141,7 +143,7 @@ func (c Ctx) groupCall(e Expr, next func(Ctx) Term) Term {
 		if !ok {
 			fail(call.Args[0].Pos(), "write the goroutine here: %s.Go(func() { ... })", id.Name)
 		}
-		out, r := c.start(sel.At, f.Body, true, true)
+		out, r := c.start(sel.At, f.Body, true, true, c.groupName(i))
 		if !slices.ContainsFunc(c.Started, func(o *routine) bool { return o.many && o.at == r.at }) {
 			r.group, r.depth = group, c.Locals[i].ID
 			n := len(out.Started)
@@ -152,6 +154,7 @@ func (c Ctx) groupCall(e Expr, next func(Ctx) Term) Term {
 		if len(call.Args) != 0 {
 			fail(sel.At, "Wait takes no arguments")
 		}
+		c.waitsFor(sel.At, option{point: point{forGroup, c.groupName(i)}})
 		return c.wait(sel.At, group, next)
 	case "Add", "Done":
 		fail(sel.At, "%s isn't supported. %s.Go(func() { ... }) does the counting for you", sel.Name, id.Name)
@@ -159,6 +162,8 @@ func (c Ctx) groupCall(e Expr, next func(Ctx) Term) Term {
 	fail(sel.At, "a WaitGroup has no %s here", sel.Name)
 	return nil
 }
+
+func (c Ctx) groupName(i int) string { return fmt.Sprint(c.Locals[i].At) }
 
 // goStmt handles go f(x) and go func() { ... }(). Nothing can wait for these, so
 // what they take is gone for good.
@@ -177,8 +182,8 @@ func (c Ctx) goStmt(s *Go, next func(Ctx) Term) Term {
 		if len(s.Call.Args) > 0 {
 			fail(s.Call.Args[0].Pos(), "this func takes no arguments")
 		}
-		out, _ := c.start(s.At, r.Body, true, false)
-		return next(out)
+		out, _ := c.start(s.At, r.Body, true, false, "")
+		return next(out.ran(s.At, VLit{true}))
 	}
 	if g, _, _ := c.callee(s.Call); g == nil {
 		fail(s.Call.Pos(), "go needs a checked func, or a func() { ... }()")
@@ -189,19 +194,24 @@ func (c Ctx) goStmt(s *Go, next func(Ctx) Term) Term {
 		}
 	}
 	// The arguments are worked out right here, so they may use variables that change.
-	out, _ := c.start(s.At, &Block{List: []Stmt{&Do{s.Call}}, End: s.At}, false, false)
-	return next(out)
+	out, _ := c.start(s.At, &Block{List: []Stmt{&Do{s.Call}}, End: s.At}, false, false, "")
+	return next(out.ran(s.At, VLit{true}))
 }
 
 // start checks the body of a goroutine, and finds out what memory it uses. It
 // returns what is left for the code that started it, and what the goroutine has.
-func (c Ctx) start(at token.Pos, body *Block, literal, waited bool) (Ctx, *routine) {
+func (c Ctx) start(at token.Pos, body *Block, literal, waited bool, group string) (Ctx, *routine) {
 	uses, taken := map[int]bool{}, map[int]bool{}
 	r := &routine{at: at, from: c, body: body, outer: c.Started}
 	var locks []gone
 	in := c.inner()
 	in.Uses, in.Started, in.Outer, in.Locks, in.Drains = uses, nil, map[int]bool{}, &locks, &r.drains
 	in.Outside, in.WaitsFor = nil, nil
+	r.run = &thread{}
+	if c.logging() {
+		r.run = c.begins("the goroutine started"+c.onLine(at), group, c.Thread.log)
+		in.Thread, in.Duties = r.run, nil
+	}
 	ends := c.newEndings()
 	if literal {
 		in.Outside, in.WaitsFor = c.Started, taken
@@ -216,6 +226,7 @@ func (c Ctx) start(at token.Pos, body *Block, literal, waited bool) (Ctx, *routi
 	}
 	in.routineBody(body, c.Held, func(c2 Ctx) Term {
 		ends.add(c2)
+		c2.ended(body.End, nil)
 		for _, m := range c2.Held {
 			if _, used := uses[m.ID]; m.mustUnlock() && (used || !in.Outer[m.ID]) {
 				if !waited {
@@ -232,6 +243,8 @@ func (c Ctx) start(at token.Pos, body *Block, literal, waited bool) (Ctx, *routi
 		}
 		return done
 	})
+	r.run.finish(uses)
+	c.Begun = append(c.Begun[:len(c.Begun):len(c.Begun)], r)
 	// Something that it made itself is nobody else's business.
 	locks = slices.DeleteFunc(locks, func(l gone) bool {
 		return !slices.ContainsFunc(c.Shared, func(s share) bool { return equal(c.level(), s.Ptr, l.ptr) }) && !c.among(c.Held, cell{Ptr: l.ptr, ID: -1})
@@ -344,12 +357,14 @@ func (c Ctx) wait(at token.Pos, group int, next func(Ctx) Term) Term {
 		in.Literal, in.Spec, in.Again = in.level(), false, true
 		in.Held, in.Started, in.Uses, in.Outer, in.Locks, in.Drains = r.cells, nil, nil, nil, nil, nil
 		in.Outside, in.WaitsFor = r.outer, map[int]bool{}
+		in.Thread = nil
 		return in.routineBody(r.body, r.cells, func(c2 Ctx) Term {
 			out := c2.unframe(c)
 			out.Want, out.Return, out.Break, out.Continue, out.Rec, out.Scope = c.Want, c.Return, c.Break, c.Continue, c.Rec, c.Scope
 			out.Again, out.Started, out.Uses = c.Again, c.Started, c.Uses
 			out.Outer, out.Locks, out.Deferred = c.Outer, c.Locks, c.Deferred
 			out.Outside, out.WaitsFor, out.Handed, out.Drains, out.Shut = c.Outside, c.WaitsFor, c.Handed, c.Drains, c.Shut
+			out.Thread, out.Duties, out.Passed, out.Begun = c.Thread, c.Duties, c.Passed, c.Begun
 			out.Held = c.Held
 			for _, m := range c2.Held {
 				if m.mustUnlock() && !c2.among(r.cells, m) {

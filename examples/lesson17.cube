@@ -1,0 +1,111 @@
+//go:build ignore
+
+package main
+
+import (
+	"fmt"
+	"sync"
+)
+
+// ---- 1. All in, then all out
+
+checked func Double(in <-chan int) <-chan int {
+	out := make(chan int)
+	go func() {
+		defer close(out)
+		for x := range in {
+			out <- x + x
+		}
+	}()
+	return out
+}
+
+checked func Sum(n int) int {
+	todo := make(chan int)
+	doubled := Double(todo)
+	go func() { // without go, nobody would receive yet
+		defer close(todo)
+		for i := range n {
+			todo <- i
+		}
+	}()
+	sum := 0
+	for x := range doubled {
+		sum += x
+	}
+	return sum
+}
+
+// ---- 2. Stopping early
+
+checked func First(n int) int {
+	found := -1
+	for x := range Double(Upto(n)) {
+		if found < 0 && x > 10 {
+			found = x // a return here would leave two goroutines waiting
+		}
+	}
+	return found
+}
+
+checked func Upto(n int) <-chan int {
+	out := make(chan int)
+	go func() {
+		defer close(out)
+		for i := range n {
+			out <- i
+		}
+	}()
+	return out
+}
+
+// ---- 3. One result
+
+checked func Later(n int) int {
+	answer := make(chan int, 1)
+	promise owed(answer) == 1
+	go func() { answer <- n * n }()
+	return <-answer
+}
+
+// ---- 4. Two locks
+
+pure type Stock struct {
+	mu   sync.Mutex
+	Left int
+}
+
+pure type Till struct {
+	mu   sync.Mutex
+	Cash int
+}
+
+checked func Sell(s *Stock, t *Till, price int)
+	requires shared(s) && shared(t)
+{
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	s.Left--
+	t.Cash += price
+}
+
+checked func Refund(s *Stock, t *Till, price int)
+	requires shared(s) && shared(t)
+{
+	s.mu.Lock() // first this one, as in Sell
+	defer s.mu.Unlock()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	s.Left++
+	t.Cash -= price
+}
+
+func main() {
+	fmt.Println(Sum(10), First(100), Later(7))
+	s, t := &Stock{Left: 3}, &Till{}
+	Sell(s, t, 5)
+	Refund(s, t, 5)
+	fmt.Println(s.Left, t.Cash)
+}

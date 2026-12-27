@@ -74,6 +74,9 @@ func pass(name string, src []byte, taken map[string]bool, again bool) (decls []*
 	for _, body := range ck.Bodies {
 		body()
 	}
+	for _, e := range ck.noHangs() {
+		panic(e)
+	}
 	note = ""
 	if len(ck.Missing) > 0 {
 		return decls, nil, fillIn(file, src, ck.Missing), nil

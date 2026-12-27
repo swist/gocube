@@ -39,7 +39,7 @@ func TestSumAll(t *testing.T) {
 	}
 }
 
-// The checker says nothing about goroutines that wait for ever, so this looks for them.
+// The checker says that no goroutine waits for ever. This looks at a few runs.
 func TestNothingLeftRunning(t *testing.T) {
 	paths := append([]string{"missing"}, files(t, 200)...)
 	before := runtime.NumGoroutine()
