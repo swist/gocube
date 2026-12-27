@@ -188,7 +188,8 @@ func (c Ctx) makeChan(e *Call, ty Value, then func(Ctx, Term, Value) Term) Term 
 	out := c.hidden("a new channel", ty)
 	ch, open := out.Env[c.level()], openChan(ty)
 	out = out.unlikeHeld(ch, ty, open)
-	out = out.hold(cell{Ptr: ch, Val: VPrim{Op: "nothing"}, Type: open})
+	out = out.hold(cell{Ptr: ch, Val: uncounted, Type: open})
+	out.Made = ch
 	return then(out, out.quote(ch), ty)
 }
 
@@ -254,7 +255,7 @@ func (c Ctx) channel(e Expr, what string) (ch, ty Value) {
 	if !c.Owner {
 		fail(e.Pos(), "only a checked func can %s a channel", what)
 	}
-	t, ty := c.infer(e)
+	t, ty := c.infer(c.named(e))
 	if !isChan(ty) {
 		fail(e.Pos(), "can't %s this, because it has type %s", what, c.show(ty))
 	}
@@ -273,6 +274,13 @@ func (c Ctx) stillOpen(at token.Pos, ch, ty Value) int {
 	}
 	c.isThere(at, c.Held[i], what)
 	return i
+}
+
+// noEnd reports that somebody else may receive from a channel. ptr is its receiving end.
+func (c Ctx) noEnd(at token.Pos, ptr Value, what string) {
+	ch := ptr.(VPrim).Args[0]
+	c.receivesFrom(at, ch)
+	fail(at, "can't prove %s\n    nobody counts what comes from %s. If it was made here, write promise owed(%s) == n right after that. If not, say so in the requires: owns(<-%s)", what, c.show(ch), c.show(ch), c.show(ch))
 }
 
 // noRight reports that nothing says ch is open.
@@ -305,7 +313,9 @@ func (c Ctx) send(s *Send, next func(Ctx) Term) Term {
 			ch, ty := c.channel(on, "send on")
 			elem := ty.(VPrim).Args[0]
 			return c.effect(x, elem, func(c Ctx, t Term, _ Value) Term {
-				c.used(c.Held[c.stillOpen(on.Pos(), ch, ty)], false)
+				i := c.stillOpen(on.Pos(), ch, ty)
+				c.used(c.Held[i], false)
+				c = c.minus(i)
 				return next(c.handOver(x.Pos(), eval(c.Env, t), elem))
 			})
 		})
@@ -332,6 +342,7 @@ func (c Ctx) closes(at token.Pos, ch, ty Value) Ctx {
 	if len(m.Readers) > 0 {
 		c.race(at, m, "can't close "+c.show(ch)+" here")
 	}
+	c.allSent(at, m)
 	c.used(m, true)
 	c.Held = append(append([]cell(nil), c.Held[:i]...), c.Held[i+1:]...)
 	c.Gone = append(c.Gone[:len(c.Gone):len(c.Gone)], gone{ptr: ch, at: at, closed: true})
@@ -351,7 +362,7 @@ func (c Ctx) receive(e *Recv, comma bool, then func(c Ctx, v, ty, ok Value) Term
 	if c.Spec || !c.Owner {
 		fail(e.At, "only a checked func can receive, and only in its body")
 	}
-	t, ty := c.infer(e.X)
+	t, ty := c.infer(c.named(e.X))
 	if !isChan(ty) {
 		fail(e.X.Pos(), "can't receive from this, because it has type %s", c.show(ty))
 	}
@@ -377,23 +388,33 @@ func (c Ctx) receive(e *Recv, comma bool, then func(c Ctx, v, ty, ok Value) Term
 		*c.Drains = append(*c.Drains, gone{ptr: ch, at: e.At})
 	}
 
+	count := c.receivesFrom(e.X.Pos(), ch) // before the zero value, because that doesn't count
 	sent := c.hidden("the value from "+c.show(ch), elem)
 	v := sent.Env[c.level()]
+	if count >= 0 {
+		sent = sent.minus(count)
+	}
 	if len(es) > 0 {
 		f := sent.inValue(elem, v)
 		sent = f.give(es, "it was received").unframe(sent)
 	}
 	zero := c.zero(elem)
-	if open || !comma && len(es) == 0 && zero != nil {
+	if open || !comma && len(es) == 0 && zero != nil && count < 0 {
 		return then(sent, v, elem, VLit{true}) // a zero is a value like any other
 	}
 	sent.Twice = true
 	then(sent, v, elem, VLit{true})
 	shut := c
 	shut.Twice = true
+	if count >= 0 {
+		shut = shut.assume(drained(ch), true).empty()
+		if !comma && shut.proves(VLit{false}) {
+			return done // more must be coming, so it isn't closed
+		}
+	}
 	shut.Shut = append(c.Shut[:len(c.Shut):len(c.Shut)], e.At)
 	if zero == nil {
-		zero, elem = VPrim{Op: "nothing"}, noValue
+		zero, elem = uncounted, noValue
 	}
 	then(shut, zero, elem, VLit{false})
 	return done
@@ -404,7 +425,13 @@ func (c Ctx) fromShut() string {
 	if len(c.Shut) == 0 {
 		return ""
 	}
-	return "\n    the receive" + c.onLine(c.Shut[len(c.Shut)-1]) + " gives nil if the channel is closed. To rule that out, use v, ok := <-ch and look at ok"
+	hint := "\n    the receive" + c.onLine(c.Shut[len(c.Shut)-1]) + " gives nil if the channel is closed. To rule that out, use v, ok := <-ch and look at ok"
+	for _, m := range c.Held {
+		if isComing(m.Type) {
+			return hint + ". Or prove that more are coming, for example with  invariant " + c.countName(m) + " == n - i"
+		}
+	}
+	return hint
 }
 
 // receiveOne is receive for a place that needs one value.

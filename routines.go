@@ -32,11 +32,14 @@ type routine struct {
 	from  Ctx // where it was started
 	body  *Block
 	cells []cell // what it took. Read: it only reads this
+	uses  map[int]bool
 	locks []gone // the mutexes of others that it locks
 
-	drains []gone     // the channels that it goes through until they are closed
-	outer  []*routine // goroutines that it may wait for itself
-	leaves string     // why there can't be many of these, if there is a reason
+	drains  []gone        // the channels that it goes through until they are closed
+	outer   []*routine    // goroutines that it may wait for itself
+	settled map[int]Value // the counts of what it borrowed, once it's done
+	empty   []Value       // the channels that are drained then
+	leaves  string        // why there can't be many of these, if there is a reason
 
 	// It's one of many, all started by the same line in a loop. These have used nothing
 	// alone that others know of, so Wait learns nothing, except that they are done.
@@ -144,7 +147,7 @@ func (c Ctx) groupCall(e Expr, next func(Ctx) Term) Term {
 			n := len(out.Started)
 			out.Started = append(out.Started[:n:n], r)
 		}
-		return next(out)
+		return next(out.ran(r.at, VLit{true}))
 	case "Wait":
 		if len(call.Args) != 0 {
 			fail(sel.At, "Wait takes no arguments")
@@ -199,6 +202,7 @@ func (c Ctx) start(at token.Pos, body *Block, literal, waited bool) (Ctx, *routi
 	in := c.inner()
 	in.Uses, in.Started, in.Outer, in.Locks, in.Drains = uses, nil, map[int]bool{}, &locks, &r.drains
 	in.Outside, in.WaitsFor = nil, nil
+	ends := c.newEndings()
 	if literal {
 		in.Outside, in.WaitsFor = c.Started, taken
 	}
@@ -211,6 +215,7 @@ func (c Ctx) start(at token.Pos, body *Block, literal, waited bool) (Ctx, *routi
 		in.note(body.List, nil)
 	}
 	in.routineBody(body, c.Held, func(c2 Ctx) Term {
+		ends.add(c2)
 		for _, m := range c2.Held {
 			if _, used := uses[m.ID]; m.mustUnlock() && (used || !in.Outer[m.ID]) {
 				if !waited {
@@ -221,7 +226,7 @@ func (c Ctx) start(at token.Pos, body *Block, literal, waited bool) (Ctx, *routi
 			// Wait notices this too, but not if there are many of these.
 			for _, before := range c.Held {
 				if m.ID == before.ID && len(m.Readers) > len(before.Readers) {
-					r.leaves = "it leaves another goroutine running, which " + map[bool]string{false: "reads ", true: "sends on "}[isOpen(m.Type)] + c2.show(m.Ptr)
+					r.leaves = "it leaves another goroutine running, which " + c2.borrower(m)
 				}
 			}
 		}
@@ -275,8 +280,8 @@ func (c Ctx) start(at token.Pos, body *Block, literal, waited bool) (Ctx, *routi
 		cells = append(cells, mine)
 	}
 	c.Held = rest
-	r.cells, r.locks = cells, locks
-	return c, r
+	r.cells, r.locks, r.uses = cells, locks, uses
+	return ends.settle(c, r), r
 }
 
 // routineBody runs a body that has no result, up to each place where it can end.
@@ -311,6 +316,12 @@ func (c Ctx) wait(at token.Pos, group int, next func(Ctx) Term) Term {
 		if r.many {
 			for i, m := range c.Held {
 				c.Held[i].Readers = without(m.Readers, r.at)
+				c.Held[i].Back = m.Back || len(m.Readers) > len(c.Held[i].Readers)
+			}
+			if some := c.Ran[r.at]; some != nil {
+				for _, ch := range r.empty {
+					c = c.assume(either(negate(some), drained(ch)), true)
+				}
 			}
 			return c.wait(at, group, next)
 		}
@@ -318,6 +329,7 @@ func (c Ctx) wait(at token.Pos, group int, next func(Ctx) Term) Term {
 			for _, x := range r.cells {
 				if x.ID == m.ID && x.Read {
 					c.Held[i].Readers = without(m.Readers, r.at)
+					c.Held[i].Back = true
 				}
 			}
 		}
@@ -347,10 +359,15 @@ func (c Ctx) wait(at token.Pos, group int, next func(Ctx) Term) Term {
 					out = out.hold(m)
 				}
 			}
+			for _, m := range c2.Held {
+				if v := r.settled[m.ID]; v != nil && m.Read {
+					out = out.learnValue(prim("==", v, m.Val))
+				}
+			}
 			return out.wait(at, group, next)
 		})
 	}
-	return next(c)
+	return next(c.empty())
 }
 
 func without(readers []token.Pos, at token.Pos) (out []token.Pos) {
@@ -381,7 +398,7 @@ func (c Ctx) settled(at token.Pos, held []cell) {
 			}
 		}
 		if len(m.Readers) > before {
-			c.race(at, m, map[bool]string{false: "can't prove that nobody reads ", true: "can't prove that nobody sends on "}[isOpen(m.Type)]+c.show(m.Ptr)+" any more, and it was only borrowed")
+			c.race(at, m, "can't prove that nobody "+c.borrower(m)+" any more, and it was only borrowed")
 		}
 	}
 }
@@ -397,6 +414,9 @@ func (c Ctx) used(m cell, more bool) {
 func (c Ctx) race(at token.Pos, m cell, what string) {
 	if isOpen(m.Type) {
 		fail(at, "possible panic: %s\n    the goroutine started%s may still send on %s. Wait for it first", what, c.onLine(m.Readers[len(m.Readers)-1]), c.show(m.Ptr))
+	}
+	if isComing(m.Type) {
+		fail(at, "%s\n    the goroutine started%s may still receive. Wait for it first", what, c.onLine(m.Readers[len(m.Readers)-1]))
 	}
 	fail(at, "possible race: %s\n    the goroutine started%s may still be reading %s", what, c.onLine(m.Readers[len(m.Readers)-1]), c.show(m.Ptr))
 }

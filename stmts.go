@@ -34,6 +34,8 @@ func (c Ctx) stmts(list []Stmt, then func(Ctx) Term) Term {
 
 func (c Ctx) stmt(list []Stmt, then func(Ctx) Term) Term {
 	next := func(c Ctx) Term { return c.stmts(list[1:], then) }
+	made := c.Made
+	c.Made = nil
 
 	switch s := list[0].(type) {
 	case *Assert:
@@ -42,6 +44,9 @@ func (c Ctx) stmt(list []Stmt, then func(Ctx) Term) Term {
 		v := eval(c.Env, in.check(s.X, vBool))
 		c.mustProve(s.X.Pos(), "this", v)
 		return next(c.assume(v, true))
+
+	case *Promise:
+		return next(c.promises(s, made))
 
 	case *Return:
 		if s.X == nil && !c.Owner {
@@ -119,7 +124,7 @@ func (c Ctx) stmt(list []Stmt, then func(Ctx) Term) Term {
 	case *Range:
 		return c.hoist(s.Over, false, func(c Ctx, x Expr) Term {
 			r := *s
-			r.Over = x
+			r.Over = c.named(x)
 			return c.rangeLoop(&r, next)
 		})
 
@@ -200,7 +205,7 @@ func (c Ctx) assignPlain(s *Assign, next func(Ctx) Term) Term {
 			fail(id.At, "_ isn't supported here")
 		}
 		v := c.target(id, s.Define)
-		value := s.Values[i]
+		value := c.named(s.Values[i])
 		if appended(value) != nil && !s.Define {
 			var known Ctx
 			known, value = c.appendTo(id, value)

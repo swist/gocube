@@ -424,7 +424,7 @@ func (c Ctx) usedAfter(id *Ident, declared token.Pos) (found token.Pos) {
 			again = again || n.At <= id.At && id.At <= n.Body.End && declared < n.At
 		case *Routine, *FuncLit:
 			again = true
-		case *Assert:
+		case *Assert, *Promise:
 			return
 		case *StructLit: // not the names of the fields
 			for _, v := range n.Values {

@@ -160,7 +160,7 @@ func TestChannelsReject(t *testing.T) {
 		"send the wrong way":    {`checked func F(in <-chan int) { in <- 1 }`, "only for receiving"},
 		"receive the wrong way": {`checked func F(out chan<- int) { <-out }`, "only for sending"},
 		"close the wrong way":   {`checked func F(in <-chan int) { close(in) }`, "only for receiving"},
-		"right to receive":      {`checked func F(in <-chan int) requires sends(in) { }`, "Receiving needs no right"},
+		"right to receive":      {`checked func F(in <-chan int) requires sends(in) { }`, "only needs a right if"},
 		"sends of a pointer":    {`checked func F(p *Job) requires sends(p) { }`, "sends needs a channel"},
 		"reads of a channel":    {`checked func F(p chan int) requires reads(p) { }`, "use sends"},
 		"ensures sends":         {`checked func F(p chan int) preserves sends(p) { }`, "goes back by itself"},
@@ -207,12 +207,10 @@ func TestReceivedLater(t *testing.T) {
 // It also runs programs that end with a statement that was refused. Those may be fine, and
 // how many are says how much the checker asks for that isn't needed.
 func TestChannelsRandom(t *testing.T) {
-	programs, seed := 60, 1
-	fmt.Sscan(os.Getenv("PROGRAMS"), &programs)
-	fmt.Sscan(os.Getenv("SEED"), &seed)
-	const start = "a := &Job{1}; b := &Job{2}; c := make(chan *Job, 40); d := make(chan *Job, 40); e := make(chan int, 40); var wg sync.WaitGroup; "
-	const used = "a, b, c, d, e"
-	const header = `package main
+	racingPrograms{
+		start: "a := &Job{1}; b := &Job{2}; c := make(chan *Job, 40); d := make(chan *Job, 40); e := make(chan int, 40); var wg sync.WaitGroup; ",
+		used:  "a, b, c, d, e",
+		header: `package main
 import "sync"
 pure type Job struct { N int }
 trusted func must(a, b int) requires a == b
@@ -221,7 +219,22 @@ checked func Emit(out chan<- int, n int) requires sends(out) { out <- n }
 checked func Pass(out chan<- *Job, j *Job) requires sends(out) && owns(j) { out <- j }
 checked func Take(in <-chan *Job) *Job ensures result == nil || owns(result) { return <-in }
 checked func Finish(out chan<- *Job) requires owns(out) { close(out) }
-`
+`,
+		stmt: func(r *rand.Rand, step int) string { return chanStmt(r, 0) },
+	}.run(t)
+}
+
+// racingPrograms are random programs to run with the race detector on.
+type racingPrograms struct {
+	header, start, used string                              // used has the variables of start
+	stmt                func(r *rand.Rand, step int) string // one of 14
+}
+
+func (p racingPrograms) run(t *testing.T) {
+	programs, seed := 60, 1
+	fmt.Sscan(os.Getenv("PROGRAMS"), &programs)
+	fmt.Sscan(os.Getenv("SEED"), &seed)
+	header, start, used := p.header, p.start, p.used
 	check := func(body string) error {
 		_, _, err := process("t.cube", []byte(header+"checked func F() { "+body+"wg.Wait() }"))
 		return err
@@ -230,8 +243,8 @@ checked func Finish(out chan<- *Job) requires owns(out) { close(out) }
 	each(programs, func(i int) {
 		r := rand.New(rand.NewPCG(uint64(i+seed), 11))
 		body := start
-		for range 14 {
-			next := body + chanStmt(r, 0, i) + "; "
+		for step := range 14 {
+			next := body + p.stmt(r, step) + "; "
 			if check(next) == nil {
 				body = next
 			} else if r.IntN(3) == 0 || bad[i] == "" {
@@ -253,14 +266,16 @@ checked func Finish(out chan<- *Job) requires owns(out) { close(out) }
 	text := string(out)
 	for i, b := range bad {
 		if b != "" {
-			text += fmt.Sprintf("func Bad%d() { %swg.Wait() }\n", i, b)
+			text += fmt.Sprintf("func Bad%d() { %swg.Wait() }\n", i, erased(b))
 			run += fmt.Sprintf("try(\"Bad%d\", Bad%d); ", i, i)
 		}
 	}
-	text = strings.ReplaceAll(text, start, start+strings.Repeat("_, ", 4)+"_ = "+used+"; ")
+	text = strings.ReplaceAll(text, "var wg sync.WaitGroup; ", "var wg sync.WaitGroup; "+strings.Repeat("_, ", strings.Count(used, ","))+"_ = "+used+"; ")
+	text = regexp.MustCompile(`go ([A-Z]\w*\([^()]*\))`).ReplaceAllString(text, "go func() { $1 }()")
 	text = strings.ReplaceAll(text, "func() {", "func() { defer caught();")
 	text = strings.Replace(text, `import "sync"`, `import ("sync"; "fmt"; "os"; "runtime/debug"; "time")
 func use(n int) { }
+func use2() bool { return time.Now().UnixNano()&1024 == 0 }
 func must(a, b int) { if a != b { panic("wrong value") } }
 func caught() { if r := recover(); r != nil { fmt.Fprintf(os.Stderr, "==================\nCRASH %v\n%s\n==================\n", r, debug.Stack()) } }
 func try(name string, f func()) {
@@ -313,14 +328,14 @@ func try(name string, f func()) {
 	t.Logf("%d programs accepted, with %d statements. Of %d refused, %d raced or crashed. %d of those accepted never finished", programs, length, refused, justly, programs-finished)
 }
 
-func chanStmt(r *rand.Rand, depth, seed int) string {
+func chanStmt(r *rand.Rand, depth int) string {
 	pick := func(from ...string) string { return from[r.IntN(len(from))] }
 	job, ch := pick("a", "b"), pick("c", "d")
 	n := r.IntN(3)
 	inner := func() string {
-		s := chanStmt(r, depth+1, seed)
+		s := chanStmt(r, depth+1)
 		if r.IntN(2) == 0 {
-			s += "; " + chanStmt(r, depth+1, seed)
+			s += "; " + chanStmt(r, depth+1)
 		}
 		return s
 	}

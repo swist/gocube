@@ -53,6 +53,13 @@ type Memory struct {
 	Shut   []token.Pos // the receives that found their channel closed
 	Last   []Value     // the types of the results of the last call
 
+	// For counts, see counts.go.
+	Made  Value               // the channel that the last statement made
+	Named bool                // a channel with a promise is fine here
+	Ends  []Value             // inside a func literal: the receiving ends that others may have
+	More  []Expr              // conditions that come later, for what they say is owed
+	Ran   map[token.Pos]Value // whether a goroutine was started there
+
 	// For goroutines, see routines.go.
 	Started  []*routine        // those that a Wait will wait for
 	Uses     map[int]bool      // the memory used so far, by ID: true if it was more than reading
@@ -81,6 +88,7 @@ type cell struct {
 	Unless   Value       // if this is true, we don't have it after all. nil: we do
 	Parent   int         // the ID of the struct whose requires gave us this
 	Owned    bool        // that struct owns it, even if we may only read
+	Back     bool        // a receiving end that goroutines had, and we waited for them
 }
 
 // gone says who took a pointer, for error messages.
@@ -145,7 +153,7 @@ func (ck *Checker) checked(d *Decl, c Ctx, doms []Term, kinds []kind) {
 			fail(d.TParams[i].Type.Pos(), "a checked func can only have ordinary types in [ ] for now")
 		}
 	}
-	for _, n := range []string{"owns", "reads", "sends", "shared", "old"} {
+	for _, n := range []string{"owns", "reads", "sends", "receives", "shared", "old", "owed", "coming", "drained"} {
 		if ck.Globals[n] != nil {
 			fail(d.At, "%s is declared in this package, so contracts can't use its usual meaning", n)
 		}
@@ -200,7 +208,9 @@ func (ck *Checker) bodyOf(d *Decl, c Ctx, names []string, want Value, types []Va
 		}
 	}
 	c.Owner = true
+	c.More = d.Ensures
 	c = c.give(d.Requires, "")
+	c.More = nil
 	entry := c.Held
 	c.Entry = &entry
 
@@ -265,6 +275,7 @@ func (ck *Checker) bodyOf(d *Decl, c Ctx, names []string, want Value, types []Va
 			}
 			c = c.runDeferred(at)
 			c.settled(at, nil)
+			c.returned(at, d, names, types, out)
 			f.Held, f.Gone, f.Facts = c.Held, c.Gone, c.Facts
 			f = f.take(d.Ensures, at, "what is ensured here", d.Name, readable(c.Held))
 			for _, m := range f.Held {
@@ -298,7 +309,7 @@ func (c Ctx) values(e Expr, types []Value, then func(Ctx, []Value) Term) Term {
 		if i == len(list) {
 			return then(c, out)
 		}
-		return c.effect(list[i], types[i], func(c Ctx, t Term, _ Value) Term {
+		return c.effect(c.named(list[i]), types[i], func(c Ctx, t Term, _ Value) Term {
 			return from(c, i+1, append(out[:i:i], eval(c.Env, t)))
 		})
 	}
@@ -370,7 +381,7 @@ func owning(es []Expr) bool {
 				return
 			}
 			id, ok := call.Fn.(*Ident)
-			found = found || ok && (id.Name == "owns" || id.Name == "reads" || id.Name == "sends" || id.Name == "shared")
+			found = found || ok && (id.Name == "owns" || id.Name == "reads" || id.Name == "sends" || id.Name == "receives" || id.Name == "shared")
 		})
 	}
 	return found
@@ -385,14 +396,6 @@ type claim struct {
 	elem   Value
 	null   Value
 	unless Value // the b, or nil
-}
-
-// word is how the claim was written.
-func (k claim) word(kind string) string {
-	if kind == "reads" && isOpen(k.elem) {
-		return "sends"
-	}
-	return kind
 }
 
 func either(a, b Value) Value {
@@ -423,7 +426,7 @@ func (c Ctx) claim(e Expr) claim {
 		return claim{}
 	}
 	id, ok := call.Fn.(*Ident)
-	if !ok || id.Name != "owns" && id.Name != "reads" && id.Name != "sends" && id.Name != "shared" || c.lookup(id.Name) >= 0 {
+	if !ok || id.Name != "owns" && id.Name != "reads" && id.Name != "sends" && id.Name != "receives" && id.Name != "shared" || c.lookup(id.Name) >= 0 {
 		return claim{}
 	}
 	if len(call.Args) != 1 {
@@ -432,7 +435,19 @@ func (c Ctx) claim(e Expr) claim {
 	if c.Under != nil {
 		c = c.assume(c.Under, false)
 	}
-	t, ty := c.infer(call.Args[0])
+	x := call.Args[0]
+	r, isEnd := x.(*Recv)
+	if isEnd && id.Name == "owns" {
+		x = r.X
+	}
+	t, ty := c.infer(x)
+	if isEnd && id.Name == "owns" || id.Name == "receives" {
+		if !receivable(ty) {
+			fail(x.Pos(), "%s is about receiving, and this has type %s", id.Name, c.show(ty))
+		}
+		elem := comingFrom(ty)
+		return claim{kind: map[string]string{"owns": "owns", "receives": "reads"}[id.Name], x: x, ptr: end(eval(c.Env, t)), elem: elem, null: prim("nil", elem)}
+	}
 	if lends(ty) && id.Name != "shared" {
 		if x, ok := call.Args[0].(*Ident); !ok || c.lookup(x.Name) < 0 {
 			fail(call.Args[0].Pos(), "%s of a slice or a map only works for a parameter for now", id.Name)
@@ -441,7 +456,7 @@ func (c Ctx) claim(e Expr) claim {
 	}
 	if isChan(ty) && (id.Name == "owns" || id.Name == "sends") {
 		if ty.(VPrim).Op == "<-chan" {
-			fail(call.Args[0].Pos(), "%s is about sending, and this is a %s. Receiving needs no right", id.Name, c.show(ty))
+			fail(call.Args[0].Pos(), "%s is about sending, and this is a %s. Receiving only needs a right if it matters how many come: owns(<-ch), or receives(ch)", id.Name, c.show(ty))
 		}
 		return claim{kind: map[string]string{"owns": "owns", "sends": "reads"}[id.Name], x: call.Args[0], ptr: eval(c.Env, t), elem: openChan(ty), null: null(ty)}
 	}
@@ -449,7 +464,7 @@ func (c Ctx) claim(e Expr) claim {
 		fail(call.Args[0].Pos(), "sends needs a channel, but this has type %s", c.show(ty))
 	}
 	if isChan(ty) && id.Name == "reads" {
-		fail(id.At, "receiving needs no right. For sending, use sends")
+		fail(id.At, "for sending, use sends. For receiving, use receives, if it matters how many come")
 	}
 	if !isPointer(ty) {
 		fail(call.Args[0].Pos(), "%s needs a pointer, but this has type %s", id.Name, c.show(ty))
@@ -496,6 +511,9 @@ func (c Ctx) giveSome(es []Expr, from string, skip func(int) bool) Ctx {
 			if isOpen(k.elem) {
 				fail(e.Pos(), "write requires sends(...) and leave it out of ensures: the right to send goes back by itself")
 			}
+			if isComing(k.elem) {
+				fail(e.Pos(), "write requires receives(...) and leave it out of ensures: the right to receive goes back by itself")
+			}
 			fail(e.Pos(), "write requires reads(...) and leave it out of ensures: what is only read goes back by itself")
 		}
 		for _, m := range c.Held {
@@ -512,9 +530,24 @@ func (c Ctx) giveSome(es []Expr, from string, skip func(int) bool) Ctx {
 		} else if id, ok := k.x.(*Ident); ok && c.Parent == 0 {
 			name = id.Name
 		}
-		c = c.hidden(name, k.elem)
-		c = c.hold(cell{Ptr: k.ptr, Val: c.Env[c.level()-1], Type: k.elem, Read: read, Unless: unless, Parent: c.Parent, Owned: k.kind == "owns"})
-		c = c.assume(either(unless, negate(prim("same", k.ptr, k.null))), true)
+		var val Value = uncounted
+		if counts := isComing(k.elem); counts || isOpen(k.elem) {
+			if counts || saysOwed(append(es[:len(es):len(es)], c.More...), k.x) {
+				name = c.countName(cell{Ptr: k.ptr, Type: k.elem})
+				if from != "" {
+					name = "(" + name + " after " + from + ")"
+				}
+				c = c.hidden(name, vInt)
+				val = c.Env[c.level()-1]
+			}
+		} else {
+			c = c.hidden(name, k.elem)
+			val = c.Env[c.level()-1]
+		}
+		c = c.hold(cell{Ptr: k.ptr, Val: val, Type: k.elem, Read: read, Unless: unless, Parent: c.Parent, Owned: k.kind == "owns"})
+		if !isComing(k.elem) {
+			c = c.assume(either(unless, negate(prim("same", k.ptr, k.null))), true)
+		}
 		c = c.open(c.Held[len(c.Held)-1], from, nil)
 	}
 	c.Spec = spec
@@ -718,6 +751,9 @@ func (c Ctx) take(es []Expr, at token.Pos, what, who string, seen []cell) Ctx {
 	c.Held = append([]cell(nil), c.Held...)
 	c, _ = c.takeSome(es, at, what, who, seen, nil)
 	for i := range c.Held {
+		if m := c.Held[i]; m.Lent && m.counts() {
+			c = c.recount(i, " after "+who)
+		}
 		c.Held[i].Lent = false // it comes back at the end of the call
 	}
 	return c
@@ -761,7 +797,7 @@ func (c Ctx) takeSome(es []Expr, at token.Pos, what, who string, seen []cell, fa
 		if c.Lend {
 			kind = "reads"
 		}
-		text := what + ": " + k.word(kind) + "(" + c.show(k.ptr) + ")"
+		text := what + ": " + c.right(k.ptr, k.elem, kind == "reads")
 		i := from.find(k.ptr)
 		if i < 0 && in.find(k.ptr) >= len(seen) {
 			fail(at, "can't prove %s\n    the same call already uses %s, and what is owned can't be used twice", text, c.show(k.ptr))
@@ -770,6 +806,9 @@ func (c Ctx) takeSome(es []Expr, at token.Pos, what, who string, seen []cell, fa
 			err := try(func() {
 				if isOpen(k.elem) {
 					from.noRight(at, k.ptr, text)
+				}
+				if isComing(k.elem) {
+					from.noEnd(at, k.ptr, text)
 				}
 				from.notHeld(at, k.ptr, text)
 			})
@@ -780,6 +819,12 @@ func (c Ctx) takeSome(es []Expr, at token.Pos, what, who string, seen []cell, fa
 		}
 		from.isThere(at, rest[i], text)
 		m := rest[i]
+		if m.counts() && m.Lent {
+			fail(at, "can't prove %s\n    the same call already uses %s, and then its count can't be right", text, c.show(k.ptr))
+		}
+		if m.counts() && isOpen(k.elem) && kind != "reads" && !saysOwed(es, k.x) {
+			fail(at, "can't prove %s\n    %s has a promise to keep, and this contract doesn't say how much of it is left. Add owed(...) == ... to it", text, c.show(k.ptr))
+		}
 		if kind == "reads" {
 			rest = append([]cell(nil), rest...)
 			rest[i].Lent = true
@@ -795,6 +840,9 @@ func (c Ctx) takeSome(es []Expr, at token.Pos, what, who string, seen []cell, fa
 		} else {
 			if m.Read && isOpen(k.elem) {
 				fail(at, "can't prove %s\n    this func may only send on it, because its requires says sends and not owns", text)
+			}
+			if m.Read && isComing(k.elem) {
+				fail(at, "can't prove %s\n    others may receive too, because the requires of this func says receives(...) and not owns(<-...)", text)
 			}
 			if m.Read {
 				fail(at, "can't prove %s\n    this func may only read it, because its requires says reads and not owns", text)
@@ -914,11 +962,7 @@ func (c Ctx) notHeld(at token.Pos, ptr Value, what string) {
 	}
 	var held []string
 	for _, m := range c.Held {
-		if isOpen(m.Type) {
-			held = append(held, map[bool]string{false: "owns", true: "sends"}[m.Read]+"("+c.show(m.Ptr)+")")
-			continue
-		}
-		held = append(held, map[bool]string{false: "owns", true: "reads"}[m.Read]+"("+c.show(m.Ptr)+")")
+		held = append(held, c.right(m.Ptr, m.Type, m.Read))
 	}
 	if held == nil {
 		held = []string{"nothing. If the caller has it, say so: requires reads(" + c.show(ptr) + "), or preserves owns(" + c.show(ptr) + ")"}
@@ -995,7 +1039,9 @@ func (c Ctx) old(e *Call) (Term, Value) {
 		return nil, nil
 	}
 	switch id.Name {
-	case "owns", "reads", "sends", "shared":
+	case "owed", "coming", "drained":
+		return c.count(id, e)
+	case "owns", "reads", "sends", "receives", "shared":
 		if c.Spec && c.Owner {
 			fail(id.At, "%s can only be joined to other conditions with &&, in a requires or ensures", id.Name)
 		}
@@ -1212,6 +1258,8 @@ func (c Ctx) call(e *Call, g *Global, id *Ident, args []argument, need Value) (C
 		}
 		args = args[:g.Arity]
 	}
+	args, known := c.given(args)
+	count := len(args)
 	args = c.complete(e, id, g.Type, args, need)
 	if len(args) != g.Arity {
 		fail(e.Pos(), "%s takes %s, not %d", id.Name, plural(g.Arity, "argument"), len(args))
@@ -1246,6 +1294,14 @@ func (c Ctx) call(e *Call, g *Global, id *Ident, args []argument, need Value) (C
 		}
 		params, vals = append(params, l), append(vals, v)
 		ty = pi.Cod(v)
+	}
+	for i, ch := range known {
+		// Types that were left out are arguments too, so look for it from the end.
+		if p := params[len(params)-count+i]; receivable(p.Type) && !claimsEnd(g.Decl.Requires, p.Name) {
+			fail(args[len(args)-count+i].Expr.Pos(), "%s has a promise about how many values come, and %s could receive some without anybody knowing. Its requires needs receives(%s) or owns(<-%s), or its type chan<-", c.show(ch), id.Name, p.Name, p.Name)
+		} else if !isChan(p.Type) {
+			fail(args[len(args)-count+i].Expr.Pos(), "%s has a promise about how many values come, so %s has to know that it's a channel", c.show(ch), id.Name)
+		}
 	}
 	for i, k := range written {
 		for j := range vals {
@@ -1283,7 +1339,7 @@ func (c Ctx) call(e *Call, g *Global, id *Ident, args []argument, need Value) (C
 		out = append(out, f.Env[f.level()-1])
 		f = f.add(Local{Name: names[i], Type: r, ID: f.level()}, out[i])
 	}
-	f = f.give(g.Decl.Ensures, id.Name)
+	f = f.give(g.Decl.Ensures, id.Name).empty()
 	// If the ensures says what a result is, use that.
 	for _, fact := range f.Facts[len(c.Facts):] {
 		if eq, ok := fact.V.(VPrim); ok && fact.Is && (eq.Op == "==" || eq.Op == "same") {
@@ -1392,7 +1448,7 @@ func (c Ctx) assignEffect(s *Assign, next func(Ctx) Term) Term {
 		return next(c)
 	}
 	if len(s.Names) == 1 {
-		return c.effect(s.Values[0], targets[0].Type, func(c Ctx, t Term, ty Value) Term {
+		return c.effect(c.named(s.Values[0]), targets[0].Type, func(c Ctx, t Term, ty Value) Term {
 			if equal(c.level(), ty, noResult) {
 				return set(c, nil, nil)
 			}
@@ -1659,6 +1715,7 @@ func (c Ctx) join(j joined) Ctx {
 		unknown := func(g gone) bool { return !c.knows(g.ptr) }
 		many.locks = slices.DeleteFunc(slices.Clone(r.locks), unknown)
 		many.drains = slices.DeleteFunc(slices.Clone(r.drains), unknown)
+		many.empty = slices.DeleteFunc(slices.Clone(r.empty), func(ch Value) bool { return !c.knows(ch) })
 		c.Started = append(c.Started, &many)
 	}
 	c.Held = append([]cell(nil), c.Held...)
@@ -1732,7 +1789,9 @@ func (c Ctx) mayBeChecked(f *Sel) bool {
 
 func (c Ctx) rounds(s *For, drop map[dropped]bool, after func(Ctx) Term) Term {
 	top := c
-	for _, id := range c.changes(s) {
+	ids := c.changes(s)
+	c.sameChannel(s, ids)
+	for _, id := range ids {
 		k := c.current(id)
 		l := c.Locals[k]
 		top = top.unknown(l).kept(s, l, c.Env[k])
@@ -1765,10 +1824,18 @@ func (c Ctx) rounds(s *For, drop map[dropped]bool, after func(Ctx) Term) Term {
 	}
 	top.Held = closing(c, s.At, "what this loop needs to begin", tops).Held
 	base := append([]cell(nil), top.Held...)
+	forgot := map[int]bool{} // the counts that a round may change
+	for i, m := range top.Held {
+		if m.counts() && (drop[dropped{s, m.ID, -1}] || c.uses(s, m)) {
+			forgot[m.ID] = true
+			top = top.recount(i, " in the loop")
+		}
+	}
+	top = top.didRun(s, c, ids, drop)
 	if changes {
 		top.Held = append([]cell(nil), top.Held...)
 		for i, m := range top.Held {
-			if mine(m) {
+			if mine(m) && !isOpen(m.Type) && !isComing(m.Type) {
 				top = top.hidden("("+top.show(m.Ptr)+" in the loop)", m.Type)
 				top.Held[i].Val = top.Env[top.level()-1]
 			}
@@ -1788,6 +1855,7 @@ func (c Ctx) rounds(s *For, drop map[dropped]bool, after func(Ctx) Term) Term {
 	cond := eval(top.Env, top.check(s.Cond, vBool))
 	round := top.assume(cond, true).sharpen()
 	again := func(c2 Ctx) Term {
+		c2.sameCounts(s, base, forgot)
 		for _, e := range s.Invariants {
 			c2.mustProve(e.Pos(), "that a round of the loop keeps this invariant", check(c2, e, vBool))
 		}
@@ -1805,10 +1873,15 @@ func (c Ctx) rounds(s *For, drop map[dropped]bool, after func(Ctx) Term) Term {
 				if isOpen(m.Type) {
 					c3.noRight(s.At, m.Ptr, "that "+c3.show(m.Ptr)+" is still open in the next round of this loop")
 				}
+				if isComing(m.Type) {
+					c3.noEnd(s.At, m.Ptr, "that the next round of this loop still has "+c3.right(m.Ptr, m.Type, m.Read))
+				}
 				c3.notHeld(s.At, m.Ptr, "that the next round of this loop still holds "+c3.show(m.Ptr))
 			}
 		}
 		c3.leftRunning(s, top, base)
+		c3.stillRan(s, drop)
+		c2.sameChannel(s, ids)
 		if !sameRoutines(c2.Started, top.Started) {
 			fail(s.At, "this loop waits for a goroutine that was started before it, which can only be done once")
 		}

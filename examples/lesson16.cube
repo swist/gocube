@@ -1,0 +1,81 @@
+//go:build ignore
+
+package main
+
+import (
+	"fmt"
+	"sync"
+)
+
+pure type Job struct {
+	N, Square int
+}
+
+// Squares gives one job for each number, worked out by several goroutines.
+checked func Squares(nums []int, workers int) <-chan *Job
+	requires 1 <= workers
+	ensures owns(<-result) && coming(result) == len(nums)
+{
+	todo := make(chan int)
+	promise owed(todo) == len(nums)
+	go func() {
+		defer close(todo)
+		for i, n := range nums
+			invariant owed(todo) == len(nums) - i
+		{
+			todo <- n
+		}
+	}()
+
+	out := make(chan *Job)
+	promise owed(out) == len(nums)
+	var wg sync.WaitGroup
+	for range workers
+		invariant owed(out) == coming(todo)
+	{
+		wg.Go(func() {
+			for n := range todo
+				invariant owed(out) == coming(todo)
+			{
+				out <- &Job{N: n, Square: n * n}
+			}
+		})
+	}
+	go func() {
+		wg.Wait()
+		close(out)
+	}()
+	return out
+}
+
+// Sum receives exactly as many jobs as there are numbers, so none of them is nil.
+checked func Sum(nums []int) int {
+	jobs := Squares(nums, 3)
+	sum := 0
+	for i := range nums
+		invariant coming(jobs) == len(nums) - i
+	{
+		job := <-jobs
+		sum += job.Square
+	}
+	return sum
+}
+
+// Count goes on until the channel is closed, and has seen all of them then.
+checked func Count(nums []int) int
+	ensures result == len(nums)
+{
+	jobs := Squares(nums, 3)
+	got := 0
+	for range jobs
+		invariant got + coming(jobs) == len(nums)
+	{
+		got++
+	}
+	return got
+}
+
+func main() {
+	nums := []int{1, 2, 3, 4}
+	fmt.Println(Sum(nums), Count(nums))
+}

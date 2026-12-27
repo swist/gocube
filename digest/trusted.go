@@ -3,12 +3,17 @@
 //line trusted.cube:1:1
 package digest
 
-import "context"
+import (
+	"context"
+	"fmt"
+)
 
 // What the proofs believe about code that nobody checked.
 
 var _ context.Context                             
 var _ func(context.Context) (<-chan struct{}) = (context.Context).Done                                                          
 var _ func(context.Context) (error) = (context.Context).Err                                               
+
+var _ func(string, ...any) (error) = fmt.Errorf                                                          
 
 var _ func(string) (string, error) = sumFile                                                  
