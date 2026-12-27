@@ -27,11 +27,20 @@ import (
 // routine is a goroutine that somebody can wait for.
 type routine struct {
 	at    token.Pos
-	group int // the ID of its WaitGroup
+	group int // the number of its WaitGroup
+	depth int // where that was declared
 	from  Ctx // where it was started
 	body  *Block
 	cells []cell // what it took. Read: it only reads this
 	locks []gone // the mutexes of others that it locks
+
+	drains []gone     // the channels that it goes through until they are closed
+	outer  []*routine // goroutines that it may wait for itself
+	leaves string     // why there can't be many of these, if there is a reason
+
+	// It's one of many, all started by the same line in a loop. These have used nothing
+	// alone that others know of, so Wait learns nothing, except that they are done.
+	many bool
 }
 
 var groupType = VPrim{Op: "sync.WaitGroup"}
@@ -62,7 +71,8 @@ func (c Ctx) group(s *Var, next func(Ctx) Term) Term {
 	}
 	c.Sync = true
 	v := c.target(s.Name, true)
-	v.Type, v.ID = groupType, c.level()
+	c.Cells++
+	v.Type, v.ID, v.Group = groupType, c.level(), c.Cells
 	return next(c.add(v, c.fresh(v.Name)))
 }
 
@@ -99,10 +109,26 @@ func (c Ctx) groupCall(e Expr, next func(Ctx) Term) Term {
 	if i < 0 || !isGroup(c.Locals[i].Type) {
 		return nil
 	}
+	group := c.Locals[i].Group
 	if i < c.Literal {
-		fail(id.At, "a goroutine can't use the WaitGroup of the code around it yet, so give it one of its own")
+		if sel.Name != "Wait" || c.WaitsFor == nil {
+			fail(id.At, "a goroutine can only Wait for the WaitGroup of the code around it. For anything else, give it one of its own")
+		}
+		c.WaitsFor[group] = true
+		n := len(c.Started)
+		c.Started = c.Started[:n:n]
+		var rest []*routine
+		for _, r := range c.Outside {
+			if r.group == group {
+				c.Started = append(c.Started, r)
+			} else {
+				rest = append(rest, r)
+			}
+		}
+		c.Outside = rest
+	} else if at, ok := c.Handed[group]; ok {
+		fail(id.At, "the goroutine started%s waits for %s, so nobody else can use it any more", c.onLine(at), id.Name)
 	}
-	group := c.Locals[i].ID
 	switch sel.Name {
 	case "Go":
 		if len(call.Args) != 1 {
@@ -112,9 +138,12 @@ func (c Ctx) groupCall(e Expr, next func(Ctx) Term) Term {
 		if !ok {
 			fail(call.Args[0].Pos(), "write the goroutine here: %s.Go(func() { ... })", id.Name)
 		}
-		out, cells, locks := c.start(sel.At, f.Body, true, true)
-		n := len(c.Started)
-		out.Started = append(c.Started[:n:n], &routine{sel.At, group, c, f.Body, cells, locks})
+		out, r := c.start(sel.At, f.Body, true, true)
+		if !slices.ContainsFunc(c.Started, func(o *routine) bool { return o.many && o.at == r.at }) {
+			r.group, r.depth = group, c.Locals[i].ID
+			n := len(out.Started)
+			out.Started = append(out.Started[:n:n], r)
+		}
 		return next(out)
 	case "Wait":
 		if len(call.Args) != 0 {
@@ -145,7 +174,7 @@ func (c Ctx) goStmt(s *Go, next func(Ctx) Term) Term {
 		if len(s.Call.Args) > 0 {
 			fail(s.Call.Args[0].Pos(), "this func takes no arguments")
 		}
-		out, _, _ := c.start(s.At, r.Body, true, false)
+		out, _ := c.start(s.At, r.Body, true, false)
 		return next(out)
 	}
 	if g, _, _ := c.callee(s.Call); g == nil {
@@ -157,17 +186,22 @@ func (c Ctx) goStmt(s *Go, next func(Ctx) Term) Term {
 		}
 	}
 	// The arguments are worked out right here, so they may use variables that change.
-	out, _, _ := c.start(s.At, &Block{List: []Stmt{&Do{s.Call}}, End: s.At}, false, false)
+	out, _ := c.start(s.At, &Block{List: []Stmt{&Do{s.Call}}, End: s.At}, false, false)
 	return next(out)
 }
 
 // start checks the body of a goroutine, and finds out what memory it uses. It
 // returns what is left for the code that started it, and what the goroutine has.
-func (c Ctx) start(at token.Pos, body *Block, literal, waited bool) (Ctx, []cell, []gone) {
-	uses := map[int]bool{}
+func (c Ctx) start(at token.Pos, body *Block, literal, waited bool) (Ctx, *routine) {
+	uses, taken := map[int]bool{}, map[int]bool{}
+	r := &routine{at: at, from: c, body: body, outer: c.Started}
 	var locks []gone
 	in := c.inner()
-	in.Uses, in.Started, in.Outer, in.Locks = uses, nil, map[int]bool{}, &locks
+	in.Uses, in.Started, in.Outer, in.Locks, in.Drains = uses, nil, map[int]bool{}, &locks, &r.drains
+	in.Outside, in.WaitsFor = nil, nil
+	if literal {
+		in.Outside, in.WaitsFor = c.Started, taken
+	}
 	for _, m := range c.Held {
 		in.Outer[m.ID] = true
 	}
@@ -178,8 +212,17 @@ func (c Ctx) start(at token.Pos, body *Block, literal, waited bool) (Ctx, []cell
 	}
 	in.routineBody(body, c.Held, func(c2 Ctx) Term {
 		for _, m := range c2.Held {
-			if _, used := uses[m.ID]; m.mustUnlock() && (used || !in.Outer[m.ID]) && !waited {
-				c2.stillLocked(body.End, m)
+			if _, used := uses[m.ID]; m.mustUnlock() && (used || !in.Outer[m.ID]) {
+				if !waited {
+					c2.stillLocked(body.End, m)
+				}
+				r.leaves = "it leaves " + c2.show(m.Ptr) + " locked"
+			}
+			// Wait notices this too, but not if there are many of these.
+			for _, before := range c.Held {
+				if m.ID == before.ID && len(m.Readers) > len(before.Readers) {
+					r.leaves = "it leaves another goroutine running, which " + map[bool]string{false: "reads ", true: "sends on "}[isOpen(m.Type)] + c2.show(m.Ptr)
+				}
 			}
 		}
 		return done
@@ -190,6 +233,24 @@ func (c Ctx) start(at token.Pos, body *Block, literal, waited bool) (Ctx, []cell
 	})
 	for _, l := range locks {
 		c.locks(l.ptr, l.at)
+	}
+
+	if len(taken) > 0 {
+		r.leaves = "it waits for others"
+		handed := maps.Clone(c.Handed)
+		if handed == nil {
+			handed = map[int]token.Pos{}
+		}
+		var others []*routine
+		for _, o := range c.Started {
+			if !taken[o.group] {
+				others = append(others, o)
+			}
+		}
+		for g := range taken {
+			handed[g] = at
+		}
+		c.Started, c.Handed = others, handed
 	}
 
 	var rest, cells []cell
@@ -206,13 +267,16 @@ func (c Ctx) start(at token.Pos, body *Block, literal, waited bool) (Ctx, []cell
 			c.Gone = append(c.Gone[:len(c.Gone):len(c.Gone)], gone{ptr: m.Ptr, at: at})
 		} else {
 			mine.Read = true
-			m.Readers = append(m.Readers[:len(m.Readers):len(m.Readers)], at)
+			if !slices.Contains(m.Readers, at) { // it's there if this is one of many
+				m.Readers = append(m.Readers[:len(m.Readers):len(m.Readers)], at)
+			}
 			rest = append(rest, m)
 		}
 		cells = append(cells, mine)
 	}
 	c.Held = rest
-	return c, cells, locks
+	r.cells, r.locks = cells, locks
+	return c, r
 }
 
 // routineBody runs a body that has no result, up to each place where it can end.
@@ -242,7 +306,14 @@ func (c Ctx) wait(at token.Pos, group int, next func(Ctx) Term) Term {
 		}
 		c.Started = append(append([]*routine(nil), c.Started[:i]...), c.Started[i+1:]...)
 		c.wouldBlock(at, r)
+		c.neverClosed(at, r)
 		c.Held = append([]cell(nil), c.Held...)
+		if r.many {
+			for i, m := range c.Held {
+				c.Held[i].Readers = without(m.Readers, r.at)
+			}
+			return c.wait(at, group, next)
+		}
 		for i, m := range c.Held { // what it was reading
 			for _, x := range r.cells {
 				if x.ID == m.ID && x.Read {
@@ -259,12 +330,14 @@ func (c Ctx) wait(at token.Pos, group int, next func(Ctx) Term) Term {
 		}
 		in = in.inner()
 		in.Literal, in.Spec, in.Again = in.level(), false, true
-		in.Held, in.Started, in.Uses, in.Outer, in.Locks = r.cells, nil, nil, nil, nil
+		in.Held, in.Started, in.Uses, in.Outer, in.Locks, in.Drains = r.cells, nil, nil, nil, nil, nil
+		in.Outside, in.WaitsFor = r.outer, map[int]bool{}
 		return in.routineBody(r.body, r.cells, func(c2 Ctx) Term {
 			out := c2.unframe(c)
 			out.Want, out.Return, out.Break, out.Continue, out.Rec, out.Scope = c.Want, c.Return, c.Break, c.Continue, c.Rec, c.Scope
 			out.Again, out.Started, out.Uses = c.Again, c.Started, c.Uses
 			out.Outer, out.Locks, out.Deferred = c.Outer, c.Locks, c.Deferred
+			out.Outside, out.WaitsFor, out.Handed, out.Drains, out.Shut = c.Outside, c.WaitsFor, c.Handed, c.Drains, c.Shut
 			out.Held = c.Held
 			for _, m := range c2.Held {
 				if m.mustUnlock() && !c2.among(r.cells, m) {
@@ -308,7 +381,7 @@ func (c Ctx) settled(at token.Pos, held []cell) {
 			}
 		}
 		if len(m.Readers) > before {
-			c.race(at, m, "can't prove that nobody reads "+c.show(m.Ptr)+" any more, and it was only borrowed")
+			c.race(at, m, map[bool]string{false: "can't prove that nobody reads ", true: "can't prove that nobody sends on "}[isOpen(m.Type)]+c.show(m.Ptr)+" any more, and it was only borrowed")
 		}
 	}
 }
@@ -322,6 +395,9 @@ func (c Ctx) used(m cell, more bool) {
 
 // race reports a change to memory that a goroutine reads.
 func (c Ctx) race(at token.Pos, m cell, what string) {
+	if isOpen(m.Type) {
+		fail(at, "possible panic: %s\n    the goroutine started%s may still send on %s. Wait for it first", what, c.onLine(m.Readers[len(m.Readers)-1]), c.show(m.Ptr))
+	}
 	fail(at, "possible race: %s\n    the goroutine started%s may still be reading %s", what, c.onLine(m.Readers[len(m.Readers)-1]), c.show(m.Ptr))
 }
 

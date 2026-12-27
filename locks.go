@@ -265,7 +265,7 @@ func (c Ctx) locks(ptr Value, at token.Pos) {
 func (c Ctx) wouldBlock(at token.Pos, r *routine) {
 	for _, l := range r.locks {
 		for _, m := range c.Held {
-			if equal(c.level(), m.Ptr, l.ptr) {
+			if _, used := c.Uses[m.ID]; equal(c.level(), m.Ptr, l.ptr) && (used || !c.Outer[m.ID]) {
 				fail(at, "deadlock: this waits for the goroutine started%s, which locks %s.%s%s, and that is still locked here%s",
 					c.onLine(r.at), c.show(m.Ptr), mutexOf(m.Type), c.onLine(l.at), c.lockedOn(m))
 			}
@@ -277,11 +277,17 @@ func (c Ctx) stillLocked(at token.Pos, m cell) {
 	fail(at, "%s.%s is still locked here%s. Nobody else can ever lock it again", c.show(m.Ptr), mutexOf(m.Type), c.lockedOn(m))
 }
 
-// deferUnlock handles defer c.mu.Unlock().
-func (c Ctx) deferUnlock(s *Defer, next func(Ctx) Term) Term {
+// deferred handles defer c.mu.Unlock() and defer close(ch).
+func (c Ctx) deferred(s *Defer, next func(Ctx) Term) Term {
+	if call := c.builtinCall(s.Call, "close"); call != nil && len(call.Args) == 1 {
+		ch, ty := c.channel(call.Args[0], "close")
+		n := len(c.Deferred)
+		c.Deferred = append(c.Deferred[:n:n], gone{ptr: ch, at: call.Pos(), chanType: ty})
+		return next(c)
+	}
 	name, at, ptr, _ := c.mutexMethod(s.Call)
 	if name != "Unlock" && name != "RUnlock" {
-		fail(s.At, "defer only works for unlocking, for now: defer c.mu.Unlock()")
+		fail(s.At, "defer only works for unlocking and for closing a channel, for now: defer c.mu.Unlock(), or defer close(ch)")
 	}
 	n := len(c.Deferred)
 	c.Deferred = append(c.Deferred[:n:n], gone{ptr: ptr, at: at, read: name == "RUnlock"})
@@ -292,6 +298,10 @@ func (c Ctx) deferUnlock(s *Defer, next func(Ctx) Term) Term {
 func (c Ctx) runDeferred(at token.Pos) Ctx {
 	for i := len(c.Deferred) - 1; i >= 0; i-- {
 		d := c.Deferred[i]
+		if d.chanType != nil {
+			c = c.closes(d.at, d.ptr, d.chanType)
+			continue
+		}
 		j := c.find(d.ptr)
 		if j < 0 {
 			fail(d.at, "this unlocks something that isn't locked any more when the func ends")

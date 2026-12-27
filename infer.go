@@ -44,6 +44,9 @@ func (c Ctx) fits(e Expr, got, want Value) {
 	if ok1 && ok2 && gu.Level <= wu.Level {
 		return // a small type is also a large one
 	}
+	if isChan(got) && isChan(want) && got.(VPrim).Op == "chan" {
+		got = prim(want.(VPrim).Op, got.(VPrim).Args[0]) // it can be used for one direction only
+	}
 	if !equal(c.level(), got, want) {
 		fail(e.Pos(), "type mismatch\n    have  %s\n    want  %s", c.show(got), c.show(want))
 	}
@@ -158,7 +161,7 @@ func (c Ctx) unify(us unknownTypes, pattern, v Value) {
 			}
 		}
 	case VPrim:
-		if v, ok := v.(VPrim); ok && v.Op == p.Op {
+		if v, ok := v.(VPrim); ok && (v.Op == p.Op || isChan(p) && v.Op == "chan") {
 			all(p.Args, v.Args)
 		}
 	case VData:
@@ -473,7 +476,11 @@ func (c Ctx) typeText(v Value) (string, bool) {
 			s, ok := c.typeText(v.Args[0])
 			return "*" + s, ok
 		}
-		return v.Op, (isNum(v) || v.Op == "bool" || v.Op == "string" || v.Op == "byte" || v.Op == "error") && c.lookup(v.Op) < 0
+		if isChan(v) {
+			s, ok := c.typeText(v.Args[0])
+			return v.Op + " (" + s + ")", ok
+		}
+		return v.Op, (isNum(v) || v.Op == "bool" || v.Op == "string" || v.Op == "byte" || v.Op == "error" || v.Op == emptyStruct.Op) && c.lookup(v.Op) < 0
 	case VData:
 		if c.lookup(v.D.Name) >= 0 {
 			return "", false

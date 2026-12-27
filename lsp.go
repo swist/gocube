@@ -486,6 +486,7 @@ var builtinDoc = map[string]string{
 	"checked":            "**checked**: a func that may change memory it owns, and is kept in the Go.",
 	"owns":               "**owns(p)**: only whoever has this may write to `*p`, so nobody else is using it. It implies `p != nil`.\n\nIn separation logic: `p ↦ _`.",
 	"reads":              "**reads(p)**: `*p` may be read, and doesn't change. It comes back by itself after the call.",
+	"sends":              "**sends(ch)**: `ch` is open, and stays open until this func returns. It may send, but not close. For that it needs `owns(ch)`.",
 	"shared":             "**shared(p)**: `*p` has a mutex, and may be used by whoever locks it. The caller mustn't have it locked.\n\nIn separation logic: `is_lock`.",
 	"every":              "**every(m, func(k K, v V) bool { return P })**: `P` is true for all keys of a map, or all indexes of a slice.",
 	"put":                "**put(m, k, v)**: in a contract, the map `m` after `m[k] = v`.",

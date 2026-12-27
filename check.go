@@ -26,6 +26,7 @@ type Local struct {
 	New    bool      // it was made here
 	Borrow string    // reads or owns, if a contract says so
 	Entry  Value     // its value at first, for old
+	Group  int       // the number of a WaitGroup
 	Result bool      // a result with a name, which a plain return gives to the caller
 }
 
@@ -45,7 +46,7 @@ type Global struct {
 var builtin = map[string]bool{
 	"any": true, "Interval": true, "Path": true, "Transport": true, "CloseBox": true, "When": true, "PathFromConversion": true, "ByArithmetic": true,
 	"int": true, "bool": true, "string": true, "byte": true, "error": true, "append": true, "copy": true, "cap": true, "make": true, "panic": true,
-	"true": true, "false": true, "nil": true, "len": true, "Build": true, "delete": true,
+	"true": true, "false": true, "nil": true, "len": true, "Build": true, "delete": true, "close": true,
 	"uint": true, "int8": true, "int16": true, "int32": true, "uint8": true, "uint16": true, "uint32": true,
 }
 
@@ -416,6 +417,9 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 			if isGroup(c.Locals[i].Type) {
 				fail(e.At, "a WaitGroup can't be copied or passed on yet: only %s.Go(func() { ... }) and %s.Wait() work", e.Name, e.Name)
 			}
+			if equal(c.level(), c.Locals[i].Type, noValue) {
+				fail(e.At, "%s isn't a value that somebody sent if the channel was closed, and its type doesn't allow a zero value. So look at ok first", e.Name)
+			}
 			if isMutex(c.Locals[i].Type) {
 				fail(e.At, "a mutex isn't a value, so it can't be used here")
 			}
@@ -450,11 +454,11 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 			return TLit{e.Name == "true"}, vBool
 		case "Build":
 			fail(e.At, "write Build[A](n, func(i int) A { ... })")
-		case "len", "cap", "make", "append", "copy", "panic", "delete":
+		case "len", "cap", "make", "append", "copy", "panic", "delete", "close":
 			fail(e.At, "%s has to be called right here, as in %s(...)", e.Name, e.Name)
 		case "nil":
 			fail(e.At, "nil has no type of its own, so it can only be used where a pointer is needed")
-		case "owns", "reads", "shared", "old":
+		case "owns", "reads", "sends", "shared", "old":
 			fail(e.At, "%s needs one argument, as in %s(p)", e.Name, e.Name)
 		case "Interval":
 			fail(e.At, "Interval is only allowed as the type of a parameter")
@@ -503,6 +507,21 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 
 	case *Num:
 		return TLit{e.N}, vInt
+
+	case *ChanType:
+		return c.chanType(e)
+
+	case *Recv:
+		if c.Spec || !c.Owner {
+			c.receive(e, false, nil) // reports that it can't be done
+		}
+		fail(e.At, "give this receive a line of its own first: x := <-...")
+
+	case *EmptyStruct:
+		if e.Value {
+			return c.quote(c.zero(emptyStruct)), emptyStruct
+		}
+		return TPrim{Op: emptyStruct.Op}, VUniv{0}
 
 	case *MapType:
 		return c.mapType(e)
@@ -709,7 +728,7 @@ func (c Ctx) binary(e *Binary) (Term, Value) {
 			}
 			return TIf{t, TLit{false}, TLit{true}}, vBool
 		}
-		if isPointer(ty) {
+		if isPointer(ty) || isChan(ty) {
 			same := TPrim{"same", []Term{l, c.check(e.R, ty)}}
 			if e.Op == token.EQL {
 				return same, vBool
@@ -775,7 +794,7 @@ func (c Ctx) special(e *Call) (Term, Value, bool) {
 	if c.builtinCall(e, "cap") != nil {
 		fail(e.Pos(), "cap only works in a checked func, and not in a contract: slices that are equal can differ in it")
 	}
-	for _, name := range []string{"copy", "panic"} {
+	for _, name := range []string{"copy", "panic", "close"} {
 		if c.builtinCall(e, name) != nil {
 			fail(e.Pos(), "%s has no result here, so it needs a line of its own", name)
 		}
@@ -821,7 +840,7 @@ func (c Ctx) sameTerm(ty Value, l Term, r Expr) Term {
 	}
 	switch {
 	case prim && (p.Op == "string" || p.Op == "byte" || p.Op == "error"):
-	case prim && isNilable(ty) && (isNil || isPointer(ty)):
+	case prim && isNilable(ty) && (isNil || isPointer(ty) || isChan(ty)):
 	case c.Spec && prim && !isNum(p) && p.Op != "bool" && !isPointer(ty):
 	case c.Spec && !prim:
 		if d, ok := ty.(VData); !ok || !d.D.Struct {
@@ -1024,6 +1043,13 @@ func show(names []string, v Value) string {
 			return v.Op + args[0]
 		case v.Op == "nil":
 			return "nil"
+		case v.Op == "open":
+			return "an open chan " + args[0]
+		case v.Op == "chan" || v.Op == "<-chan" || v.Op == "chan<-":
+			if p, ok := v.Args[0].(VPrim); ok && p.Op == "<-chan" {
+				args[0] = "(" + args[0] + ")"
+			}
+			return v.Op + " " + args[0]
 		case v.Op == "len":
 			return "len(" + args[0] + ")"
 		case v.Op == "at" || v.Op == "get":

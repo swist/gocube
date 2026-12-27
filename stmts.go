@@ -64,8 +64,14 @@ func (c Ctx) stmt(list []Stmt, then func(Ctx) Term) Term {
 	case *Go:
 		return c.goStmt(s, next)
 
+	case *Send:
+		return c.send(s, next)
+
+	case *Select:
+		return c.selects(s, next)
+
 	case *Defer:
-		return c.deferUnlock(s, next)
+		return c.deferred(s, next)
 
 	case *Var:
 		return c.group(s, next)
@@ -91,6 +97,9 @@ func (c Ctx) stmt(list []Stmt, then func(Ctx) Term) Term {
 					return TIf{cond,
 						in.replace(b.Level, VLit{true}).assume(cv, true).inner().stmts(s.Then.List, out),
 						in.replace(b.Level, VLit{false}).assume(cv, false).inner().stmts(s.Else, out)}
+				}
+				if is, ok := cv.(VLit); ok && in.Twice { // the other branch never runs
+					return in.assume(cv, is.V == true).sharpen().inner().stmts(map[bool][]Stmt{true: s.Then.List, false: s.Else}[is.V == true], out)
 				}
 				return TIf{cond,
 					in.assume(cv, true).sharpen().inner().stmts(s.Then.List, out),
@@ -352,6 +361,10 @@ func assigned(list []Stmt, params ...string) (ids []*Ident) {
 			}
 		case *Block:
 			ids = append(ids, assigned(s.List)...)
+		case *Select:
+			for _, k := range s.Cases {
+				ids = append(ids, assigned(append(prefix(k.Do), k.Body.List...))...)
+			}
 		case *If:
 			ids = append(ids, assigned(prefix(s.Init))...)
 			ids = append(ids, assigned(s.Then.List)...)
@@ -548,6 +561,9 @@ func (c Ctx) rangeLoop(s *Range, next func(Ctx) Term) Term {
 	bin := func(l Expr, op token.Token, r Expr) Expr { return &Binary{at, op, l, r} }
 	zero := &Num{at, 0}
 
+	if t, ty := c.peek(s.Over); isChan(ty) {
+		return c.rangeChan(s, eval(c.Env, t), ty, next)
+	}
 	key := id("·i")
 	if s.Key != nil && s.Key.Name != "_" {
 		key = s.Key
@@ -566,7 +582,7 @@ func (c Ctx) rangeLoop(s *Range, next func(Ctx) Term) Term {
 	}
 	if !equal(c.level(), ty, vInt) {
 		if p, ok := ty.(VPrim); !ok || p.Op != "[]" {
-			fail(s.Over.Pos(), "range needs a slice, a map or an int, but this has type %s", c.show(ty))
+			fail(s.Over.Pos(), "range needs a slice, a map, a channel or an int, but this has type %s", c.show(ty))
 		}
 		end = &Call{Fn: id("len"), Args: []Expr{over}}
 		if c.lookup("len") >= 0 {

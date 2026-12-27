@@ -49,12 +49,18 @@ type Memory struct {
 	Lend   bool  // it's only to read
 	Parent int   // the ID of the struct
 	Gone   []gone
-	Last   []Value // the types of the results of the last call
+	Twice  bool        // a receive split this in two cases, so the other one may look at a branch that this one never takes
+	Shut   []token.Pos // the receives that found their channel closed
+	Last   []Value     // the types of the results of the last call
 
 	// For goroutines, see routines.go.
-	Started []*routine   // those that a Wait will wait for
-	Uses    map[int]bool // the memory used so far, by ID: true if it was more than reading
-	Again   bool         // the code was checked before
+	Started  []*routine        // those that a Wait will wait for
+	Uses     map[int]bool      // the memory used so far, by ID: true if it was more than reading
+	Again    bool              // the code was checked before
+	Outside  []*routine        // inside a goroutine: those that the code around it could wait for
+	WaitsFor map[int]bool      // and the IDs of the WaitGroups that it waits for instead
+	Handed   map[int]token.Pos // WaitGroups that a goroutine waits for, and where it was started
+	Drains   *[]gone           // the channels that it goes through until they are closed
 
 	// For mutexes, see locks.go.
 	Shared   []share      // what we may lock. This is a fact, so it's never used up
@@ -83,7 +89,10 @@ type gone struct {
 	who      string // or nobody, for a goroutine
 	at       token.Pos
 	unlocked bool
-	read     bool // for a deferred RUnlock
+	closed   bool
+	sent     bool
+	read     bool  // for a deferred RUnlock
+	chanType Value // for a deferred close
 }
 
 // checked reports whether g can change memory, or give another answer every time.
@@ -121,6 +130,8 @@ func isPointer(ty Value) bool {
 func null(ty Value) Value {
 	if p := ty.(VPrim); p.Op == "*" {
 		return prim("nil", p.Args[0])
+	} else if isChan(p) { // the same in all directions
+		return prim("nil", openChan(p))
 	}
 	return prim("nil", ty)
 }
@@ -134,7 +145,7 @@ func (ck *Checker) checked(d *Decl, c Ctx, doms []Term, kinds []kind) {
 			fail(d.TParams[i].Type.Pos(), "a checked func can only have ordinary types in [ ] for now")
 		}
 	}
-	for _, n := range []string{"owns", "reads", "shared", "old"} {
+	for _, n := range []string{"owns", "reads", "sends", "shared", "old"} {
 		if ck.Globals[n] != nil {
 			fail(d.At, "%s is declared in this package, so contracts can't use its usual meaning", n)
 		}
@@ -359,20 +370,29 @@ func owning(es []Expr) bool {
 				return
 			}
 			id, ok := call.Fn.(*Ident)
-			found = found || ok && (id.Name == "owns" || id.Name == "reads" || id.Name == "shared")
+			found = found || ok && (id.Name == "owns" || id.Name == "reads" || id.Name == "sends" || id.Name == "shared")
 		})
 	}
 	return found
 }
 
-// claim is owns(p), reads(p) or shared(p), or b || owns(p). It's what a contract
+// claim is owns(p), reads(p), sends(p) or shared(p), or b || owns(p). It's what a contract
 // can say about who has what.
 type claim struct {
 	kind   string // owns, reads or shared, slice if it's about a slice, or empty
 	x      Expr
 	ptr    Value
 	elem   Value
+	null   Value
 	unless Value // the b, or nil
+}
+
+// word is how the claim was written.
+func (k claim) word(kind string) string {
+	if kind == "reads" && isOpen(k.elem) {
+		return "sends"
+	}
+	return kind
 }
 
 func either(a, b Value) Value {
@@ -403,7 +423,7 @@ func (c Ctx) claim(e Expr) claim {
 		return claim{}
 	}
 	id, ok := call.Fn.(*Ident)
-	if !ok || id.Name != "owns" && id.Name != "reads" && id.Name != "shared" || c.lookup(id.Name) >= 0 {
+	if !ok || id.Name != "owns" && id.Name != "reads" && id.Name != "sends" && id.Name != "shared" || c.lookup(id.Name) >= 0 {
 		return claim{}
 	}
 	if len(call.Args) != 1 {
@@ -419,6 +439,18 @@ func (c Ctx) claim(e Expr) claim {
 		}
 		return claim{kind: "slice"}
 	}
+	if isChan(ty) && (id.Name == "owns" || id.Name == "sends") {
+		if ty.(VPrim).Op == "<-chan" {
+			fail(call.Args[0].Pos(), "%s is about sending, and this is a %s. Receiving needs no right", id.Name, c.show(ty))
+		}
+		return claim{kind: map[string]string{"owns": "owns", "sends": "reads"}[id.Name], x: call.Args[0], ptr: eval(c.Env, t), elem: openChan(ty), null: null(ty)}
+	}
+	if id.Name == "sends" {
+		fail(call.Args[0].Pos(), "sends needs a channel, but this has type %s", c.show(ty))
+	}
+	if isChan(ty) && id.Name == "reads" {
+		fail(id.At, "receiving needs no right. For sending, use sends")
+	}
 	if !isPointer(ty) {
 		fail(call.Args[0].Pos(), "%s needs a pointer, but this has type %s", id.Name, c.show(ty))
 	}
@@ -426,7 +458,7 @@ func (c Ctx) claim(e Expr) claim {
 	if id.Name == "shared" && !hasMutex(elem) {
 		fail(call.Args[0].Pos(), "shared needs a pointer to a struct with a sync.Mutex, but this has type %s", c.show(ty))
 	}
-	return claim{kind: id.Name, x: call.Args[0], ptr: eval(c.Env, t), elem: elem}
+	return claim{kind: id.Name, x: call.Args[0], ptr: eval(c.Env, t), elem: elem, null: null(ty)}
 }
 
 // give assumes a contract. What it owns is added to what is held. from says
@@ -456,11 +488,14 @@ func (c Ctx) giveSome(es []Expr, from string, skip func(int) bool) Ctx {
 		unless := either(c.Under, k.unless)
 		if k.kind == "shared" {
 			c = c.share(k.ptr, k.elem, unless)
-			c = c.assume(either(unless, negate(prim("same", k.ptr, null(prim("*", k.elem))))), true)
+			c = c.assume(either(unless, negate(prim("same", k.ptr, k.null))), true)
 			continue
 		}
 		read := k.kind == "reads" || c.Lend
 		if read && c.Entry != nil && !c.Lend {
+			if isOpen(k.elem) {
+				fail(e.Pos(), "write requires sends(...) and leave it out of ensures: the right to send goes back by itself")
+			}
 			fail(e.Pos(), "write requires reads(...) and leave it out of ensures: what is only read goes back by itself")
 		}
 		for _, m := range c.Held {
@@ -479,7 +514,7 @@ func (c Ctx) giveSome(es []Expr, from string, skip func(int) bool) Ctx {
 		}
 		c = c.hidden(name, k.elem)
 		c = c.hold(cell{Ptr: k.ptr, Val: c.Env[c.level()-1], Type: k.elem, Read: read, Unless: unless, Parent: c.Parent, Owned: k.kind == "owns"})
-		c = c.assume(either(unless, negate(prim("same", k.ptr, null(prim("*", k.elem))))), true)
+		c = c.assume(either(unless, negate(prim("same", k.ptr, k.null))), true)
 		c = c.open(c.Held[len(c.Held)-1], from, nil)
 	}
 	c.Spec = spec
@@ -649,8 +684,15 @@ func (c Ctx) hidden(name string, ty Value) Ctx {
 
 // hold adds memory. It doesn't overlap with what we have already, unless both are
 // only for reading.
+//
+// Inside a goroutine, what the code around it holds is another matter. It may have been
+// given away since, and then m can be just that. Only what the goroutine has used is
+// surely its own.
 func (c Ctx) hold(m cell) Ctx {
 	for _, o := range c.Held {
+		if _, used := c.Uses[o.ID]; c.Outer[o.ID] && !used {
+			continue
+		}
 		if (!o.Read || !m.Read || siblings(o, m)) && equal(c.level(), o.Type, m.Type) {
 			c = c.assume(either(either(o.Unless, m.Unless), negate(prim("same", m.Ptr, o.Ptr))), true)
 		}
@@ -719,13 +761,18 @@ func (c Ctx) takeSome(es []Expr, at token.Pos, what, who string, seen []cell, fa
 		if c.Lend {
 			kind = "reads"
 		}
-		text := what + ": " + kind + "(" + c.show(k.ptr) + ")"
+		text := what + ": " + k.word(kind) + "(" + c.show(k.ptr) + ")"
 		i := from.find(k.ptr)
 		if i < 0 && in.find(k.ptr) >= len(seen) {
 			fail(at, "can't prove %s\n    the same call already uses %s, and what is owned can't be used twice", text, c.show(k.ptr))
 		}
 		if i < 0 {
-			err := try(func() { from.notHeld(at, k.ptr, text) })
+			err := try(func() {
+				if isOpen(k.elem) {
+					from.noRight(at, k.ptr, text)
+				}
+				from.notHeld(at, k.ptr, text)
+			})
 			if k.unless != nil {
 				in.splitOr(k.unless, err)
 			}
@@ -746,6 +793,9 @@ func (c Ctx) takeSome(es []Expr, at token.Pos, what, who string, seen []cell, fa
 			}
 			m.Read = true
 		} else {
+			if m.Read && isOpen(k.elem) {
+				fail(at, "can't prove %s\n    this func may only send on it, because its requires says sends and not owns", text)
+			}
 			if m.Read {
 				fail(at, "can't prove %s\n    this func may only read it, because its requires says reads and not owns", text)
 			}
@@ -859,8 +909,15 @@ func (c Ctx) onLine(at token.Pos) string {
 }
 
 func (c Ctx) notHeld(at token.Pos, ptr Value, what string) {
+	if p, ok := ptr.(VPrim); ok && p.Op == "nil" {
+		fail(at, "can't prove %s\n    this pointer is nil here%s", what, c.fromShut())
+	}
 	var held []string
 	for _, m := range c.Held {
+		if isOpen(m.Type) {
+			held = append(held, map[bool]string{false: "owns", true: "sends"}[m.Read]+"("+c.show(m.Ptr)+")")
+			continue
+		}
 		held = append(held, map[bool]string{false: "owns", true: "reads"}[m.Read]+"("+c.show(m.Ptr)+")")
 	}
 	if held == nil {
@@ -872,7 +929,9 @@ func (c Ctx) notHeld(at token.Pos, ptr Value, what string) {
 			continue
 		}
 		race = g.who == ""
-		if g.unlocked {
+		if g.sent {
+			why = "\n    " + c.show(ptr) + " was sent away" + c.onLine(g.at) + ", so whoever receives it may be using it"
+		} else if g.unlocked {
 			why = "\n    " + c.show(ptr) + " was unlocked" + c.onLine(g.at) + ", so somebody else may be using it"
 		} else if race {
 			why = "\n    the goroutine started" + c.onLine(g.at) + " has " + c.show(ptr) + ", and may still be using it"
@@ -936,7 +995,7 @@ func (c Ctx) old(e *Call) (Term, Value) {
 		return nil, nil
 	}
 	switch id.Name {
-	case "owns", "reads", "shared":
+	case "owns", "reads", "sends", "shared":
 		if c.Spec && c.Owner {
 			fail(id.At, "%s can only be joined to other conditions with &&, in a requires or ensures", id.Name)
 		}
@@ -997,9 +1056,13 @@ func (c Ctx) callee(e Expr) (*Global, *Ident, []argument) {
 
 // effectful reports whether e does more than give a value.
 func (c Ctx) effectful(e Expr) bool {
-	_, address := e.(*AddressOf)
+	switch e.(type) {
+	case *AddressOf, *Recv:
+		return true
+	}
 	g, _, _ := c.callee(e)
-	return address || g != nil
+	ch, _ := c.makesChan(e)
+	return g != nil || ch != nil
 }
 
 // effect runs e, and then the rest with its value. want is the type that is
@@ -1020,6 +1083,16 @@ func (c Ctx) effect(e Expr, want Value, then func(Ctx, Term, Value) Term) Term {
 		}
 		t, elem := c.structLit(lit)
 		return c.place(a.At, eval(c.Env, t), elem, fits, then)
+	}
+	if r, ok := e.(*Recv); ok && c.Owner {
+		return c.receiveOne(r, func(c Ctx, t Term, ty Value) Term {
+			fits(ty)
+			return then(c, t, ty)
+		})
+	}
+	if call, ty := c.makesChan(e); call != nil && c.Owner {
+		fits(ty)
+		return c.makeChan(call, ty, then)
 	}
 	if g, _, _ := c.callee(e); g != nil && c.Owner {
 		var wants []Value
@@ -1049,9 +1122,20 @@ func (c Ctx) place(at token.Pos, v, elem Value, fits func(Value), then func(Ctx,
 	}
 	out := c.hidden("&"+c.show(elem), ty)
 	p := out.Env[c.level()]
-	out = out.assume(prim("same", p, null(ty)), false)
+	out = out.unlikeHeld(p, ty, elem)
 	out = out.hold(cell{Ptr: p, Val: v, Type: elem})
 	return then(out, out.quote(p), ty)
+}
+
+// unlikeHeld says that p, which points to new memory, isn't nil or anything that is held.
+func (c Ctx) unlikeHeld(p, ty, elem Value) Ctx {
+	out := c.assume(prim("same", p, null(ty)), false)
+	for _, m := range c.Held {
+		if equal(c.level(), m.Type, elem) {
+			out = out.assume(either(m.Unless, negate(prim("same", p, m.Ptr))), true)
+		}
+	}
+	return out
 }
 
 // moved handles &s for a variable s. From then on, only the pointer may be used.
@@ -1228,6 +1312,14 @@ func (c Ctx) do(s *Do, next func(Ctx) Term) Term {
 	if t := c.mutexCall(s.Call, next); t != nil {
 		return t
 	}
+	if _, ok := s.Call.(*Recv); ok {
+		return c.hoist(s.Call, true, func(c Ctx, x Expr) Term {
+			return c.receive(x.(*Recv), true, func(c Ctx, _, _, _ Value) Term { return next(c) })
+		})
+	}
+	if call := c.builtinCall(s.Call, "close"); call != nil {
+		return c.closeCall(call, next)
+	}
 	if call := c.builtinCall(s.Call, "copy"); call != nil {
 		return c.copyCall(call, next)
 	}
@@ -1306,6 +1398,12 @@ func (c Ctx) assignEffect(s *Assign, next func(Ctx) Term) Term {
 			}
 			return set(c, []Value{eval(c.Env, t)}, []Value{ty})
 		})
+	}
+	if r, ok := s.Values[0].(*Recv); ok {
+		if len(s.Names) != 2 {
+			fail(s.At, "a receive gives one or two values")
+		}
+		return c.receive(r, true, func(c Ctx, v, ty, ok Value) Term { return set(c, []Value{v, ok}, []Value{ty, vBool}) })
 	}
 	if g, _, _ := c.callee(s.Values[0]); g == nil {
 		fail(s.At, "%s, but one value", plural(len(s.Names), "variable"))
@@ -1514,10 +1612,14 @@ func (c Ctx) ownerLoop(s *For, after func(Ctx) Term) Term {
 	}
 	drop := map[dropped]bool{}
 	for {
-		size := len(drop)
+		size, again := len(drop), false
 		out := func() (out Term) {
 			defer func() {
 				if r := recover(); r != nil {
+					if j, ok := r.(joined); ok && j.loop == s {
+						c, again = c.join(j), true
+						return
+					}
 					d, ok := r.(dropped)
 					if !ok || d.loop != s {
 						panic(r)
@@ -1527,7 +1629,7 @@ func (c Ctx) ownerLoop(s *For, after func(Ctx) Term) Term {
 			}()
 			return c.rounds(s, drop, after)
 		}()
-		if len(drop) == size {
+		if len(drop) == size && !again {
 			return out
 		}
 	}
@@ -1539,9 +1641,72 @@ type dropped struct {
 	cell, i int
 }
 
+// joined says that a round leaves goroutines running. It's thrown to start again, with
+// those there from the beginning: they may be from earlier rounds.
+type joined struct {
+	loop    *For
+	started []*routine
+	readers map[int][]token.Pos // by the ID of what they read
+}
+
+func (c Ctx) join(j joined) Ctx {
+	n := len(c.Started)
+	c.Started = c.Started[:n:n]
+	for _, r := range j.started {
+		many := *r
+		many.many = true
+		// Only what is there outside the loop makes sense after it.
+		unknown := func(g gone) bool { return !c.knows(g.ptr) }
+		many.locks = slices.DeleteFunc(slices.Clone(r.locks), unknown)
+		many.drains = slices.DeleteFunc(slices.Clone(r.drains), unknown)
+		c.Started = append(c.Started, &many)
+	}
+	c.Held = append([]cell(nil), c.Held...)
+	for i, m := range c.Held {
+		k := len(m.Readers)
+		c.Held[i].Readers = append(m.Readers[:k:k], j.readers[m.ID]...)
+	}
+	return c
+}
+
+// leftRunning throws joined if a round, which began with top and ended with c, has started
+// goroutines that nobody has waited for yet. base is what every round needs to hold.
+func (c Ctx) leftRunning(s *For, top Ctx, base []cell) {
+	j := joined{s, nil, map[int][]token.Pos{}}
+	for _, r := range c.Started {
+		if slices.Contains(top.Started, r) {
+			continue
+		}
+		if r.depth >= top.level() {
+			fail(s.At, "the goroutine started%s has a WaitGroup from inside this loop, so it must be waited for in the same round", c.onLine(r.at))
+		}
+		if r.leaves != "" {
+			fail(s.At, "the goroutine started%s must be waited for in the same round, because %s", c.onLine(r.at), r.leaves)
+		}
+		j.started = append(j.started, r)
+	}
+	for _, m := range base {
+		i := c.find(m.Ptr)
+		if i < 0 {
+			return // reported by the caller
+		}
+		for _, at := range c.Held[i].Readers {
+			if !slices.Contains(m.Readers, at) {
+				j.readers[m.ID] = append(j.readers[m.ID], at)
+			}
+		}
+	}
+	if len(j.started)+len(j.readers) > 0 {
+		panic(j)
+	}
+}
+
 func (c Ctx) loopCalls(cond Expr) bool {
 	found := false
 	visit(cond, func(n any) {
+		if _, ok := n.(*Recv); ok {
+			found = true
+		}
 		if call, ok := n.(*Call); ok && !call.Bracket {
 			switch f := call.Fn.(type) {
 			case *Ident:
@@ -1626,9 +1791,6 @@ func (c Ctx) rounds(s *For, drop map[dropped]bool, after func(Ctx) Term) Term {
 		for _, e := range s.Invariants {
 			c2.mustProve(e.Pos(), "that a round of the loop keeps this invariant", check(c2, e, vBool))
 		}
-		if !sameRoutines(c2.Started, top.Started) {
-			fail(s.At, "a goroutine that is started in a loop must be waited for in the same round, for now")
-		}
 		if len(c2.Deferred) != len(top.Deferred) {
 			fail(s.At, "defer only runs when the whole func ends, so it can't be used in a loop here")
 		}
@@ -1640,10 +1802,15 @@ func (c Ctx) rounds(s *For, drop map[dropped]bool, after func(Ctx) Term) Term {
 		}
 		for _, m := range base {
 			if i := c3.find(m.Ptr); i < 0 || c3.Held[i].Read != m.Read {
+				if isOpen(m.Type) {
+					c3.noRight(s.At, m.Ptr, "that "+c3.show(m.Ptr)+" is still open in the next round of this loop")
+				}
 				c3.notHeld(s.At, m.Ptr, "that the next round of this loop still holds "+c3.show(m.Ptr))
-			} else if now := c3.Held[i]; len(now.Readers) != len(m.Readers) {
-				c3.race(s.At, now, "can't prove that the next round of this loop still owns "+c3.show(m.Ptr))
 			}
+		}
+		c3.leftRunning(s, top, base)
+		if !sameRoutines(c2.Started, top.Started) {
+			fail(s.At, "this loop waits for a goroutine that was started before it, which can only be done once")
 		}
 		if s.Decreases != nil {
 			was, is := check(round, s.Decreases, vInt), check(c2, s.Decreases, vInt)
@@ -1687,8 +1854,12 @@ func (c Ctx) writes(list []Stmt) bool {
 	for _, s := range list {
 		var found bool
 		switch s := s.(type) {
-		case *Store, *Do, *Go:
+		case *Store, *Do, *Go, *Send:
 			found = true
+		case *Select:
+			for _, k := range s.Cases {
+				found = found || c.writes(prefix(k.Do)) || c.writes(k.Body.List)
+			}
 		case *Assign:
 			found = c.changesIn(s.Values)
 		case *Return:

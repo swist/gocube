@@ -810,6 +810,8 @@ func (p *parser) stmt() Stmt {
 		return p.loop()
 	case token.SWITCH:
 		return p.switchStmt()
+	case token.SELECT:
+		return p.selectStmt()
 	}
 	if s := p.assertion(); s != nil {
 		return s
@@ -851,19 +853,21 @@ func (p *parser) store() Stmt {
 			fail(t.pos, "defer needs a call, as in defer c.mu.Unlock()")
 		}
 		return &Defer{t.pos, call}
-	case token.SELECT:
-		fail(t.pos, "%s isn't supported yet", t.kind)
-	case token.IDENT, token.MUL, token.LPAREN:
+	case token.IDENT, token.MUL, token.LPAREN, token.ARROW:
 	default:
 		fail(t.pos, expected)
 	}
 	x := p.expr()
 	op := p.peek()
+	if p.got(token.ARROW) {
+		return &Send{op.pos, x, p.expr()}
+	}
 	if !isAssign(op.kind) {
-		if _, ok := x.(*Call); !ok {
-			fail(t.pos, expected)
+		switch x.(type) {
+		case *Call, *Recv:
+			return &Do{x}
 		}
-		return &Do{x}
+		fail(t.pos, expected)
 	}
 	for y := x; ; {
 		switch v := y.(type) {
@@ -1012,7 +1016,9 @@ func (p *parser) simple() Stmt {
 				break
 			}
 		}
-		if _, call := s.Values[0].(*Call); len(s.Values) != len(names) && !(call && len(s.Values) == 1) {
+		_, call := s.Values[0].(*Call)
+		_, recv := s.Values[0].(*Recv)
+		if len(s.Values) != len(names) && !((call || recv && len(names) == 2) && len(s.Values) == 1) {
 			fail(op.pos, "%d variables but %d values", len(names), len(s.Values))
 		}
 		return s
@@ -1198,6 +1204,21 @@ func (p *parser) parse(isType bool) Expr {
 		}
 		p.want(token.RBRACE)
 		return lit
+	case token.CHAN:
+		return p.chanType(t)
+	case token.ARROW:
+		if p.peek().kind == token.CHAN {
+			return p.chanType(t)
+		}
+		return &Recv{At: t.pos, X: p.parse(false)}
+	case token.STRUCT:
+		p.want(token.LBRACE)
+		p.want(token.RBRACE)
+		if !isType && !p.header && p.got(token.LBRACE) {
+			p.want(token.RBRACE)
+			return &EmptyStruct{t.pos, true}
+		}
+		return &EmptyStruct{t.pos, false}
 	case token.ELLIPSIS:
 		return &Ellipsis{t.pos, p.parse(isType)}
 	case token.STRING:
@@ -1233,7 +1254,7 @@ func (p *parser) parse(isType bool) Expr {
 		e = &FuncLit{ft, p.block()}
 	default:
 		switch t.kind {
-		case token.CHAN, token.INTERFACE, token.SELECT, token.ARROW, token.FLOAT, token.CHAR:
+		case token.INTERFACE, token.FLOAT, token.CHAR:
 			fail(t.pos, "%s isn't supported in checked code yet. Put it in an ordinary func, and say what you believe about that: trusted func ...", t.kind)
 		}
 		fail(t.pos, "expected an expression, found %s", t.kind)

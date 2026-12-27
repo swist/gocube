@@ -1,6 +1,6 @@
 # Memory and goroutines
 
-How checked code deals with memory that changes. Lessons 10 to 14 work today. **Everything under "Later" is a plan, and its syntax isn't settled.**
+How checked code deals with memory that changes. Lessons 10 to 15 work today. **Everything under "Later" is a plan, and its syntax isn't settled.**
 
 ## The shape
 
@@ -18,8 +18,9 @@ How checked code deals with memory that changes. Lessons 10 to 14 work today. **
 | `wg.Wait()` | | what the goroutines leave behind | works |
 | `mu.Lock()` | | what `mu` guards | works |
 | `mu.Unlock()` | what `mu` guards | | works |
-| `ch <- x` | what `ch` promises about `x` | | later |
-| `x := <-ch` | | what `ch` promises about `x` | later |
+| `ch <- x` | what the type of `x` says about memory | | works |
+| `x := <-ch` | | the same | works |
+| `close(ch)` | the right to send | | works |
 
 ## Choices made in step 1
 
@@ -64,19 +65,28 @@ How checked code deals with memory that changes. Lessons 10 to 14 work today. **
 - **A loop over a map takes some key that is in it now.** That is all that Go promises if the loop also changes the map.
 - **Numbers of other sizes are ints that get cut.** `uint32(x)` is an operation on an `int`, and the prover knows its range and when it changes nothing. That needs at least as many bits as the type has, so there is no `int64`.
 
+## Choices made for channels
+
+- **What comes with a value goes by the type of the elements.** `chan *T` hands over `owns(p)`, and a struct brings what its `requires` says about memory. So channels have no contracts of their own, and code with `<-chan T` stays as it is. The price is that a pointer can't be sent without handing it over.
+- **The promise is about one value at a time.** Nothing is known about how many come, or in which order. A protocol for the whole channel could say that, but it has to be written for each channel, and followed at each send.
+- **The right to send is a cell with nothing in it.** `owns(ch)` is the whole of it, and `sends(ch)` is a loan, like `reads(p)`. So "wait for all senders, then close" is the same rule as "wait for all readers, then write", with the same code.
+- **A receive has two cases**, a value or a closed channel, unless the func has a right to the channel and so knows that it's open. Each case is followed to the end, which takes longer to check but gives simpler errors.
+- **In a goroutine, new memory may be something that the code around it had.** So nothing says that the two differ, unless the goroutine has used the old one itself.
+- **Goroutines from a loop are kept as one that stands for many.** The loop is checked once more with these already running. What they leave behind isn't known, only that they are done.
+
 ## Later
+
+**What a channel says about all its values.** At least a count, so that `for range n { job := <-out }` needs no `ok`. Also a `done` channel that gives memory back when it is closed.
 
 **A `WaitGroup` that is passed on**, and one goroutine per element. The first needs a contract for what a group still owes, and the second needs to split a slice.
 
 **More about mutexes.** Letting a struct say which fields its mutex guards, for example `mu guards n, items`. Then `owns` has to work per field. Also how a shared value changes over time, such as a counter that only goes up.
 
-**Channels.** A channel's type says what comes with each value, as `Lock` does for a mutex. Closing needs the right to send, so that nobody sends afterwards.
-
 **Parts of slices.** Two slices can overlap, so `xs[:k]` and `xs[k:]` have to split `owns(xs)`. A goroutine could then own a part.
 
 **Linked structures.** A name for "all the memory of this list", defined by recursion.
 
-**Deadlocks.** Locking something twice is found, but two goroutines that lock in a different order aren't. That takes an order on locks, and comes last.
+**Deadlocks.** Locking something twice is found, but two goroutines that lock in a different order aren't. Nor are goroutines that wait for each other's channels. That takes an order on everything that can wait, and comes last.
 
 ## What others do
 

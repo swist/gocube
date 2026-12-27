@@ -1,0 +1,99 @@
+//go:build ignore
+
+package main
+
+import (
+	"fmt"
+	"sync"
+)
+
+pure type Job struct {
+	N int
+} requires 0 <= N
+
+// ---- 1. A send hands it over
+
+checked func Hand(out chan<- *Job, j *Job)
+	requires sends(out) && owns(j)
+{
+	j.N = 1
+	out <- j
+	// Using j here would be refused.
+}
+
+// ---- 2. Whoever makes a channel may close it, once
+
+checked func Count(n int) <-chan int {
+	out := make(chan int)
+	go func() {
+		defer close(out)
+		for i := range n {
+			out <- i
+		}
+	}()
+	return out
+}
+
+// ---- 3. Many senders, and one who closes
+
+checked func Squares(in <-chan int, workers int) <-chan int {
+	out := make(chan int)
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for n := range in {
+				out <- n * n
+			}
+		})
+	}
+	go func() {
+		wg.Wait()
+		close(out)
+	}()
+	return out
+}
+
+// ---- 4. A closed channel gives zero values
+
+checked func First(in <-chan *Job) int
+	ensures 0 <= result
+{
+	j, ok := <-in
+	if !ok {
+		return 0
+	}
+	return j.N
+}
+
+// ---- 5. A question, with a channel for the answer
+
+pure type Question struct {
+	N     int
+	Reply chan int
+} requires owns(Reply)
+
+checked func Serve(questions <-chan *Question) {
+	for q := range questions {
+		q.Reply <- q.N * 2
+	}
+}
+
+checked func Ask(questions chan<- *Question, n int) int
+	requires sends(questions)
+{
+	reply := make(chan int, 1)
+	questions <- &Question{N: n, Reply: reply}
+	return <-reply
+}
+
+func main() {
+	total := 0
+	for n := range Squares(Count(5), 3) {
+		total += n
+	}
+	jobs := make(chan *Job, 1)
+	Hand(jobs, &Job{N: 7})
+	questions := make(chan *Question)
+	go Serve(questions)
+	fmt.Println(total, First(jobs), Ask(questions, 21))
+}
