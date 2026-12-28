@@ -77,6 +77,9 @@ func TestOwns(t *testing.T) {
 		"params with stars":         `pure func F(a, b *Account, n int, f func(p *Account) *int) bool { return a == b }`,
 	} {
 		src = strings.ReplaceAll(src, "Zero(p)", "p.Balance")
+		if hangsToo(t, account+src, name, "loop that only reads", "for ever") {
+			continue
+		}
 		if err := goCheck(account + src); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
@@ -141,7 +144,7 @@ func TestOwnsReject(t *testing.T) {
 		"loop forgets":              {`checked func F(p *Account, n int) preserves owns(p) ensures p.Balance == old(p.Balance) { for i := 0; i < n; i++ { p.Balance++ } }`, "what is ensured"},
 		"bad invariant":             {`checked func F(p *Account, n int) preserves owns(p) requires p.Balance == 0 { for i := 0; i < n; i++ invariant p.Balance == 0 { p.Balance++ } }`, "keeps this invariant"},
 		"pointer moves in loop":     {`checked func F(p, q *Account) preserves owns(p) && owns(q) ensures p.Balance == old(p.Balance) { r := p; for i := 0; i < 2; i++ { r.Balance = 1; r = q } }`, ""},
-		"doesn't decrease":          {`checked func F(p *Account) preserves owns(p) { for p.Balance > 0 decreases p.Balance { p.Balance++ } }`, "decreases"},
+		"doesn't decrease":          {`checked func F(p *Account) preserves owns(p) { for p.Balance > 0 decreases p.Balance { p.Balance++ } }`, "gets smaller"},
 		"breaks a struct":           {`checked func F(p *Slot) preserves owns(p) { p.Index = p.Length }`, "what Slot requires"},
 		"breaks a variable":         {`pure func F(s Slot) Slot { s.Length = 0; return s }`, "what Slot requires"},
 		"breaks a nested one":       {`checked func F(p *Outer) preserves owns(p) { p.In.Index = -1 }`, "what Slot requires"},

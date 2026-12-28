@@ -39,6 +39,9 @@ func TestRoutines(t *testing.T) {
 		"a goroutine waits, back": `checked func F(p *Account) preserves owns(p) ensures p.Balance == 2 { var wg sync.WaitGroup; var out sync.WaitGroup; wg.Go(func() { p.Balance = 1 }); out.Go(func() { wg.Wait(); p.Balance++ }); out.Wait() }`,
 		"wait on both paths":      `checked func F(p *Account, b bool) preserves owns(p) { var wg sync.WaitGroup; wg.Go(func() { p.Balance = 1 }); if b { wg.Wait(); return }; wg.Wait() }`,
 	} {
+		if hangsToo(t, racing+src, name, "go with a literal", "never ends") {
+			continue
+		}
 		if err := goCheck(racing + src); err != nil && !unused(err) {
 			t.Errorf("%s: %v", name, err)
 		}
@@ -117,7 +120,9 @@ func TestRoutinesReject(t *testing.T) {
 		"in a func literal": {`checked func F(p *Account) requires owns(p) { f := func(n int) int { go Peek(p); return 1 } }`, "only a checked func can start"},
 		"a result":          {`checked func F() { ` + wg + `wg.Go(func() { return 1 }); wg.Wait() }`, "no result"},
 	} {
+		restore := neverEnds(t, racing+c.src, name, "a promise before wait", "after go for ever", "before it ends", "a check inside")
 		err := goCheck(racing + c.src)
+		restore()
 		if err == nil || unused(err) {
 			t.Errorf("%s: accepted", name)
 		} else if !strings.Contains(err.Error(), c.want) {

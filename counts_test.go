@@ -134,7 +134,9 @@ func TestCountsReject(t *testing.T) {
 		"zero may be a value":      {`checked func F(in <-chan int) requires owns(<-in) { x := <-in; if x == 0 { assert coming(in) == 0 } }`, "can't prove"},
 		"half of a promise in":     {`pure type Rep struct { C chan int } requires owns(C); checked func F(o chan<- *Rep) requires sends(o) { c := make(chan int, 1); promise owed(c) == 1; o <- &Rep{c} }`, "not put away"},
 	} {
+		restore := neverEnds(t, counting+c.src, name, "never, so anything", "never ends, so anything")
 		err := goCheck(counting + c.src)
+		restore()
 		if err == nil || unused(err) {
 			t.Errorf("%s: accepted", name)
 		} else if !strings.Contains(err.Error(), c.want) {

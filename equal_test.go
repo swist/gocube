@@ -23,7 +23,7 @@ func TestEqualSlices(t *testing.T) {
 		"in a struct":         "pure type P struct { Xs []int; N int }\n" + `checked func F(a, b P) requires len(a.Xs) == 1 && len(b.Xs) == 1 && a.Xs[0] == b.Xs[0] && a.N == b.N ensures a == b { }`,
 		"slice in each":       "pure type P struct { Xs []int }\n" + `checked func F(a, b []P) requires len(a) == 1 && len(b) == 1 && a[0].Xs == b[0].Xs ensures a == b { }`,
 		"trusted, from a map": "trusted type T\ntrusted pure func (t *T) size() int\n" + `checked func F(m, n map[string]*T, k string) requires m == n && m[k].size() == 3 ensures n[k].size() == 3 { }`,
-		"loop forever":        `checked func F(n int) int ensures result == 3 { x := 3; for invariant x == 3 { if n < x { break }; n -= 1 }; return x }`,
+		"loop forever":        `checked func F(n int) int ensures result == 3 { x := 3; for invariant x == 3 decreases n { if n < x { break }; n -= 1 }; return x }`,
 	}
 	for name, src := range good {
 		if _, _, err := process("t.cube", []byte("package p\n"+src)); err != nil {

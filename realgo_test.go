@@ -75,7 +75,7 @@ func TestRealGo(t *testing.T) {
 		// Methods and several results
 		"method":              `checked func F(p *Page) int requires reads(p) ensures result == len(p.notes) { return p.Len() }`,
 		"method in condition": `checked func F(p *Page) int requires reads(p) ensures 0 <= result { if p.Len() > 0 && p.Len() < 9 { return p.Len() }; return 0 }`,
-		"method in a loop":    `checked func F(p *Page) int requires reads(p) ensures 0 <= result && result <= len(p.notes) { i := 0; for i < p.Len() invariant 0 <= i && i <= len(p.notes) { i++ }; return i }`,
+		"method in a loop":    `checked func F(p *Page) int requires reads(p) ensures 0 <= result && result <= len(p.notes) { i := 0; for i < p.Len() invariant 0 <= i && i <= len(p.notes) decreases len(p.notes) - i { i++ }; return i }`,
 		"pure method":         `pure func (n Note) Twice() int { return n.N * 2 }; checked func F(n Note) int ensures result == n.N * 2 { return n.Twice() }`,
 		"several results":     `checked func G(n int) (int, int, error) ensures result == n && result2 == n + 1 { return n, n + 1, nil }; checked func F() int ensures result == 4 { _, b, _ := G(3); return b }`,
 		"named results":       `checked func G(n int) (a, b int) ensures a == n && b == 2 { a, b = n, 2; return }; checked func F() (int, int) ensures result == 7 { return G(7) }`,

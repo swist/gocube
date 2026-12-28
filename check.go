@@ -464,7 +464,7 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 			fail(e.At, "%s has to be called right here, as in %s(...)", e.Name, e.Name)
 		case "nil":
 			fail(e.At, "nil has no type of its own, so it can only be used where a pointer is needed")
-		case "owns", "reads", "sends", "receives", "shared", "old", "owed", "coming", "drained", "arrives":
+		case "owns", "reads", "sends", "receives", "shared", "old", "owed", "coming", "drained", "arrives", "ends", "ended":
 			fail(e.At, "%s needs one argument, as in %s(p)", e.Name, e.Name)
 		case "Interval":
 			fail(e.At, "Interval is only allowed as the type of a parameter")
@@ -1055,6 +1055,8 @@ func show(names []string, v Value) string {
 			return "<-" + args[0]
 		case v.Op == "coming":
 			return "the receiving end of a chan " + args[0]
+		case v.Op == "ended" || v.Op == "ends":
+			return v.Op + "(" + show(names, v.Args[0]) + ")"
 		case v.Op == "drained":
 			return "drained(" + args[0] + ")"
 		case v.Op == "open":

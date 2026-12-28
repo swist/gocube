@@ -1,0 +1,129 @@
+//go:build ignore
+
+package main
+
+import (
+	"context"
+	"fmt"
+	"time"
+)
+
+// ---- What is believed about context and time
+
+trusted type context.Context
+trusted type time.Duration
+trusted func time.Sleep(d time.Duration)
+
+trusted func (ctx context.Context) Err() error
+	ensures err != nil || !ended(ctx)
+trusted pure func (ctx context.Context) Done() <-chan struct{}
+	ensures !ends(ctx) || ends(result)
+
+trusted func soon(ctx context.Context) context.Context
+	ensures ends(result)
+trusted func ready() bool
+trusted var pause time.Duration
+
+// ---- 1. Polling
+
+checked func WaitReady(ctx context.Context) error
+	requires ends(ctx)
+{
+	for
+		until ended(ctx)
+	{
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if ready() {
+			return nil
+		}
+		time.Sleep(pause)
+	}
+}
+
+// ---- 2. A step at a time
+
+// Step does one piece of work. If it says true, ctx hadn't ended yet.
+checked func Step(ctx context.Context) bool
+	ensures !result || !ended(ctx)
+{
+	if err := ctx.Err(); err != nil {
+		return false
+	}
+	time.Sleep(pause)
+	return true
+}
+
+checked func Steps(ctx context.Context) int
+	requires ends(ctx)
+{
+	n := 0
+	for
+		until ended(ctx)
+	{
+		if ok := Step(ctx); !ok {
+			break
+		}
+		n++
+	}
+	return n
+}
+
+// ---- 3. Nothing to write
+
+checked func Serve(ctx context.Context, in <-chan int) int
+	requires ends(ctx)
+{
+	sum := 0
+	for {
+		select {
+		case <-ctx.Done():
+			return sum
+		case x := <-in:
+			sum += x
+		}
+	}
+}
+
+checked func Sum(n int) int
+	requires 0 <= n
+{
+	sum := 0
+	for n != 0
+		invariant 0 <= n
+		decreases n
+	{
+		sum += n
+		n--
+	}
+	return sum
+}
+
+// ---- 4. Who knows that it ends
+
+checked func Run(ctx context.Context) (int, error) {
+	ctx2 := soon(ctx)
+	err := WaitReady(ctx2)
+	n := Steps(ctx2)
+	return n, err
+}
+
+// ---- Ordinary Go
+
+var pause = time.Millisecond
+
+var started = time.Now()
+
+func ready() bool { return time.Since(started) > 5*time.Millisecond }
+
+func soon(ctx context.Context) context.Context {
+	ctx, _ = context.WithTimeout(ctx, 50*time.Millisecond)
+	return ctx
+}
+
+func main() {
+	n, err := Run(context.Background())
+	fmt.Println(0 < n, err)
+	fmt.Println(Sum(10))
+}

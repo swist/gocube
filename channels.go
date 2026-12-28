@@ -399,7 +399,7 @@ func (c Ctx) receive(e *Recv, comma bool, then func(c Ctx, v, ty, ok Value) Term
 		_, used := c.Uses[c.Held[i].ID]
 		open = !c.Outer[c.Held[i].ID] || used
 		if open && e.Range && !e.Leaves && !c.Again {
-			fail(e.X.Pos(), "this loop never ends, because %s is never closed: only this func can do that, or whoever lent it, and they wait for this func. If that's what you want, write for { x := <-%s }", c.show(ch), c.show(ch))
+			fail(e.X.Pos(), "this loop never ends, because %s is never closed: only this func can do that, or whoever lent it, and they wait for this func", c.show(ch))
 		}
 	}
 	if e.Range && !e.Leaves && c.Drains != nil {
@@ -420,6 +420,11 @@ func (c Ctx) receive(e *Recv, comma bool, then func(c Ctx, v, ty, ok Value) Term
 		sent = f.give(es, "it was received").unframe(sent)
 	}
 	zero := c.zero(elem)
+	if open || !(!comma && len(es) == 0 && zero != nil && count < 0) {
+		sent = sent.goesOn(ch) // it was a real value
+	} else if _, ok := zero.(VLit); ok { // or it's what a closed channel gives
+		sent = sent.assume(either(sameKey(elem, v, zero), negate(ended(ch, c.Moment))), true)
+	}
 	if open || !comma && len(es) == 0 && zero != nil && count < 0 {
 		return then(sent, v, elem, VLit{true}) // a zero is a value like any other
 	}
@@ -524,8 +529,9 @@ func (c Ctx) selects(s *Select, next func(Ctx) Term) Term {
 		}
 	}
 	return c.hoistAll(es, func(c Ctx, es []Expr) Term {
+		from := c.receivesIn(s, es)
 		c.selectWaits(s, es)
-		for _, k := range s.Cases {
+		for i, k := range s.Cases {
 			var do []Stmt
 			switch d := k.Do.(type) {
 			case *Send:
@@ -540,6 +546,15 @@ func (c Ctx) selects(s *Select, next func(Ctx) Term) Term {
 			out := func(c2 Ctx) Term { return next(c2.leave(c)) }
 			in := c.inner()
 			in.Break = out
+			for _, ch := range from {
+				if ch == nil {
+					continue
+				} else if k.Do == nil { // a channel that is closed is always ready
+					in = in.goesOn(ch)
+				} else if from[i] == nil || !equal(c.level(), from[i], ch) {
+					in = in.passedOver(ch)
+				}
+			}
 			in.stmts(append(do, k.Body.List...), out)
 		}
 		return done
@@ -569,6 +584,23 @@ func (c Ctx) neverClosed(at token.Pos, r *routine) {
 			}
 		}
 	}
+}
+
+// receivesIn lists what each case of a select receives from, or nil. es is as in selectWaits.
+func (c Ctx) receivesIn(s *Select, es []Expr) (from []Value) {
+	for _, k := range s.Cases {
+		if k.Do == nil {
+			from = append(from, nil)
+			continue
+		}
+		if _, sends := k.Do.(*Send); sends {
+			from, es = append(from, nil), es[2:]
+			continue
+		}
+		t, _ := c.infer(c.named(es[0]))
+		from, es = append(from, eval(c.Env, t)), es[1:]
+	}
+	return from
 }
 
 // selectWaits notes what a select waits for, unless it has a default. es has the channels

@@ -450,7 +450,28 @@ func (c Ctx) loop(s *For, after func(Ctx) Term) Term {
 	cond := top.check(s.Cond, vBool)
 	cv := eval(top.Env, cond)
 	round := top.assume(cv, true)
-	smaller := round.measure(s)
+	var ways []*way
+	if s.Until != nil {
+		fail(s.Until.Pos(), "until is for a checked func. This loop has to end by itself: say decreases")
+	} else if s.Decreases != nil {
+		t := round.check(s.Decreases, vInt)
+		was := eval(round.Env, t)
+		ways = append(ways, &way{holds: func(c2 Ctx) bool {
+			return c2.proves(prim("<", eval(with(c2), t), was)) && c2.proves(prim("<=", VLit{int64(0)}, was))
+		}})
+	} else {
+		after := false
+		round.closer(s.Cond, func(c Ctx, l, r Expr) (Value, Value, Value) {
+			lt, rt, ty := round.numbers(l, r)
+			if !after {
+				return eval(round.Env, lt), eval(round.Env, rt), ty
+			}
+			return eval(with(c), lt), eval(with(c), rt), ty
+		}, func(f func(Ctx) Value) {
+			ways = append(ways, &way{holds: func(c2 Ctx) bool { return c2.proves(f(c2)) }})
+		})
+		after = true
+	}
 
 	// again is the end of a round. The invariants must be true once more, and
 	// something must have moved towards the end.
@@ -458,18 +479,19 @@ func (c Ctx) loop(s *For, after func(Ctx) Term) Term {
 		for i, t := range invs {
 			c2.mustProve(s.Invariants[i].Pos(), "that a round of the loop keeps this invariant", eval(with(c2), t))
 		}
-		done := false
-		for _, m := range smaller {
-			done = done || c2.proves(m(with(c2)))
+		some := false // the same reason has to be there after every round
+		for _, w := range ways {
+			w.no = w.no || !w.holds(c2)
+			some = some || !w.no
 		}
-		if !done {
+		if !some {
 			at := s.At
 			if s.Decreases != nil {
 				at = s.Decreases.Pos()
 			}
 			why := "nothing in its condition gets closer to stopping it"
 			if s.Decreases != nil {
-				why = "this doesn't always decrease"
+				why = "this doesn't always decrease, or may be negative"
 			}
 			fail(at, "can't prove that this loop ends: %s", why)
 		}
@@ -508,54 +530,6 @@ func contains(ids []int, id int) bool {
 		}
 	}
 	return false
-}
-
-// measure lists reasons why the loop could end. Each says, given the values
-// after a round, that some int moved strictly one way. There are finitely many
-// ints, and comparing them means a wrap-around doesn't count as moving, so that
-// can't go on forever.
-func (c Ctx) measure(s *For) (out []func(Env) Value) {
-	if s.Decreases != nil {
-		t := c.check(s.Decreases, vInt)
-		old := eval(c.Env, t)
-		return append(out, func(env Env) Value { return prim("<", eval(env, t), old) })
-	}
-	// For a condition l < r: l goes up while r doesn't, or r goes down while l
-	// doesn't.
-	var visit func(e Expr)
-	visit = func(e Expr) {
-		b, ok := e.(*Binary)
-		if !ok {
-			return
-		}
-		l, r := b.L, b.R
-		switch b.Op {
-		case token.LAND:
-			visit(l)
-			visit(r)
-			return
-		case token.GTR, token.GEQ:
-			l, r = r, l
-		case token.LSS, token.LEQ:
-		default:
-			return
-		}
-		lt, rt, ty := c.numbers(l, r)
-		less := func(op string, a, b Value) Value {
-			if isUnsigned(ty) {
-				op = "u" + op
-			}
-			return prim(op, a, b)
-		}
-		lo, ro := eval(c.Env, lt), eval(c.Env, rt)
-		out = append(out, func(env Env) Value {
-			return both(less("<", lo, eval(env, lt)), less("<=", eval(env, rt), ro))
-		}, func(env Env) Value {
-			return both(less("<=", lo, eval(env, lt)), less("<", eval(env, rt), ro))
-		})
-	}
-	visit(s.Cond)
-	return out
 }
 
 // rangeLoop rewrites a range as a counting loop, and adds the invariant that
