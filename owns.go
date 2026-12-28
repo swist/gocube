@@ -244,6 +244,7 @@ func (ck *Checker) bodyOf(d *Decl, c Ctx, names []string, want Value, types []Va
 			}
 		})
 	}
+	log.params = slices.Repeat([]int{-1}, len(c.Chans)) // those in fields, which give found
 	for i, l := range params {
 		if isChan(l.Type) {
 			c.Chans = append(c.Chans, namedChan{vals[i], fmt.Sprint("param ", i)})
@@ -1366,11 +1367,12 @@ func (c Ctx) call(e *Call, g *Global, id *Ident, args []argument, need Value) (C
 			now.args[i], now.vals[i] = c.nameOf(v), v
 		}
 	}
-	c.noteWait(&wait{at: id.At, call: now})
 	before := c.Held
 	f := c.frame(params, vals)
 	f.Entry = nil
 	f = f.take(g.Decl.Requires, e.Pos(), "what "+id.Name+" requires", id.Name, nil)
+	now.left = f.Held
+	c.noteWait(&wait{at: id.At, call: now})
 	f.Entry = &before
 	news := map[int]Value{}
 	for i, k := range written {
@@ -1803,8 +1805,8 @@ func (c Ctx) join(j joined) Ctx {
 func (c Ctx) leftRunning(s *For, top Ctx, base []cell) {
 	j := joined{s, nil, map[int][]token.Pos{}}
 	for _, r := range c.Started {
-		if slices.Contains(top.Started, r) {
-			continue
+		if slices.ContainsFunc(top.Started, func(o *routine) bool { return o == r || o.many && o.at == r.at }) {
+			continue // the caller reports it if some of them were waited for
 		}
 		if r.depth >= top.level() {
 			fail(s.At, "the goroutine started%s has a WaitGroup from inside this loop, so it must be waited for in the same round", c.onLine(r.at))
@@ -1964,13 +1966,18 @@ func (c Ctx) rounds(s *For, drop map[dropped]bool, after func(Ctx) Term) Term {
 		}
 		return done
 	}
-	if id, ok := s.Cond.(*Ident); ok && id.Name == "true" && !leaves(s.Body.List) {
+	id, ok := s.Cond.(*Ident)
+	endless := ok && id.Name == "true"
+	if endless && !leaves(s.Body.List) {
 		top.ended(s.At, nil) // nothing comes after it
 	}
 	in := round.inner()
 	in.Continue = func(c2 Ctx) Term { return c2.leave(top).stmts(prefix(s.Post), again) }
 	in.Break = func(c2 Ctx) Term { return after(c2.leave(top)) }
 	in.stmts(s.Body.List, in.Continue)
+	if endless {
+		return done // only a break gets past it
+	}
 	return after(top.assume(cond, false).sharpen())
 }
 

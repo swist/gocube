@@ -19,6 +19,7 @@ checked func First(in <-chan int) int { return <-in }
 pure type Left struct { mu sync.Mutex; N int }
 pure type Right struct { mu sync.Mutex; N int }
 checked func LockLeft(l *Left) requires shared(l) { l.mu.Lock(); l.mu.Unlock() }
+pure type Reader struct { log *Left; Pos int } requires shared(log)
 pure type Ask struct { N int; Reply chan<- int } requires owns(Reply) && owed(Reply) == 1
 checked func Answer(in <-chan *Ask) { for q := range in { q.Reply <- q.N; close(q.Reply) } }
 `
@@ -56,6 +57,9 @@ func TestNoHangs(t *testing.T) {
 		"closed, not received":  `checked func F() { ch := make(chan int); close(ch) }`,
 		"in a loop":             `checked func F(n int) { for i := range n { for range Upto(i) { } } }`,
 		"for others":            `checked func F(in <-chan int, out chan<- int) requires sends(out) { x := <-in; out <- x }`,
+		"a field and a param":   `checked func F(a *Ask, in <-chan int) requires owns(a) { a.Reply <- 1; close(a.Reply); for range in { } }`,
+		"break out of endless":  `checked func (s *Reader) Err() int requires reads(s) { return s.Pos }; checked func F(s *Reader) int requires owns(s) { for { s.Pos++; if s.Pos == 7 { break } }; return s.Err() }`,
+		"return out of endless": `checked func F(l *Left) int requires shared(l) { for { l.mu.Lock(); n := l.N; l.mu.Unlock(); if n > 3 { return n } } }`,
 	} {
 		full := hanging + src
 		if name == "arrives" {
@@ -100,6 +104,11 @@ func TestHangsReject(t *testing.T) {
 		"wait first":            {`checked func F() { ch := make(chan int); ` + group + `wg.Go(func() { ch <- 1 }); wg.Wait(); close(ch); for range ch { } }`, "wait for each other"},
 		"send first":            {`checked func F(n int) { ch := make(chan int); for i := range n { ch <- i }; close(ch); for range ch { } }`, "wait for each other"},
 		"all in, then out":      {`checked func F(n int) { todo := make(chan int); out := Double(todo); for i := range n { todo <- i }; close(todo); for range out { } }`, "wait for each other"},
+		"send first, in a call": {`checked func Send(out chan<- int) requires owns(out) { defer close(out); out <- 1 }; checked func F() { ch := make(chan int); Send(ch); for range ch { } }`, "wait for each other"},
+		"send, then return it":  {`checked func Send(out chan<- int) requires owns(out) { defer close(out); out <- 1 }; checked func Sent() <-chan int { ch := make(chan int); Send(ch); return ch }; checked func F() { for range Sent() { } }`, "wait for each other"},
+		"send from a struct":    {`checked func Send(a *Ask) requires owns(a) { a.Reply <- 1; close(a.Reply) }; checked func F() int { re := make(chan int); promise owed(re) == 1; a := &Ask{N: 1, Reply: re}; Send(a); return <-re }`, "maybe nobody does|each other"},
+		"wait for last round":   {`checked func F() { var wg sync.WaitGroup; for range 2 { wg.Wait(); wg.Go(func() { }) }; wg.Wait() }`, "started before it"},
+		"lend it to a sender":   {`checked func Send(out chan<- int) requires sends(out) { out <- 1 }; checked func F() { ch := make(chan int); Send(ch); close(ch); for range ch { } }`, "wait for each other"},
 		"no go around wait":     {`checked func F(n int) { ch := make(chan int); ` + group + `for range n { wg.Go(func() { ch <- 1 }) }; wg.Wait(); close(ch); for range ch { } }`, "wait for each other"},
 		"each for the other":    {`checked func F() { a := make(chan int); b := make(chan int); go func() { <-a; close(b) }(); <-b; close(a) }`, "wait for each other"},
 		"two locks":             {`checked func F(l *Left, r *Right) requires shared(l) && shared(r) { l.mu.Lock(); r.mu.Lock(); r.mu.Unlock(); l.mu.Unlock() }; checked func G(l *Left, r *Right) requires shared(l) && shared(r) { r.mu.Lock(); l.mu.Lock(); l.mu.Unlock(); r.mu.Unlock() }`, "same order"},
@@ -229,7 +238,7 @@ func (n *node) change(r *rand.Rand) {
 		b.in[i] = around(oneOf(r, "for range 2 { % }", "wg.Go(func() { % })", "for range some() { % }"), x)
 	case 8:
 		put(one(oneOf(r, "a <- 1", "<-a", "b <- 1", "<-b", "<-c", "c <- 1", "close(a)", "close(b)", "for range a { }", "for range b { }", "wg.Wait()", "Consume(a)", "Consumer(b)", "LockLeft(l)", "return",
-			"l.mu.Lock()", "l.mu.Unlock()", "m.mu.Lock()", "m.mu.Unlock()", "select { case <-a: case <-b: }", "select { case a <- 1: case <-b: }", "select { case b <- 1: default: }", "a <- <-b", "for range Double(a) { }", "for x := range a { b <- x }")))
+			"l.mu.Lock()", "l.mu.Unlock()", "m.mu.Lock()", "m.mu.Unlock()", "select { case <-a: case <-b: }", "select { case a <- 1: case <-b: }", "select { case b <- 1: default: }", "a <- <-b", "for range Double(a) { }", "for x := range a { b <- x }", "Fill(a)", "Fill(b)", "FillAndClose(a)", "go FillAndClose(a)", "go FillAndClose(b)", "{ x := &Box{Out: a}; FillBox(x) }", "{ x := &Box{Out: b}; go FillBox(x) }")))
 	}
 }
 
@@ -259,6 +268,10 @@ func hangShapes() []*node {
 		around("%", run(send("a"), one("close(a)")), run(one("close(b)")), one("select { case <-a: case <-b: }"), drain("a")),
 		around("%", run(drain("Double(a)")), send("a"), one("close(a)")),
 		around("%", one("Consumer(a)"), send("a"), one("close(a)")),
+		around("%", one("go FillAndClose(a)"), drain("a")),
+		around("%", run(one("{ x := &Box{Out: a}; FillBox(x) }")), drain("a")),
+		around("%", run(one("Fill(a)"), one("FillAndClose(a)")), run(drain("a", one("b <- 1")), one("close(b)")), drain("b")),
+		around("%", wait(one("Fill(a)")), wait(one("Fill(a)")), run(one("wg.Wait()"), one("close(a)")), drain("a")),
 	}
 }
 
@@ -279,6 +292,10 @@ checked func LockLeft(l *Left) requires shared(l) { l.mu.Lock(); l.mu.Unlock() }
 checked func Consume(in <-chan int) { for range in { } }
 checked func Consumer(in <-chan int) { go Consume(in) }
 checked func Double(in <-chan int) <-chan int { out := make(chan int); go func() { defer close(out); for x := range in { out <- x + x } }(); return out }
+checked func Fill(out chan<- int) requires sends(out) { for range 2 { out <- 1 } }
+checked func FillAndClose(out chan<- int) requires owns(out) { defer close(out); out <- 1 }
+pure type Box struct { Out chan<- int } requires owns(Out)
+checked func FillBox(x *Box) requires owns(x) { x.Out <- 1; close(x.Out) }
 `
 	const start = "a := make(chan int); b := make(chan int); c := make(chan int, %d); promise owed(c) == 2; var wg sync.WaitGroup; l := &Left{N: 0}; m := &Right{N: 0}; "
 	type result struct {
