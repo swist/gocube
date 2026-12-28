@@ -118,7 +118,7 @@ The alternative is to write down for each func what it may wait for, and an orde
 
 ### 4. Something is still only believed
 
-- **A loop that never ends isn't found**, like `for !ready() { }`. Nor is a goroutine that gets no turn. So this says that nobody waits for ever, not that the program ends.
+- **A loop that never ends isn't found**, like `for !ready() { }`. That includes polling, where a loop sleeps and looks again: nobody checks that what it looks for will ever be there. Nor is a goroutine that gets no turn. So this says that nobody waits for ever, not that the program ends.
 - **Ordinary Go.** If it passes in a channel that it never closes, `for range in` waits for ever. A func that is checked only promises that it doesn't hang if whoever calls it does their part, and for checked callers that is checked too.
 - **`trusted` funcs never wait**, as far as the checker knows. If one gives you a channel, it can say that something will come:
 
@@ -131,10 +131,12 @@ trusted func time.After(d time.Duration) <-chan time.Time
 
 ## Does it work?
 
-`TestHangsRandom` takes small programs that end, with goroutines, channels, a `WaitGroup` and two locks, and changes them at random: it moves a line, drops one, or puts one in an `if` or a goroutine. In a run over 24,000 of these:
+`TestHangsRandom` takes small programs that end, with goroutines, channels, a `WaitGroup` and two locks, and changes them at random: it moves a line, drops one, or puts one in an `if` or a goroutine. In a run over 18,000 of these:
 
-- **5,378 were accepted. Each ran six times, and none left a goroutine waiting.**
-- Of 800 that were refused, 695 did hang within two runs. The other 105 are correct, or only hang if they're unlucky.
+- **3,981 were accepted. Each ran six times, and none left a goroutine waiting.**
+- Of 600 that were refused, 513 did hang within two runs. The other 87 are correct, or only hang if they're unlucky.
+
+The first version of this test had no func that sends on a channel it gets. So it missed a real hole, which has been closed since: if you called such a func without `go` and only received after that, it was accepted, and hung. **A random test only finds mistakes about what it can write.**
 
 To see if the test would notice a mistake, six rules were taken out one at a time. For five of them, it found accepted programs that hang. It didn't notice the sixth, which is about a func or goroutine that never gets to its end.
 

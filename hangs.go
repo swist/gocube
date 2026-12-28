@@ -74,7 +74,7 @@ type (
 		trusted  bool
 		waits    []*wait
 		main     *thread
-		params   []int // which parameters are the candidates of main
+		params   []int // which parameters are the candidates of main, or -1
 		undone   []undone
 		same     [][2]string // names for the same channel
 		transit  []transit
@@ -114,6 +114,7 @@ type (
 		fn            string
 		args, results []string // the names of those that are channels, or empty
 		vals          []Value
+		left          []cell // what the caller still has while it runs
 	}
 
 	// owe is something that others may be waiting for, and that this goroutine has to do.
@@ -259,7 +260,14 @@ func (c Ctx) owes(w *wait) (out []owe) {
 				return false
 			}
 		}
-		return slices.ContainsFunc(c.Held, func(m cell) bool {
+		if w.call != nil && slices.ContainsFunc(w.call.vals, func(v Value) bool { return v != nil && equal(c.level(), v, ch) }) {
+			return false // the call may be sending
+		}
+		held := c.Held
+		if w.call != nil {
+			held = w.call.left
+		}
+		return slices.ContainsFunc(held, func(m cell) bool {
 			return isOpen(m.Type) && !m.Read && !c.Outer[m.ID] && len(m.Readers) == 0 && equal(c.level(), m.Ptr, ch)
 		})
 	}
@@ -569,7 +577,7 @@ func (ck *Checker) noHangs() []*Error {
 			}
 			for i, ch := range l.main.cands {
 				name := fmt.Sprint(l.name, "/", l.params[i])
-				if ch != nil && !h.takes[name] && h.drains(l.main, i) {
+				if ch != nil && l.params[i] >= 0 && !h.takes[name] && h.drains(l.main, i) {
 					h.takes[name], again = true, true
 				}
 			}
