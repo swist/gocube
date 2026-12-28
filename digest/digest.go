@@ -6,7 +6,6 @@
 package digest
 
 import (
-	"context"
 	"fmt"
 	"sync"
 )
@@ -18,9 +17,9 @@ import (
 	Err  error
 }
 
-// sumAll goes on until all is read, there is an error, or ctx is done. The caller has to
-// cancel ctx after that, or the workers may wait for ever.
-        func sumAll(ctx context.Context, paths []string, workers int) (map[string]string, error) {
+// sumAll reads all files, or fewer if there is an error or ctx is done. It never returns
+// before its goroutines are finished with the channels, so none of them can hang.
+        func sumAll(ctx job, paths []string, workers int) (map[string]string, error) {
                       
  
 	todo := send(ctx, paths)
@@ -36,12 +35,17 @@ import (
 	}()
 
 	sums, got := map[string]string{}, 0
-	for f := range files {
+	var failed error
+	for f := range files { // to the end, also after an error, or a worker may wait for ever
 		got++
-		if f.Err != nil {
-			return nil, f.Err
+		if f.Err != nil && failed == nil {
+			failed = f.Err
+			ctx.stop()
 		}
 		sums[f.Path] = f.Sum
+	}
+	if failed != nil {
+		return nil, failed
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -53,7 +57,7 @@ import (
 }
 
 // send returns a channel that gives all paths, and is closed after that.
-        func send(ctx context.Context, paths []string) <-chan string {
+        func send(ctx job, paths []string) <-chan string {
 	out := make(chan string)
 	go func() {
 		defer close(out)
@@ -68,18 +72,17 @@ import (
 	return out
 }
 
-// work reads files until there are no more, or nobody wants them.
-        func work(ctx context.Context, todo <-chan string, files chan<- *File) {
+// work reads files until there are no more. If nobody wants them, it only takes the paths.
+        func work(ctx job, todo <-chan string, files chan<- *File) {
                       
  
 	for path := range todo {
+		if ctx.Err() != nil {
+			continue
+		}
 		f := &File{Path: path}
 		read(f)
-		select {
-		case files <- f: // f belongs to whoever receives it now
-		case <-ctx.Done():
-			return
-		}
+		files <- f // f belongs to whoever receives it now
 	}
 }
 

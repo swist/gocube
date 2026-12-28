@@ -90,7 +90,7 @@ func (c Ctx) hoist(e Expr, top bool, then func(Ctx, Expr) Term) Term {
 		return c.hoist(e.X, false, func(c Ctx, x Expr) Term { return then(c, &Sel{x, e.At, e.Name}) })
 	case *Recv:
 		return c.hoist(e.X, false, func(c Ctx, x Expr) Term {
-			e := &Recv{At: e.At, X: x, Range: e.Range, Leaves: e.Leaves}
+			e := &Recv{At: e.At, X: x, Range: e.Range, Leaves: e.Leaves, Chosen: e.Chosen}
 			if top {
 				return then(c, e)
 			}

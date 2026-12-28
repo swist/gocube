@@ -3,16 +3,14 @@
 //line trusted.cube:1:1
 package digest
 
-import (
-	"context"
-	"fmt"
-)
+import "fmt"
 
 // What the proofs believe about code that nobody checked.
 
-var _ context.Context                             
-var _ func(context.Context) (<-chan struct{}) = (context.Context).Done                                                          
-var _ func(context.Context) (error) = (context.Context).Err                                               
+var _ job                 
+var _ func(job) (<-chan struct{}) = (job).Done                                              
+var _ func(job) (error) = (job).Err                                   
+var _ func(job) () = (job).stop                              
 
 var _ func(string, ...any) (error) = fmt.Errorf                                                          
 

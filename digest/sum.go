@@ -10,13 +10,19 @@ import (
 
 // SumAll returns the SHA-256 of each file, by path. It reads several files at once, and
 // stops at the first error.
-//
-// This is ordinary Go, so nobody checks that it calls cancel.
 func SumAll(ctx context.Context, paths []string, workers int) (map[string]string, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	return sumAll(ctx, paths, max(workers, 1))
+	return sumAll(job{ctx, cancel}, paths, max(workers, 1))
 }
+
+// job is a context that can be stopped.
+type job struct {
+	context.Context
+	cancel context.CancelFunc
+}
+
+func (j job) stop() { j.cancel() }
 
 func sumFile(path string) (string, error) {
 	f, err := os.Open(path)

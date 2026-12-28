@@ -12,15 +12,15 @@ go run . build ./digest && go test -race ./digest
 **A send hands over what a pointer points to.** From then on it belongs to whoever receives it:
 
 ```
-digest.cube:77:4: possible race: can't prove that f may be written to here
-    f was sent away on line 76, so whoever receives it may be using it
+digest.cube:83:3: possible race: can't prove that f may be written to here
+    f was sent away on line 82, so whoever receives it may be using it
 ```
 
 **Sending and closing need a right.** In Go, a send on a closed channel crashes the program, and so does a second `close`. Whoever makes a channel gets the right to close it, once. It can be lent to goroutines that only send. Leave out `wg.Wait()` before the `close`:
 
 ```
-digest.cube:31:3: possible panic: can't close files here
-    the goroutine started on line 28 may still send on files. Wait for it first
+digest.cube:30:3: possible panic: can't close files here
+    the goroutine started on line 27 may still send on files. Wait for it first
 ```
 
 Receiving needs no right, unless somebody counts what comes. That is [lesson 16](LESSON-16.md).
@@ -65,9 +65,11 @@ The third one makes a reply channel work. Whoever receives a `*Question` may sen
 ```go
 pure type Question struct {
 	N     int
-	Reply chan int
-} requires owns(Reply)
+	Reply chan<- int
+} requires owns(Reply) && owed(Reply) == 1
 ```
+
+The last part says that one answer is still to come. [Lesson 16](LESSON-16.md) is about that.
 
 ## The price
 
@@ -85,15 +87,11 @@ Only the test in `digest_test.go` finds that. If a worker sends too little, `dig
 
 The other design describes the whole conversation: first a path, then an answer, and after that a close. Papers call it session types, or protocols. It can prove that nothing is lost. But then you write that protocol down for each channel, and prove at each send how far along you are. With several workers, whose order nobody knows, you also need a way to add up what each of them did.
 
-### 2. A program that hangs is accepted
+### 2. Race-free isn't the same as finished
 
-Take the `go` away from around `wg.Wait()` and `close(files)` in `digest`. Now nobody reads the results, so the workers wait for ever, and so does everyone else. **The checker accepts this**, and only the test finds it.
+"If it returns, the result is right" and "it returns" are two different claims. The rules in this lesson only prove the first. Take the `go` away from around `wg.Wait()` and `close(files)` in `digest`: no race and no crash, but nobody reads the results, so everybody waits for ever.
 
-"If it returns, the result is right" and "it returns" are two different claims, and this only proves the first. The second needs an order on everything that can wait, for each program.
-
-It does report two cases that can't be right, both a forgotten `close`: a `range` over a channel that only you could close, and a `Wait` for a goroutine that does that.
-
-`digest` has the same problem in a place that's easy to miss. After an error, the workers still want to send, so `SumAll` has to cancel the context. It's ordinary Go, and nothing checks that it does.
+That is refused too, but by a different check with its own price. It's in [lesson 17](LESSON-17.md).
 
 ### 3. Correct programs are refused
 
@@ -120,7 +118,7 @@ can't prove that nil may be read here
 
 A closed channel gives zero values, and the reason why it isn't closed yet is the count from the first point. So you write an `ok` that is always true, or you prove the count, as in [lesson 16](LESSON-16.md).
 
-It's easy to be wrong about that, though. The same loop over `files` in `digest` would be a real bug: after a cancel, the workers stop early, `files` is closed, and the program crashes on a nil pointer.
+It's easy to be wrong about that, though. The same loop over `files` in `digest` would be a real bug: after a cancel, the workers skip files, `files` is closed too early for the count, and the program crashes on a nil pointer.
 
 These are also refused:
 
@@ -138,10 +136,10 @@ These are also refused:
 
 `TestChannelsRandom` writes random programs with goroutines, channels and several names for things, and runs them with Go's race detector. In one run of 200:
 
-- **None of the 200 accepted programs raced or crashed.** But 101 of them never finished.
+- **None of the 200 accepted programs raced or crashed.** But 101 of them never finished. That was without the check from lesson 17.
 - Of 200 programs with a last statement that was refused, 47 raced or crashed. The others got lucky, hung before they got there, or were fine.
 
-So "accepted" is worth a lot, but for races and crashes only. And "refused" often means "I can't tell".
+And "refused" often means "I can't tell".
 
 ## What it can do, and what it can't
 

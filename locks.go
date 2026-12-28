@@ -109,7 +109,9 @@ func (c Ctx) newShared(at token.Pos, v, elem, ty Value, then func(Ctx, Term, Val
 	out = out.hold(cell{Ptr: p, Val: v, Type: elem})
 	i := len(out.Held) - 1
 	id := out.Held[i].ID
+	out.Stores = true
 	out = out.close(i, at, "what "+c.show(elem)+" requires", c.show(elem), nil)
+	out.Stores = c.Stores
 	out.Held = slices.DeleteFunc(append([]cell(nil), out.Held...), func(m cell) bool { return m.ID == id })
 	return then(out.share(p, elem, nil), out.quote(p), ty)
 }
@@ -186,6 +188,7 @@ func (c Ctx) lock(at token.Pos, ptr, elem Value, read bool) Ctx {
 		fail(at, "can't prove that %s is ready to be locked. Say so with requires shared(%s)", mu, c.show(ptr))
 	}
 	c.locks(ptr, at)
+	c.waitsFor(at, option{point: point{forLock, elem.(VData).D.Name}})
 	c = c.hidden("("+c.show(ptr)+" when locked)", elem)
 	c = c.hold(cell{Ptr: ptr, Val: c.Env[c.level()-1], Type: elem, Locked: at, Read: read})
 	return c.open(c.Held[len(c.Held)-1], "", nil)
@@ -233,7 +236,10 @@ func (c Ctx) unlock(at token.Pos, ptr, elem Value, read bool) Ctx {
 		}
 		c = c.withoutParts(m.ID)
 	} else {
+		stores := c.Stores
+		c.Stores = true
 		c = c.close(i, at, "what "+c.show(elem)+" requires, before this unlocks it", "Unlock", nil)
+		c.Stores = stores
 		i = c.find(ptr)
 	}
 	c.Held = append(append([]cell(nil), c.Held[:i]...), c.Held[i+1:]...)

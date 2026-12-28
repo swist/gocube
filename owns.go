@@ -69,6 +69,17 @@ type Memory struct {
 	Handed   map[int]token.Pos // WaitGroups that a goroutine waits for, and where it was started
 	Drains   *[]gone           // the channels that it goes through until they are closed
 
+	// For what may wait for ever, see hangs.go.
+	Thread   *thread     // who is running, or nil if nobody has to know
+	Chans    []namedChan // the channels that are known by a name
+	Duties   []Value     // the channels without a promise that this has to see drained
+	Passed   []passed    // those that some func was called with
+	Begun    []*routine  // the goroutines that were started
+	Room     Value       // the capacity of the channel that was just made
+	InStruct string      // looking at what this struct requires of memory
+	Via      string      // which is sent on this channel
+	Stores   bool        // or put away, for whoever finds it
+
 	// For mutexes, see locks.go.
 	Shared   []share      // what we may lock. This is a fact, so it's never used up
 	Deferred []gone       // what will be unlocked at the end
@@ -153,7 +164,7 @@ func (ck *Checker) checked(d *Decl, c Ctx, doms []Term, kinds []kind) {
 			fail(d.TParams[i].Type.Pos(), "a checked func can only have ordinary types in [ ] for now")
 		}
 	}
-	for _, n := range []string{"owns", "reads", "sends", "receives", "shared", "old", "owed", "coming", "drained"} {
+	for _, n := range []string{"owns", "reads", "sends", "receives", "shared", "old", "owed", "coming", "drained", "arrives"} {
 		if ck.Globals[n] != nil {
 			fail(d.At, "%s is declared in this package, so contracts can't use its usual meaning", n)
 		}
@@ -221,9 +232,28 @@ func (ck *Checker) bodyOf(d *Decl, c Ctx, names []string, want Value, types []Va
 		post = post.bind(n, types[i])
 	}
 	post.give(d.Ensures, "")
+	log := ck.newLog(d)
 	if d.Body == nil {
+		log.believed(d, names)
 		return
 	}
+	for _, e := range d.Ensures {
+		visit(e, func(n any) {
+			if id, ok := n.(*Ident); ok && id.Name == "arrives" {
+				fail(id.At, "arrives is for trusted funcs. For a checked func, this is worked out from its body")
+			}
+		})
+	}
+	for i, l := range params {
+		if isChan(l.Type) {
+			c.Chans = append(c.Chans, namedChan{vals[i], fmt.Sprint("param ", i)})
+			log.show[fmt.Sprint("param ", i)] = l.Name
+			log.params = append(log.params, i)
+		}
+	}
+	log.main = c.begins(shortName(d.Name), "", log)
+	c.Thread = log.main
+	defer func() { log.main.finish(nil) }()
 
 	c.Assigned = map[string]bool{} // once more, because now it's known what calls write to
 	c.note(d.Body.List, append(d.Params[:len(d.Params):len(d.Params)], d.Results...))
@@ -283,6 +313,13 @@ func (ck *Checker) bodyOf(d *Decl, c Ctx, names []string, want Value, types []Va
 					f.stillLocked(at, m)
 				}
 			}
+			for i, v := range out {
+				if isChan(types[i]) && !isNilChan(v) {
+					log.same = append(log.same, [2]string{c.nameOf(v), fmt.Sprint("result ", i)})
+				}
+			}
+			c.Held = f.Held
+			c.ended(at, out)
 			return done
 		}
 		if e == nil {
@@ -338,7 +375,7 @@ func (c Ctx) frame(params []Local, vals Env) Ctx {
 	for i, l := range params {
 		c = c.add(Local{Name: l.Name, Type: l.Type, ID: c.level(), Kind: l.Kind, Entry: l.Entry}, vals[i])
 	}
-	c.Spec, c.Literal, c.Assigned = true, 0, map[string]bool{}
+	c.Spec, c.Literal, c.Assigned, c.InStruct = true, 0, map[string]bool{}, ""
 	return c
 }
 
@@ -349,6 +386,7 @@ func (c Ctx) unframe(outer Ctx) Ctx {
 		c.Locals[i].Hidden = true
 	}
 	c.Spec, c.Literal, c.Assigned, c.Entry = outer.Spec, outer.Literal, outer.Assigned, outer.Entry
+	c.InStruct, c.Via, c.Stores = outer.InStruct, outer.Via, outer.Stores
 	return c
 }
 
@@ -544,6 +582,9 @@ func (c Ctx) giveSome(es []Expr, from string, skip func(int) bool) Ctx {
 			c = c.hidden(name, k.elem)
 			val = c.Env[c.level()-1]
 		}
+		if id, ok := k.x.(*Ident); ok && c.InStruct != "" && isOpen(k.elem) {
+			c = c.nameChan(k.ptr, "in "+c.InStruct+"."+id.Name)
+		}
 		c = c.hold(cell{Ptr: k.ptr, Val: val, Type: k.elem, Read: read, Unless: unless, Parent: c.Parent, Owned: k.kind == "owns"})
 		if !isComing(k.elem) {
 			c = c.assume(either(unless, negate(prim("same", k.ptr, k.null))), true)
@@ -576,7 +617,9 @@ func (c Ctx) fieldsOf(d VData, v Value) Ctx {
 		fields = append(fields, Local{Name: n, Type: eval(d.Args, d.D.Cons[0].Fields[i])})
 		vals = append(vals, structField(d.D, d.Args, i, v))
 	}
-	return c.frame(fields, vals)
+	c = c.frame(fields, vals)
+	c.InStruct = d.D.Name
+	return c
 }
 
 // learnValue assumes v. If v says that something in memory equals some x, then x
@@ -853,6 +896,9 @@ func (c Ctx) takeSome(es []Expr, at token.Pos, what, who string, seen []cell, fa
 			if m.Lent {
 				fail(at, "can't prove %s\n    the same call also reads it, and nobody else may use what is owned", text)
 			}
+			if id, ok := k.x.(*Ident); ok && isOpen(k.elem) {
+				c.movesInto(at, k.ptr, id.Name)
+			}
 			rest = append(append([]cell(nil), rest[:i]...), rest[i+1:]...)
 			c.Gone = append(c.Gone[:len(c.Gone):len(c.Gone)], gone{ptr: k.ptr, who: who, at: at})
 		}
@@ -1041,6 +1087,8 @@ func (c Ctx) old(e *Call) (Term, Value) {
 	switch id.Name {
 	case "owed", "coming", "drained":
 		return c.count(id, e)
+	case "arrives":
+		return c.arrives(id, e)
 	case "owns", "reads", "sends", "receives", "shared":
 		if c.Spec && c.Owner {
 			fail(id.At, "%s can only be joined to other conditions with &&, in a requires or ensures", id.Name)
@@ -1312,6 +1360,13 @@ func (c Ctx) call(e *Call, g *Global, id *Ident, args []argument, need Value) (C
 	}
 	types := results(ty)
 	names := resultNames(g.Decl)
+	now := &called{fn: g.Decl.Name, args: make([]string, len(vals)), vals: make([]Value, len(vals)), results: make([]string, len(types))}
+	for i, v := range vals {
+		if isChan(params[i].Type) && !isNilChan(v) {
+			now.args[i], now.vals[i] = c.nameOf(v), v
+		}
+	}
+	c.noteWait(&wait{at: id.At, call: now})
 	before := c.Held
 	f := c.frame(params, vals)
 	f.Entry = nil
@@ -1350,6 +1405,22 @@ func (c Ctx) call(e *Call, g *Global, id *Ident, args []argument, need Value) (C
 					out[i] = eq.Args[0]
 				}
 			}
+		}
+	}
+	for i, v := range vals {
+		if now.vals[i] != nil && receivable(params[i].Type) {
+			f.Passed = append(f.Passed[:len(f.Passed):len(f.Passed)], passed{v, g.Decl.Name, i})
+		}
+	}
+	for i, v := range out {
+		if !isChan(types[i]) || isNilChan(v) {
+			continue
+		}
+		isNew := f.nameOf(v) == unknownChan
+		f = f.nameChan(v, fmt.Sprintf("%d/%d", id.At, i))
+		now.results[i] = f.nameOf(v)
+		if isNew && receivable(types[i]) && f.find(end(v)) < 0 {
+			f.Duties = append(f.Duties[:len(f.Duties):len(f.Duties)], v)
 		}
 	}
 	f = f.unframe(c)
@@ -1708,6 +1779,7 @@ type joined struct {
 func (c Ctx) join(j joined) Ctx {
 	n := len(c.Started)
 	c.Started = c.Started[:n:n]
+	c.Begun = append(c.Begun[:len(c.Begun):len(c.Begun)], j.started...)
 	for _, r := range j.started {
 		many := *r
 		many.many = true
@@ -1880,6 +1952,7 @@ func (c Ctx) rounds(s *For, drop map[dropped]bool, after func(Ctx) Term) Term {
 			}
 		}
 		c3.leftRunning(s, top, base)
+		c3.roundEnds(s.At, top, base)
 		c3.stillRan(s, drop)
 		c2.sameChannel(s, ids)
 		if !sameRoutines(c2.Started, top.Started) {
@@ -1890,6 +1963,9 @@ func (c Ctx) rounds(s *For, drop map[dropped]bool, after func(Ctx) Term) Term {
 			c2.mustProve(s.Decreases.Pos(), "that this decreases every round", prim("<", is, was))
 		}
 		return done
+	}
+	if id, ok := s.Cond.(*Ident); ok && id.Name == "true" && !leaves(s.Body.List) {
+		top.ended(s.At, nil) // nothing comes after it
 	}
 	in := round.inner()
 	in.Continue = func(c2 Ctx) Term { return c2.leave(top).stmts(prefix(s.Post), again) }

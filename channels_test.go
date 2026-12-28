@@ -85,6 +85,9 @@ func TestChannels(t *testing.T) {
 		if name == "trusted" {
 			full = strings.Replace(full, `import "sync"`, "import (\"sync\"; \"context\")", 1)
 		}
+		if hangsToo(t, full, name, "channel of channels", "give to a func", "make and send", "many senders", "worker that stops", "own it and stop", "select for ever", "lend to a func") {
+			continue
+		}
 		if err := goCheck(full); err != nil && !unused(err) {
 			t.Errorf("%s: %v", name, err)
 		}
@@ -231,6 +234,7 @@ type racingPrograms struct {
 }
 
 func (p racingPrograms) run(t *testing.T) {
+	mayHang(t) // hangs_test.go has random programs for that
 	programs, seed := 60, 1
 	fmt.Sscan(os.Getenv("PROGRAMS"), &programs)
 	fmt.Sscan(os.Getenv("SEED"), &seed)

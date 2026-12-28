@@ -77,8 +77,9 @@ They assume that you know Go and have seen a little Lean. Many end with an exerc
 14. [Maps, and numbers that wrap around](LESSON-14.md)
 15. [Channels, and what they cost](LESSON-15.md)
 16. [Counting what goes through a channel](LESSON-16.md)
+17. [Programs that never hang](LESSON-17.md)
 
-[DESIGN-MEMORY.md](DESIGN-MEMORY.md) explains the choices behind lessons 10 to 16, and what could come next.
+[DESIGN-MEMORY.md](DESIGN-MEMORY.md) explains the choices behind lessons 10 to 17, and what could come next.
 
 There are also functors and other generics over generics, erased to one plain copy per use, in [`examples/functor.cube`](examples/functor.cube).
 

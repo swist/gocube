@@ -74,7 +74,7 @@ To compare them, 1,500 random programs with goroutines and aliases were run thro
 - **A `WaitGroup` stays in its function.** You can't pass it on, and only `Go` and `Wait` work. One goroutine may `Wait` for it instead of the func that made it.
 - **Goroutines that a loop starts may only read what they share**, unless each round waits for its own. One goroutine per element of a slice needs ownership of slice elements first.
 - **A goroutine can't use a variable that changes**, not even a loop's `i`, which would be safe. Copy it first: `n := i`. To get a result out, write it through a pointer.
-- **It says nothing about finishing.** A goroutine that hangs isn't found.
+- **A loop that never ends isn't found.** A goroutine that waits for ever is, in [lesson 17](LESSON-17.md).
 
 ## Your turn
 
