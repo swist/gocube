@@ -65,7 +65,7 @@ func (c Ctx) mustProve(pos token.Pos, what string, goal Value) {
 		known = append(known, fmt.Sprintf("and %s about other things", plural(n, "fact")))
 	}
 	need := c.show(goal)
-	fail(pos, "can't prove %s\n    need  %s\n    know  %s%s", what, need, strings.Join(known, "\n          "), countHint(need))
+	fail(pos, "can't prove %s\n    need  %s\n    know  %s%s", what, need, strings.Join(known, "\n          "), countHint(need)+endHint(need))
 }
 
 func (c Ctx) proves(goal Value) bool {

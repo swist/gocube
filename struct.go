@@ -174,6 +174,7 @@ func (c Ctx) structLit(e *StructLit) (Term, Value) {
 			c.needsOwn(v.Pos(), d.Names[k], eval(data.Args, d.Cons[0].Fields[k]))
 		}
 		args[k] = c.check(v, eval(data.Args, d.Cons[0].Fields[k]))
+		c.keeps(d, d.Names[k], eval(data.Args, d.Cons[0].Fields[k]), eval(c.Env, args[k]))
 	}
 	con := TCon{C: d.Cons[0], Args: args, Params: quoteAll(c.level(), data.Args)}
 	for _, r := range d.requires(data.Args, eval(c.Env, con)) {

@@ -30,7 +30,7 @@ package main
 //
 // Mutexes go by the struct that they are in, so there is one order for all of them.
 //
-// Not covered: loops that never end, and what ordinary Go does with the channels that it
+// Not covered: what ordinary Go does with the channels that it
 // passes in or gets.
 
 import (
@@ -49,6 +49,7 @@ var allowHangs = false
 const (
 	forValue = "value" // one of the values that are promised
 	forClose = "close" // a value, or that it's closed
+	forShut  = "shut"  // that it's closed, whatever comes before: this is what a loop waits for
 	forRoom  = "room"  // that a value can be sent
 	forDrain = "drain" // that somebody receives
 	forLock  = "lock"
@@ -82,6 +83,8 @@ type (
 		tight    map[string]bool // but the promise may be more than there is room for
 		made     []string
 		show     map[string]string // what the names are in the source
+		ends     map[string]bool   // which names are for something that ends, but isn't a channel
+		links    []link            // who ends what
 	}
 
 	// thread is one goroutine, or the func itself, each time the checker follows it.
@@ -109,6 +112,7 @@ type (
 		point
 		index int
 		ch    Value
+		loop  bool // a loop gets here every round, but it isn't stuck here
 	}
 	called struct {
 		fn            string
@@ -181,7 +185,7 @@ func (c Ctx) logging() bool { return c.Thread != nil }
 
 // nameChan gives a channel a name, unless it has one.
 func (c Ctx) nameChan(ch Value, name string) Ctx {
-	if c.nameOf(ch) != unknownChan {
+	if c.ownName(ch) != unknownChan {
 		return c
 	}
 	n := len(c.Chans)
@@ -189,7 +193,19 @@ func (c Ctx) nameChan(ch Value, name string) Ctx {
 	return c
 }
 
+// nameOf is the name of a channel, or of something that it ends with. See cancel.go.
 func (c Ctx) nameOf(ch Value) string {
+	name := c.ownName(ch)
+	if name != unknownChan || isNilChan(ch) || len(c.Enders) == 0 {
+		return name
+	}
+	if by := c.endedBy(ch); len(by) > 0 {
+		return by[0]
+	}
+	return c.fieldName(ch)
+}
+
+func (c Ctx) ownName(ch Value) string {
 	for _, n := range c.Chans {
 		if equal(c.level(), n.ch, ch) {
 			if c.logging() {
@@ -219,7 +235,7 @@ func (c Ctx) noteWait(w *wait) {
 		return
 	}
 	for i, o := range w.on {
-		if (i == 0 || w.pick) && (o.kind == forValue || o.kind == forClose) && o.ch != nil && c.surelyEnds(o.ch) {
+		if (i == 0 || w.pick) && receives(o.kind) && o.ch != nil && c.surelyEnds(o.ch) {
 			return // it's closed some time, whatever anybody here does
 		}
 	}
@@ -230,7 +246,7 @@ func (c Ctx) noteWait(w *wait) {
 
 // sending and receiving are the options of a select, or of a statement by itself.
 func (c Ctx) sending(ch Value) option {
-	return option{point: point{forRoom, c.nameOf(ch)}, ch: ch}
+	return option{point: point{forRoom, c.ownName(ch)}, ch: ch}
 }
 
 func (c Ctx) receiving(ch Value) option {
@@ -285,7 +301,9 @@ func (c Ctx) owes(w *wait) (out []owe) {
 		case isOpen(m.Type):
 			o.ch = m.Ptr
 			name := c.nameOf(m.Ptr)
-			if !m.Read {
+			// If a call takes this over, what it waits for with it is noted there.
+			taken := w.call != nil && !slices.ContainsFunc(w.call.left, func(l cell) bool { return l.ID == m.ID })
+			if !m.Read && !taken {
 				o.point, o.whole = point{forClose, name}, true
 				add(o)
 			}
@@ -463,7 +481,7 @@ func (c Ctx) movesInto(at token.Pos, ch Value, field string) {
 
 // newLog starts what bodyOf writes down.
 func (ck *Checker) newLog(d *Decl) *funcLog {
-	log := &funcLog{name: d.Name, trusted: d.Body == nil, show: map[string]string{}, promised: map[string]bool{}, tight: map[string]bool{}}
+	log := &funcLog{name: d.Name, trusted: d.Body == nil, show: map[string]string{}, ends: map[string]bool{}, promised: map[string]bool{}, tight: map[string]bool{}}
 	if ck.Logs == nil {
 		ck.Logs = map[string]*funcLog{}
 	}
@@ -487,9 +505,10 @@ func (c Ctx) arrives(id *Ident, e *Call) (Term, Value) {
 }
 
 // believed notes what nobody says about the channels that a trusted func gives.
-func (l *funcLog) believed(d *Decl, names []string) {
+// Those that skip says are noted by their callers.
+func (l *funcLog) believed(d *Decl, names []string, skip func(int) bool) {
 	for i, n := range names {
-		said := false
+		said := skip(i)
 		for _, e := range conjuncts(d.Ensures) {
 			if call, ok := e.(*Call); ok && !call.Bracket && len(call.Args) == 1 {
 				f, _ := call.Fn.(*Ident)
@@ -537,6 +556,7 @@ type (
 		takes  map[string]bool // fn/param: it surely sees to it that this is drained
 		picks  map[token.Pos]int
 		counts map[token.Pos]int // of options of a select
+		by     map[string]int    // which of its links something ends with
 	}
 
 	// graph is a func, with what the funcs that it calls do.
@@ -561,7 +581,7 @@ func (ck *Checker) noHangs() []*Error {
 	if allowHangs || len(ck.Logs) == 0 {
 		return nil
 	}
-	h := &hangs{Checker: ck, takes: map[string]bool{}, picks: map[token.Pos]int{}, counts: map[token.Pos]int{}}
+	h := &hangs{Checker: ck, takes: map[string]bool{}, picks: map[token.Pos]int{}, counts: map[token.Pos]int{}, by: map[string]int{}}
 	for _, name := range slices.Sorted(maps.Keys(ck.Logs)) {
 		l := ck.Logs[name]
 		h.logs = append(h.logs, l)
@@ -588,23 +608,87 @@ func (ck *Checker) noHangs() []*Error {
 			}
 		}
 	}
-	// One option of a select is enough. Which one, is found by trying.
+	links := map[string]int{}
+	for _, l := range h.logs {
+		for _, k := range l.links {
+			links[linkKey(k)] = len(k.by)
+		}
+	}
+	// One option of a select is enough, and one reason to end. Which one, is found by trying.
+	type choice struct {
+		n   int
+		set func(int) // which one to take
+		now int
+	}
+	var all []*choice
+	for _, k := range slices.Sorted(maps.Keys(links)) {
+		all = append(all, &choice{n: links[k], set: func(i int) { h.by[k] = i }})
+	}
+	for _, at := range slices.Sorted(maps.Keys(h.counts)) {
+		all = append(all, &choice{n: h.counts[at], set: func(i int) { h.picks[at] = i }})
+	}
 	best := h.check()
-	for range 2 {
-		for _, at := range slices.Sorted(maps.Keys(h.counts)) {
-			for i := 0; i < h.counts[at] && len(best) > 0; i++ {
-				old := h.picks[at]
-				h.picks[at] = i
-				now := h.check()
-				if len(now) < len(best) {
-					best = now
-				} else {
-					h.picks[at] = old
+	left := distinct(best)
+	try := func(k *choice, i int) bool {
+		k.set(i)
+		now := h.check()
+		if n := distinct(now); n < left || n == left && len(now) < len(best) {
+			best, left, k.now = now, n, i
+			return true
+		}
+		return false
+	}
+	for again := true; again && len(best) > 0; {
+		again = false
+		for _, k := range all {
+			for i := 0; i < k.n && len(best) > 0; i++ {
+				again = i != k.now && try(k, i) || again
+			}
+			k.set(k.now)
+		}
+		if again || len(all) > 12 {
+			continue
+		}
+		// Sometimes it takes two at once.
+		for a, k := range all {
+			for i := 0; i < k.n && len(best) > 0 && !again; i++ {
+				if i == k.now {
+					continue
+				}
+				for _, l := range all[a+1:] {
+					for j := 0; j < l.n && !again; j++ {
+						k.set(i)
+						if j != l.now && try(l, j) {
+							again, k.now = true, i
+						}
+					}
+					l.set(l.now)
 				}
 			}
+			k.set(k.now)
+		}
+	}
+	// Whoever is nearest should have ended it, so that's the best thing to complain about.
+	for _, k := range all[:len(links)] {
+		if len(best) > 0 && k.now > 0 {
+			k.set(0)
+			if now := h.check(); distinct(now) <= left {
+				best, left, k.now = now, distinct(now), 0
+			}
+			k.set(k.now)
 		}
 	}
 	return best
+}
+
+// distinct counts the places where something is wrong. One func may be told of what another
+// one does.
+func distinct(list []*Error) int {
+	seen := map[token.Pos]bool{}
+	for _, e := range list {
+		seen[e.Pos] = true
+	}
+	return len(seen)
 }
 
 func (h *hangs) drains(r *thread, i int) bool {
@@ -636,7 +720,7 @@ func (h *hangs) check() []*Error {
 		size++
 	}
 	// What is about mutexes and fields goes for all funcs, whoever calls them.
-	all := &graph{hangs: h, log: &funcLog{show: map[string]string{}}, up: map[string]string{}, steps: map[[2]point]step{}, tight: map[string]bool{}}
+	all := &graph{hangs: h, log: &funcLog{show: map[string]string{}, ends: map[string]bool{}}, up: map[string]string{}, steps: map[[2]point]step{}, tight: map[string]bool{}}
 	for _, l := range h.logs {
 		s := h.sums[l.name]
 		for _, k := range slices.SortedFunc(maps.Keys(s.steps), comparePairs) {
@@ -662,30 +746,35 @@ func (h *hangs) check() []*Error {
 		}
 		for k, v := range l.show {
 			if strings.HasPrefix(k, "in ") {
-				all.log.show[k] = v
+				all.log.show[k], all.log.ends[k] = v, l.ends[k]
 			}
 		}
 	}
 	all.connect()
-	var out []*Error
+	var out, others []*Error // others are about what more than one func does
 	for _, l := range h.logs {
 		g := graphs[l.name]
 		e := g.problem()
-		if e == nil {
+		own := e != nil
+		if !own {
 			for _, k := range slices.SortedFunc(maps.Keys(all.steps), comparePairs) {
 				g.step(all.steps[k])
 			}
 			e = g.problem()
 		}
-		if e != nil {
+		if own {
 			out = append(out, e)
+		} else if e != nil {
+			others = append(others, e)
 		}
 	}
-	if e := all.problem(); e != nil && len(out) == 0 {
-		out = append(out, e)
+	if e := all.problem(); e != nil && len(out)+len(others) == 0 {
+		others = append(others, e)
 	}
-	slices.SortStableFunc(out, func(a, b *Error) int { return cmp.Compare(a.Pos, b.Pos) })
-	return out
+	for _, list := range [][]*Error{out, others} {
+		slices.SortStableFunc(list, func(a, b *Error) int { return cmp.Compare(a.Pos, b.Pos) })
+	}
+	return append(out, others...)
 }
 
 func comparePoints(a, b point) int {
@@ -740,6 +829,11 @@ func (h *hangs) graph(l *funcLog) *graph {
 	for _, s := range l.same {
 		g.join(s[0], s[1])
 	}
+	for _, k := range l.links {
+		if by := k.by[h.by[linkKey(k)]]; by != "" {
+			g.join(k.name, by)
+		}
+	}
 	for _, w := range l.waits {
 		if w.call == nil || h.sums[w.call.fn] == nil {
 			continue
@@ -765,8 +859,9 @@ func (h *hangs) graph(l *funcLog) *graph {
 	}
 	g.tight[g.root(unknownChan)] = true
 	for _, t := range l.transit {
-		g.step(step{from: point{forClose, t.of}, to: point{forDrain, t.by}, at: t.at, who: "whoever receives it"})
-		g.step(step{from: point{forValue, t.of}, to: point{forDrain, t.by}, at: t.at, who: "whoever receives it"})
+		for _, kind := range []string{forClose, forShut, forValue} {
+			g.step(step{from: point{kind, t.of}, to: point{forDrain, t.by}, at: t.at, who: "whoever receives it"})
+		}
 		g.needs = append(g.needs, need{point: g.at(point{forDrain, t.by}), at: t.at, who: t.who})
 	}
 	for _, w := range l.waits {
@@ -811,8 +906,16 @@ func (g *graph) wait(w *wait) {
 			g.step(step{from: point{forGroup, w.group}, to: p, at: at, who: who})
 		}
 		for _, o := range w.owes {
-			if !cancels(o) && !g.sure(o.unless) {
+			if g.sure(o.unless) {
+				continue
+			}
+			if !cancels(o) {
 				g.step(step{from: o.point, to: p, at: at, who: who})
+			}
+			if o.kind == forClose { // whoever has to close it does that for both
+				if o.kind = forShut; !cancels(o) {
+					g.step(step{from: o.point, to: p, at: at, who: who})
+				}
 			}
 		}
 	}
@@ -829,7 +932,9 @@ func (g *graph) wait(w *wait) {
 		}
 		waits(on.point, w.at, "", func(o owe) bool {
 			for i, x := range w.on {
-				if i < len(o.same) && o.same[i] && opposite(o.kind, x.kind) {
+				// A loop that sends every round makes those happy who want a value, but not
+				// those who wait until there are no more.
+				if i < len(o.same) && o.same[i] && opposite(o.kind, x.kind) && !(o.kind == forShut && x.loop) {
 					return true
 				}
 			}
@@ -885,9 +990,10 @@ func (g *graph) wait(w *wait) {
 // opposite reports whether waiting for one end of a channel means that nobody can be stuck
 // at the other one.
 func opposite(owes, waits string) bool {
-	receives := func(kind string) bool { return kind == forValue || kind == forClose }
 	return owes == forDrain && receives(waits) || receives(owes) && waits == forRoom
 }
+
+func receives(kind string) bool { return kind == forValue || kind == forClose || kind == forShut }
 
 // connect adds what is true of every channel.
 func (g *graph) connect() {
@@ -901,6 +1007,7 @@ func (g *graph) connect() {
 	for _, of := range slices.Sorted(maps.Keys(seen)) {
 		// It can only be closed after all is sent.
 		g.step(step{from: point{forClose, of}, to: point{forValue, of}})
+		g.step(step{from: point{forShut, of}, to: point{forValue, of}})
 		if g.tight[of] {
 			g.step(step{from: point{forRoom, of}, to: point{forDrain, of}})
 		}
@@ -1070,7 +1177,7 @@ func (g *graph) problem() *Error {
 			switch n.kind {
 			case forValue:
 				bad = u.what == notAllSent || u.what == putAway || u.what == notKnown
-			case forClose:
+			case forClose, forShut:
 				bad = u.what != notDrained
 			case forRoom:
 				bad = u.what == notAllSent || g.tight[n.of] && (u.what == notDrained || u.what == notKnown)
@@ -1136,7 +1243,10 @@ func (g *graph) duty(p point) string {
 	switch p.kind {
 	case forValue:
 		return "still has to send on " + g.display(p.of)
-	case forClose:
+	case forClose, forShut:
+		if g.isEnder(p.of) {
+			return "has to end " + g.display(p.of)
+		}
 		return "has to close " + g.display(p.of)
 	case forRoom, forDrain:
 		return "has to receive from " + g.display(p.of)
@@ -1148,7 +1258,10 @@ func (g *graph) duty(p point) string {
 
 func (g *graph) waiting(p point) string {
 	switch p.kind {
-	case forValue, forClose:
+	case forValue, forClose, forShut:
+		if g.isEnder(p.of) {
+			return "for the end of " + g.display(p.of)
+		}
 		return "for something from " + g.display(p.of)
 	case forRoom, forDrain:
 		return "for somebody to receive from " + g.display(p.of)
@@ -1181,7 +1294,19 @@ func (g *graph) nobody(n need, u undone) *Error {
 	verb := map[bool]string{true: "waits", false: "this waits"}[in != ""]
 	text := "possible deadlock: " + in + verb
 	where := u.who + " ends" + g.onLine(u.at)
-	if n.kind == forValue || n.kind == forClose {
+	if receives(n.kind) && g.isEnder(n.of) {
+		text += " for the end of " + name + ", and that may never come\n    "
+		switch u.what {
+		case notClosed:
+			text += where + " without calling the cancel func that it had. Call it on every way out, for example with  defer cancel()"
+		case putAway:
+			text += fmt.Sprintf("%s puts its cancel func in a struct%s, and nothing says that anybody calls it", u.who, g.onLine(u.at))
+		default:
+			text += "nothing says who surely ends it. If it has a cancel func, call that on every way out, and before you wait for others that need it. If it comes from a trusted func, that one could say  ensures ends(result)"
+		}
+		return &Error{n.at, text}
+	}
+	if receives(n.kind) {
 		text += " for something from " + name + ", and that may never come\n    "
 		switch u.what {
 		case notClosed:
@@ -1198,17 +1323,21 @@ func (g *graph) nobody(n need, u undone) *Error {
 	text += " until somebody receives from " + name + ", and maybe nobody does\n    "
 	switch u.what {
 	case notDrained:
+		short := text
 		text += fmt.Sprintf("%s, and may leave something in %s by then. Receive until it's closed, as in  for range %s { }  or start a goroutine that surely does", where, name, name)
 		for _, k := range u.unless {
 			if k.maybe.IsValid() {
-				return &Error{n.at, text + fmt.Sprintf("%s. The goroutine from%s would receive all, but maybe none is started there. Say that at least one is, as in  requires 1 <= workers", where, g.onLine(k.maybe))}
+				return &Error{n.at, short + fmt.Sprintf("%s. The goroutine from%s would receive all, but maybe none is started there. Say that at least one is, as in  requires 1 <= workers", where, g.onLine(k.maybe))}
 			}
 			if k.fn != "" {
-				return &Error{n.at, text + fmt.Sprintf("%s, and gave %s to %s, which doesn't surely receive until it's closed", where, name, k.fn)}
+				return &Error{n.at, short + fmt.Sprintf("%s, and gave %s to %s, which doesn't surely receive until it's closed", where, name, k.fn)}
 			}
 		}
 		if g.tight[n.of] && !strings.Contains(name, " ") {
 			text += fmt.Sprintf(". Or give it room for all, with  promise owed(%s) == n  and a capacity of n", name)
+		}
+		if len(g.log.ends) > 0 {
+			text += ". Or let the sender give up when a context ends, with a select, and call the cancel func of that on every way out"
 		}
 	case notAllSent:
 		text += fmt.Sprintf("%s, and maybe %s hasn't got exactly as many as were promised by then", where, name)

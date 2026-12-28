@@ -99,7 +99,7 @@ for f := range files { // to the end, also after an error, or a worker may wait 
 
 It still stops soon after the first error, because `stop` makes the workers skip the rest. But `SumAll` now waits for files that are being read at that moment, where it used to return at once.
 
-The reason is that a worker in the old version was safe because of two things together: somebody receives, **or** the context gets cancelled. The checker needs one case of a `select` that is enough by itself. A context with a timeout is, once you say so: see [lesson 18](LESSON-18.md).
+The reason is that a worker in the old version was safe because of two things together: somebody receives, **or** the context gets cancelled. The checker needs one case of a `select` that is enough by itself. Since then, it has learned to look for who calls `cancel()`, so stopping early does work with one sender for each channel: see [lesson 19](LESSON-19.md). `digest` has several workers that send on one channel, and that is still refused.
 
 ### 2. Correct programs are refused
 

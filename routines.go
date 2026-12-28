@@ -213,6 +213,7 @@ func (c Ctx) start(at token.Pos, body *Block, literal, waited bool, group string
 		in.Thread, in.Duties = r.run, nil
 	}
 	ends := c.newEndings()
+	var left [][]cell // what it has at each of its ends
 	if literal {
 		in.Outside, in.WaitsFor = c.Started, taken
 	}
@@ -226,6 +227,9 @@ func (c Ctx) start(at token.Pos, body *Block, literal, waited bool, group string
 	}
 	in.routineBody(body, c.Held, func(c2 Ctx) Term {
 		ends.add(c2)
+		if !c2.proves(VLit{false}) {
+			left = append(left, c2.Held)
+		}
 		c2.ended(body.End, nil)
 		for _, m := range c2.Held {
 			if _, used := uses[m.ID]; m.mustUnlock() && (used || !in.Outer[m.ID]) {
@@ -243,6 +247,7 @@ func (c Ctx) start(at token.Pos, body *Block, literal, waited bool, group string
 		}
 		return done
 	})
+	surelyCancel(c.Held, left, uses)
 	r.run.finish(uses)
 	c.Begun = append(c.Begun[:len(c.Begun):len(c.Begun)], r)
 	// Something that it made itself is nobody else's business.

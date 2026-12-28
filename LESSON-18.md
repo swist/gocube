@@ -69,7 +69,7 @@ These two words look alike, but they're different:
 
 So `until ended(ctx)` asks two things.
 
-**Does it end?** That is `ends(ctx)`. It's a fact that you get where the context is made, and pass on with `requires`. Call `WaitReady` with just any context, and you get:
+**Does it end?** That is `ends(ctx)`. It's a fact that you get where the context is made, and pass on with `requires`. Call this `WaitReady` with just any context, and you get:
 
 ```
 lesson18.cube:107:9: can't prove what WaitReady requires
@@ -112,7 +112,7 @@ In Lean you'd do this with a number that says how many rounds are left at most. 
 
 ### 1. Every caller hears about it
 
-`requires ends(ctx)` goes up through all callers, to where the context is made. That is the point, but it can be a lot of signatures. Put it on a struct that keeps the context, and its methods don't need it:
+`requires ends(ctx)` goes up through all callers, to where the context is made. That can be a lot of signatures. Since [lesson 19](LESSON-19.md) you may leave it out, and then the checker looks for who ends `ctx`, but only as far as the checked code goes. If you want it in the contract, put it on a struct that keeps the context, and its methods don't need it:
 
 ```go
 pure type Stream struct {
@@ -121,9 +121,9 @@ pure type Stream struct {
 } requires ends(ctx)
 ```
 
-### 2. Cancelling isn't enough
+### 2. `ends` is only for what ends by itself
 
-`ends` is for contexts with a timeout or a deadline. If somebody has to call `cancel()`, the checker doesn't look for that call, as it does for `close(ch)`. So a context that you can only cancel is refused, even if you always do. Use a channel that you close, or add a timeout.
+That is a context with a timeout or a deadline. You can't prove `ends(ctx)` for one that somebody still has to cancel. [Lesson 19](LESSON-19.md) is about those.
 
 ### 3. Correct loops are refused
 

@@ -477,6 +477,10 @@ func (c Ctx) borrows(fn Expr, k int) string {
 		switch g.Decl.Params[k].Type.(type) {
 		case *Deref, *ChanType: // that is about memory, and not about a variable
 			return ""
+		case *Ident, *Sel:
+			if c.Enders[typeText(g.Decl.Params[k].Type)] { // owns(cancel) is a duty
+				return ""
+			}
 		}
 		return borrowed(g.Decl, g.Decl.Params[k].Name)
 	}

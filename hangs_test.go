@@ -229,7 +229,12 @@ func (n *node) change(r *rand.Rand) {
 		to.in = append(to.in[:k:k], append([]*node{x}, to.in[k:]...)...)
 	}
 	inside := func(k *node) bool { return slices.ContainsFunc(x.blocks(), func(o *node) bool { return o == k }) }
-	switch r.IntN(9) {
+	switch r.IntN(11) {
+	case 9, 10:
+		put(one(oneOf(r, "cancel()", "stop()", "defer cancel()", "defer stop()", "if yes() { cancel() }", "<-ctx.Done()", "<-ctx2.Done()", "Watch(ctx)", "go Watch(ctx2)", "Watch(ctx2)", "Later(cancel)", "go Later(stop)", "go Later(cancel)",
+			"Feed(ctx, a)", "go Feed(ctx2, b)", "select { case a <- 1: case <-ctx.Done(): }", "select { case <-a: case <-ctx2.Done(): }", "{ w := &Watcher{ctx, 0}; w.Run() }", "{ w := &Watcher{ctx2, 0}; go w.Run() }", "{ w := &Watcher{ctx2, 0}; w.ctx = ctx; go w.Run() }",
+			"{ j := &Job{ctx, cancel}; StopJob(j) }", "{ j := &Job{ctx2, stop}; go StopJob(j) }", "{ child, end := context.WithCancel(ctx2); go Watch(child); go Later(end) }", "{ child, end := context.WithCancel(ctx); go Watch(child); if yes() { end() } }", "for { select { case <-ctx.Done(): return; case x := <-a: b <- x } }", "for i := range 3 { if i == 1 { cancel(); break } }",
+			"cancel(); return", "{ child := Derived(ctx); go Watch(child) }", "for until ended(ctx) { if err := ctx.Err(); err != nil { break }; if yes() { cancel() }; pause() }", "for { x, ok := <-a; if !ok || x > 0 { stop(); break } }")))
 	case 0:
 		without()
 	case 1, 2: // move
@@ -287,6 +292,14 @@ func hangShapes() []*node {
 		around("%", one("go FillAndClose(a)"), drain("a")),
 		around("%", run(one("{ x := &Box{Out: a}; FillBox(x) }")), drain("a")),
 		around("%", run(one("Fill(a)"), one("FillAndClose(a)")), run(drain("a", one("b <- 1")), one("close(b)")), drain("b")),
+		around("%", one("defer cancel()"), run(one("Watch(ctx)")), one("pause()")),
+		around("%", wait(one("Watch(ctx2)")), wait(one("Watch(ctx)")), one("cancel()"), one("wg.Wait()")),
+		around("%", one("defer cancel()"), one("go Feed(ctx, a)"), one("<-a")),
+		around("%", one("go Feed(ctx2, a)"), run(drain("a", one("select { case b <- 1: case <-ctx.Done(): }")), one("close(b)")), one("<-b"), one("cancel()")),
+		around("%", run(one("Later(stop)")), one("<-ctx2.Done()"), one("cancel()"), one("<-ctx.Done()")),
+		around("%", one("{ w := &Watcher{ctx, 0}; go w.Run() }"), one("{ j := &Job{ctx, cancel}; StopJob(j) }")),
+		around("%", wait(one("<-ctx.Done()"), one("stop()")), one("go Watch(ctx2)"), run(send("a"), one("close(a)")), drain("a"), one("cancel()"), one("wg.Wait()")),
+		around("%", around("for range 2 { % }", wait(one("Watch(ctx)"), one("cancel()"))), one("cancel()"), one("wg.Wait()")),
 		around("%", wait(one("Fill(a)")), wait(one("Fill(a)")), run(one("wg.Wait()"), one("close(a)")), drain("a")),
 	}
 }
@@ -299,7 +312,21 @@ func TestHangsRandom(t *testing.T) {
 	fmt.Sscan(os.Getenv("PROGRAMS"), &programs)
 	fmt.Sscan(os.Getenv("SEED"), &seed)
 	const header = `package main
-import "sync"
+import ("sync"; "context")
+trusted type context.Context
+trusted type context.CancelFunc
+trusted func context.Background() context.Context
+trusted func context.WithCancel(parent context.Context) (ctx context.Context, cancel context.CancelFunc) ensures owns(cancel) && (!ends(cancel) || ends(ctx)) && (!ends(parent) || ends(ctx))
+trusted func (ctx context.Context) Err() error ensures err != nil || !ended(ctx)
+trusted pure func (ctx context.Context) Done() <-chan struct{} ensures !ends(ctx) || ends(result)
+trusted func Derived(ctx context.Context) context.Context ensures !ends(ctx) || ends(result)
+checked func Watch(ctx context.Context) { for until ended(ctx) { if err := ctx.Err(); err != nil { return }; pause() } }
+checked func Later(f context.CancelFunc) requires owns(f) { pause(); f() }
+checked func Feed(ctx context.Context, out chan<- int) requires owns(out) { defer close(out); for { select { case out <- 1: case <-ctx.Done(): return } } }
+pure type Watcher struct { ctx context.Context; N int }
+checked func (w *Watcher) Run() requires owns(w) { for until ended(w.ctx) invariant w.ctx == old(w.ctx) { if err := w.ctx.Err(); err != nil { return }; w.N = 1; pause() } }
+pure type Job struct { ctx context.Context; stop context.CancelFunc } requires owns(stop) && (!ends(stop) || ends(ctx))
+checked func StopJob(j *Job) requires owns(j) { pause(); j.stop() }
 pure type Left struct { mu sync.Mutex; N int }
 pure type Right struct { mu sync.Mutex; N int }
 trusted func yes() bool
@@ -316,7 +343,7 @@ trusted func pause()
 checked func Poll(in <-chan int) { for { select { case _, ok := <-in: if !ok { return }; default: pause() } } }
 checked func Quit(in, done <-chan int) { for { select { case <-done: return; case <-in: default: pause() } } }
 `
-	const start = "a := make(chan int); b := make(chan int); c := make(chan int, %d); promise owed(c) == 2; var wg sync.WaitGroup; l := &Left{N: 0}; m := &Right{N: 0}; "
+	const start = "a := make(chan int); b := make(chan int); c := make(chan int, %d); promise owed(c) == 2; var wg sync.WaitGroup; l := &Left{N: 0}; m := &Right{N: 0}; ctx, cancel := context.WithCancel(context.Background()); ctx2, stop := context.WithCancel(ctx); "
 	type result struct {
 		body string
 		err  error
@@ -345,20 +372,23 @@ checked func Quit(in, done <-chan int) { for { select { case <-done: return; cas
 			accepted++
 			src += fmt.Sprintf("checked func Good%d() { %s }\n", i, p.body)
 			runs += fmt.Sprintf("try(\"Good%d\", Good%d, 6)\n", i, i)
-		} else if strings.Contains(p.err.Error(), "possible deadlock") && refused < 200 && !strings.Contains(p.body, "for { ") && !strings.Contains(p.body, "Poll(") && !strings.Contains(p.body, "Quit(") && !strings.Contains(p.body, "return; ") {
+		} else if strings.Contains(p.err.Error(), "possible deadlock") && refused < 200 && !strings.Contains(p.body, "for { ") && !strings.Contains(p.body, "until ") && !strings.Contains(p.body, "Poll(") && !strings.Contains(p.body, "Watch(") && !strings.Contains(p.body, "Run(") && !strings.Contains(p.body, "Feed(") && !strings.Contains(p.body, "Quit(") && !strings.Contains(p.body, "return; ") {
 			refused++
 			funcs += fmt.Sprintf("func Bad%d() { %s }\n", i, erased(p.body))
 			runs += fmt.Sprintf("try(\"Bad%d\", Bad%d, 2)\n", i, i)
 		}
 	}
+	// Each was checked alone. Together, the ctx in a Watcher of one could be that of another.
+	mayHang(t)
 	_, out, err := process("t.cube", []byte(src))
 	if err != nil {
 		t.Fatal(err)
 	}
-	text := strings.ReplaceAll(string(out)+funcs, "m := &Right{N: 0}; ", "m := &Right{N: 0}; _, _, _, _, _, _ = a, b, c, l, m, &wg; ")
-	text = strings.Replace(text, `import "sync"`, `import ("sync"; "fmt"; "math/rand/v2"; "runtime"; "time")
+	text := strings.ReplaceAll(string(out)+funcs, "stop := context.WithCancel(ctx); ", "stop := context.WithCancel(ctx); _, _, _, _, _, _, _, _, _, _ = a, b, c, l, m, &wg, ctx, cancel, ctx2, stop; ")
+	text = strings.Replace(text, `import ("sync"; "context")`, `import ("sync"; "context"; "fmt"; "math/rand/v2"; "runtime"; "time")
 func yes() bool { runtime.Gosched(); return rand.IntN(2) == 0 }
 func some() int { return rand.IntN(3) }
+func Derived(ctx context.Context) context.Context { return context.WithValue(ctx, "k", 1) }
 func pause() { time.Sleep(time.Microsecond) }
 func try(name string, f func(), times int) {
 	for range times {

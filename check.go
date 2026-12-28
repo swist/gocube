@@ -66,6 +66,7 @@ type Checker struct {
 	Replaced map[string]bool      // the names of fields that are assigned to
 	Answers  map[asked][]Fact     // what was proved or not before
 	Logs     map[string]*funcLog  // who waits for what, see hangs.go
+	Enders   map[string]bool      // the trusted types whose values may end, see cancel.go
 	Bodies   []func()             // the bodies of checked funcs, which may use each other
 }
 

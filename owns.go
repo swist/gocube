@@ -101,6 +101,7 @@ type cell struct {
 	Unless   Value       // if this is true, we don't have it after all. nil: we do
 	Parent   int         // the ID of the struct whose requires gave us this
 	Owned    bool        // that struct owns it, even if we may only read
+	Kept     bool        // a duty to call a cancel func that the next round of a loop still has to have
 	Back     bool        // a receiving end that goroutines had, and we waited for them
 }
 
@@ -236,7 +237,7 @@ func (ck *Checker) bodyOf(d *Decl, c Ctx, names []string, want Value, types []Va
 	post.give(d.Ensures, "")
 	log := ck.newLog(d)
 	if d.Body == nil {
-		log.believed(d, names)
+		log.believed(d, names, func(i int) bool { return c.mayEnd(types[i]) || saysEnds(d.Ensures, names[i]) })
 		return
 	}
 	for _, e := range d.Ensures {
@@ -248,10 +249,11 @@ func (ck *Checker) bodyOf(d *Decl, c Ctx, names []string, want Value, types []Va
 	}
 	log.params = slices.Repeat([]int{-1}, len(c.Chans)) // those in fields, which give found
 	for i, l := range params {
-		if isChan(l.Type) {
+		if c.hasName(l.Type) {
 			c.Chans = append(c.Chans, namedChan{vals[i], fmt.Sprint("param ", i)})
 			log.show[fmt.Sprint("param ", i)] = l.Name
 			log.params = append(log.params, i)
+			log.ends[fmt.Sprint("param ", i)] = !isChan(l.Type)
 		}
 	}
 	log.main = c.begins(shortName(d.Name), "", log)
@@ -318,7 +320,7 @@ func (ck *Checker) bodyOf(d *Decl, c Ctx, names []string, want Value, types []Va
 				}
 			}
 			for i, v := range out {
-				if isChan(types[i]) && !isNilChan(v) {
+				if c.hasName(types[i]) && !isNilChan(v) && !(c.mayEnd(types[i]) && c.surelyEnds(v)) {
 					log.same = append(log.same, [2]string{c.nameOf(v), fmt.Sprint("result ", i)})
 				}
 			}
@@ -501,6 +503,9 @@ func (c Ctx) claim(e Expr) claim {
 			fail(call.Args[0].Pos(), "%s is about sending, and this is a %s. Receiving only needs a right if it matters how many come: owns(<-ch), or receives(ch)", id.Name, c.show(ty))
 		}
 		return claim{kind: map[string]string{"owns": "owns", "sends": "reads"}[id.Name], x: call.Args[0], ptr: eval(c.Env, t), elem: openChan(ty), null: null(ty)}
+	}
+	if id.Name == "owns" && c.mayEnd(ty) {
+		return claim{kind: "owns", x: call.Args[0], ptr: eval(c.Env, t), elem: duty, null: null(ty)}
 	}
 	if id.Name == "sends" {
 		fail(call.Args[0].Pos(), "sends needs a channel, but this has type %s", c.show(ty))
@@ -851,6 +856,9 @@ func (c Ctx) takeSome(es []Expr, at token.Pos, what, who string, seen []cell, fa
 		}
 		if i < 0 {
 			err := try(func() {
+				if isDuty(k.elem) {
+					from.noDuty(at, k.ptr, text)
+				}
 				if isOpen(k.elem) {
 					from.noRight(at, k.ptr, text)
 				}
@@ -1368,7 +1376,7 @@ func (c Ctx) call(e *Call, g *Global, id *Ident, args []argument, need Value) (C
 	names := resultNames(g.Decl)
 	now := &called{fn: g.Decl.Name, args: make([]string, len(vals)), vals: make([]Value, len(vals)), results: make([]string, len(types))}
 	for i, v := range vals {
-		if isChan(params[i].Type) && !isNilChan(v) {
+		if c.hasName(params[i].Type) && !isNilChan(v) && !(c.mayEnd(params[i].Type) && c.surelyEnds(v)) {
 			now.args[i], now.vals[i] = c.nameOf(v), v
 		}
 	}
@@ -1420,14 +1428,29 @@ func (c Ctx) call(e *Call, g *Global, id *Ident, args []argument, need Value) (C
 		}
 	}
 	for i, v := range out {
-		if !isChan(types[i]) || isNilChan(v) {
+		if !c.hasName(types[i]) || isNilChan(v) {
 			continue
 		}
-		isNew := f.nameOf(v) == unknownChan
+		isNew := f.ownName(v) == unknownChan
 		f = f.nameChan(v, fmt.Sprintf("%d/%d", id.At, i))
-		now.results[i] = f.nameOf(v)
+		if name := f.ownName(v); !c.mayEnd(types[i]) {
+			now.results[i] = name
+		} else if f.logging() {
+			f.Thread.log.ends[name] = true
+			if !f.surelyEnds(v) {
+				now.results[i] = name
+			}
+		}
 		if isNew && receivable(types[i]) && f.find(end(v)) < 0 {
 			f.Duties = append(f.Duties[:len(f.Duties):len(f.Duties)], v)
+		}
+	}
+	for i, v := range out {
+		if says := c.mayEnd(types[i]) || saysEnds(g.Decl.Ensures, names[i]); says && c.hasName(types[i]) && !isNilChan(v) {
+			f.linked(id.At, v, f.ownName(v), g.Decl.Body == nil)
+		}
+		if g.Decl.Body == nil {
+			f.madeOutside(id.At, types[i], v)
 		}
 	}
 	f = f.unframe(c)
@@ -1453,6 +1476,9 @@ func (c Ctx) do(s *Do, next func(Ctx) Term) Term {
 	}
 	if call := c.builtinCall(s.Call, "close"); call != nil {
 		return c.closeCall(call, next)
+	}
+	if x, ty := c.cancelFunc(s.Call); x != nil {
+		return next(c.cancels(s.Call.Pos(), x, ty))
 	}
 	if call := c.builtinCall(s.Call, "copy"); call != nil {
 		return c.copyCall(call, next)
@@ -1706,6 +1732,9 @@ func (c Ctx) put(place Expr, t Term, next func(Ctx) Term) Term {
 				f, _ = c.structField(&Sel{At: x.At, Name: n}, s, data)
 			}
 			con.Args = append(con.Args, f)
+			if n == x.Name {
+				c.keeps(data.D, n, eval(data.Args, data.D.Cons[0].Fields[data.D.field(n)]), eval(c.Env, t))
+			}
 		}
 		for _, r := range data.D.requires(data.Args, eval(c.Env, con)) {
 			c.mustProve(x.At, "what "+data.D.Name+" requires, after this assignment", r)
@@ -1823,6 +1852,9 @@ func (c Ctx) leftRunning(s *For, top Ctx, base []cell) {
 	}
 	for _, m := range base {
 		i := c.find(m.Ptr)
+		if i < 0 && isDuty(m.Type) {
+			continue
+		}
 		if i < 0 {
 			return // reported by the caller
 		}
@@ -1931,6 +1963,7 @@ func (c Ctx) rounds(s *For, drop map[dropped]bool, after func(Ctx) Term) Term {
 		c.mustProve(e.Pos(), "that this invariant is true when the loop starts", check(c, e, vBool))
 		top = top.learnValue(check(top, e, vBool))
 	}
+	top.Held = keepDuties(top.Held)
 	top, ends := top.beginRound(s)
 	cond := eval(top.Env, top.check(s.Cond, vBool))
 	round := top.assume(cond, true).sharpen()
@@ -1949,6 +1982,9 @@ func (c Ctx) rounds(s *For, drop map[dropped]bool, after func(Ctx) Term) Term {
 			}
 		}
 		for _, m := range base {
+			if isDuty(m.Type) {
+				continue // it was called, and the next round can do that again
+			}
 			if i := c3.find(m.Ptr); i < 0 || c3.Held[i].Read != m.Read {
 				if isOpen(m.Type) {
 					c3.noRight(s.At, m.Ptr, "that "+c3.show(m.Ptr)+" is still open in the next round of this loop")
@@ -1981,13 +2017,13 @@ func (c Ctx) rounds(s *For, drop map[dropped]bool, after func(Ctx) Term) Term {
 	}
 	in := round.inner()
 	in.Continue = func(c2 Ctx) Term { return c2.leave(top).stmts(prefix(s.Post), again) }
-	in.Break = func(c2 Ctx) Term { return after(c2.leave(top)) }
+	in.Break = func(c2 Ctx) Term { return after(c2.leave(top).dutiesAsBefore(c.Held)) }
 	in.stmts(s.Body.List, in.Continue)
 	ends.surely(top)
 	if endless {
 		return done // only a break gets past it
 	}
-	return after(top.assume(cond, false).sharpen())
+	return after(top.assume(cond, false).sharpen().dutiesAsBefore(c.Held))
 }
 
 func guarded(ty Value) bool {

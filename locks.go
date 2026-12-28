@@ -291,9 +291,14 @@ func (c Ctx) deferred(s *Defer, next func(Ctx) Term) Term {
 		c.Deferred = append(c.Deferred[:n:n], gone{ptr: ch, at: call.Pos(), chanType: ty})
 		return next(c)
 	}
+	if x, ty := c.cancelFunc(s.Call); x != nil {
+		n := len(c.Deferred)
+		c.Deferred = append(c.Deferred[:n:n], gone{ptr: x, at: s.Call.Pos(), chanType: ty})
+		return next(c)
+	}
 	name, at, ptr, _ := c.mutexMethod(s.Call)
 	if name != "Unlock" && name != "RUnlock" {
-		fail(s.At, "defer only works for unlocking and for closing a channel, for now: defer c.mu.Unlock(), or defer close(ch)")
+		fail(s.At, "defer only works for unlocking, for closing a channel and for a cancel func, for now: defer c.mu.Unlock(), defer close(ch), or defer cancel()")
 	}
 	n := len(c.Deferred)
 	c.Deferred = append(c.Deferred[:n:n], gone{ptr: ptr, at: at, read: name == "RUnlock"})
@@ -304,6 +309,10 @@ func (c Ctx) deferred(s *Defer, next func(Ctx) Term) Term {
 func (c Ctx) runDeferred(at token.Pos) Ctx {
 	for i := len(c.Deferred) - 1; i >= 0; i-- {
 		d := c.Deferred[i]
+		if d.chanType != nil && !isChan(d.chanType) {
+			c = c.cancels(d.at, d.ptr, d.chanType)
+			continue
+		}
 		if d.chanType != nil {
 			c = c.closes(d.at, d.ptr, d.chanType)
 			continue
