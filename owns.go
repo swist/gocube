@@ -70,6 +70,8 @@ type Memory struct {
 	Drains   *[]gone           // the channels that it goes through until they are closed
 
 	// For what may wait for ever, see hangs.go.
+	Moment   token.Pos   // when ended(x) is about: the start of this func, or of a round of a loop
+	Watched  []Value     // what may end
 	Thread   *thread     // who is running, or nil if nobody has to know
 	Chans    []namedChan // the channels that are known by a name
 	Duties   []Value     // the channels without a promise that this has to see drained
@@ -164,7 +166,7 @@ func (ck *Checker) checked(d *Decl, c Ctx, doms []Term, kinds []kind) {
 			fail(d.TParams[i].Type.Pos(), "a checked func can only have ordinary types in [ ] for now")
 		}
 	}
-	for _, n := range []string{"owns", "reads", "sends", "receives", "shared", "old", "owed", "coming", "drained", "arrives"} {
+	for _, n := range []string{"owns", "reads", "sends", "receives", "shared", "old", "owed", "coming", "drained", "arrives", "ends", "ended"} {
 		if ck.Globals[n] != nil {
 			fail(d.At, "%s is declared in this package, so contracts can't use its usual meaning", n)
 		}
@@ -256,6 +258,7 @@ func (ck *Checker) bodyOf(d *Decl, c Ctx, names []string, want Value, types []Va
 	c.Thread = log.main
 	defer func() { log.main.finish(nil) }()
 
+	c = c.watches(d.Ensures)
 	c.Assigned = map[string]bool{} // once more, because now it's known what calls write to
 	c.note(d.Body.List, append(d.Params[:len(d.Params):len(d.Params)], d.Results...))
 	named := false // whether the results are variables
@@ -1090,6 +1093,8 @@ func (c Ctx) old(e *Call) (Term, Value) {
 		return c.count(id, e)
 	case "arrives":
 		return c.arrives(id, e)
+	case "ends", "ended":
+		return c.endWord(id, e)
 	case "owns", "reads", "sends", "receives", "shared":
 		if c.Spec && c.Owner {
 			fail(id.At, "%s can only be joined to other conditions with &&, in a requires or ensures", id.Name)
@@ -1725,7 +1730,7 @@ func (c Ctx) write(x Expr, p, elem, v Value) Ctx {
 
 // ownerLoop is loop for a checked func. Memory that a round may change is
 // forgotten too. A loop holds the same memory before every round, so there is no
-// need to say so. It has to end only if it says decreases.
+// need to say so. Whether it ends is in loops.go.
 //
 // What a struct requires of memory is an invariant if it can be. The checker
 // starts with all of it, and drops what a round doesn't keep.
@@ -1926,6 +1931,7 @@ func (c Ctx) rounds(s *For, drop map[dropped]bool, after func(Ctx) Term) Term {
 		c.mustProve(e.Pos(), "that this invariant is true when the loop starts", check(c, e, vBool))
 		top = top.learnValue(check(top, e, vBool))
 	}
+	top, ends := top.beginRound(s)
 	cond := eval(top.Env, top.check(s.Cond, vBool))
 	round := top.assume(cond, true).sharpen()
 	again := func(c2 Ctx) Term {
@@ -1961,8 +1967,10 @@ func (c Ctx) rounds(s *For, drop map[dropped]bool, after func(Ctx) Term) Term {
 			fail(s.At, "this loop waits for a goroutine that was started before it, which can only be done once")
 		}
 		if s.Decreases != nil {
-			was, is := check(round, s.Decreases, vInt), check(c2, s.Decreases, vInt)
-			c2.mustProve(s.Decreases.Pos(), "that this decreases every round", prim("<", is, was))
+			check(c2, s.Decreases, vInt)
+		}
+		if _, ok := s.Cond.(*Known); !ok {
+			ends.endRound(c2, check(c2, s.Cond, vBool))
 		}
 		return done
 	}
@@ -1975,6 +1983,7 @@ func (c Ctx) rounds(s *For, drop map[dropped]bool, after func(Ctx) Term) Term {
 	in.Continue = func(c2 Ctx) Term { return c2.leave(top).stmts(prefix(s.Post), again) }
 	in.Break = func(c2 Ctx) Term { return after(c2.leave(top)) }
 	in.stmts(s.Body.List, in.Continue)
+	ends.surely(top)
 	if endless {
 		return done // only a break gets past it
 	}

@@ -183,6 +183,8 @@ type (
 		Cond       Expr
 		Invariants []Expr
 		Decreases  Expr // nil: work it out from Cond
+		Until      Expr // it ends some time after this has ended, or nil
+		Finite     bool // it goes through something that has an end
 		Body       *Block
 	}
 	Range struct { // for Key, Value := range Over
@@ -720,6 +722,7 @@ func (p *parser) assertion() Stmt {
 	}
 	p.next()
 	x := p.expr()
+	onlyDenied(x, false)
 	p.erase = append(p.erase, span{from: p.file.Offset(t.pos), to: p.lastEnd()})
 	return &Assert{t.pos, x}
 }
@@ -738,6 +741,9 @@ func (p *parser) contract(words ...string) map[string][]Expr {
 		if t.kind == token.IDENT && slices.Contains(words, t.lit) {
 			p.next()
 			e := p.expr()
+			if t.lit != "until" {
+				onlyDenied(e, t.lit == "ensures")
+			}
 			if t.lit == "preserves" { // true before, and true again after
 				found["requires"] = append(found["requires"], e)
 				found["ensures"] = append(found["ensures"], e)
@@ -905,7 +911,7 @@ func isAssign(k token.Token) bool {
 
 // isInvariant tells for invariant x { from a loop with a condition that is called invariant.
 func (p *parser) isInvariant() bool {
-	if t := p.peek(); t.kind != token.IDENT || t.lit != "invariant" {
+	if t := p.peek(); t.kind != token.IDENT || t.lit != "invariant" && t.lit != "until" && t.lit != "decreases" {
 		return false
 	}
 	switch p.toks[p.i+1].kind {
@@ -949,13 +955,27 @@ func (p *parser) loop() Stmt {
 		s.Cond = p.expr()
 	}
 	mark := len(p.erase)
-	c := p.contract("invariant", "decreases")
+	c := p.contract("invariant", "decreases", "until")
 	s.Invariants = c["invariant"]
 	if ds := c["decreases"]; len(ds) > 1 {
 		fail(ds[1].Pos(), "a loop has only one decreases")
 	} else if len(ds) == 1 {
 		s.Decreases = ds[0]
 	}
+	if us := c["until"]; len(us) > 1 || len(us) == 1 && s.Decreases != nil {
+		fail(us[len(us)-1].Pos(), "a loop has only one until or decreases")
+	} else if len(us) == 1 {
+		call, ok := us[0].(*Call)
+		id := &Ident{}
+		if ok {
+			id, ok = call.Fn.(*Ident)
+		}
+		if !ok || id.Name != "ended" || call.Bracket || len(call.Args) != 1 {
+			fail(us[0].Pos(), "write until ended(ctx), with what ends this loop")
+		}
+		s.Until = call.Args[0]
+	}
+	s.Finite = over != nil
 	from := p.i
 	s.Body = p.block()
 	if over != nil {

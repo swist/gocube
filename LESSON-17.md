@@ -99,7 +99,7 @@ for f := range files { // to the end, also after an error, or a worker may wait 
 
 It still stops soon after the first error, because `stop` makes the workers skip the rest. But `SumAll` now waits for files that are being read at that moment, where it used to return at once.
 
-The reason is that a worker in the old version was safe because of two things together: somebody receives, **or** the context gets cancelled. The checker needs one case of a `select` that is enough by itself.
+The reason is that a worker in the old version was safe because of two things together: somebody receives, **or** the context gets cancelled. The checker needs one case of a `select` that is enough by itself. A context with a timeout is, once you say so: see [lesson 18](LESSON-18.md).
 
 ### 2. Correct programs are refused
 
@@ -118,7 +118,7 @@ The alternative is to write down for each func what it may wait for, and an orde
 
 ### 4. Something is still only believed
 
-- **A loop that never ends isn't found**, like `for !ready() { }`. That includes polling, where a loop sleeps and looks again: nobody checks that what it looks for will ever be there. Nor is a goroutine that gets no turn. So this says that nobody waits for ever, not that the program ends.
+- **Loops that never end** don't wait, so nothing here finds them. They're in [lesson 18](LESSON-18.md). A goroutine that gets no turn isn't found either.
 - **Ordinary Go.** If it passes in a channel that it never closes, `for range in` waits for ever. A func that is checked only promises that it doesn't hang if whoever calls it does their part, and for checked callers that is checked too.
 - **`trusted` funcs never wait**, as far as the checker knows. If one gives you a channel, it can say that something will come:
 

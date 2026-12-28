@@ -218,6 +218,11 @@ func (c Ctx) noteWait(w *wait) {
 	if !c.logging() || c.proves(VLit{false}) {
 		return
 	}
+	for i, o := range w.on {
+		if (i == 0 || w.pick) && (o.kind == forValue || o.kind == forClose) && o.ch != nil && c.surelyEnds(o.ch) {
+			return // it's closed some time, whatever anybody here does
+		}
+	}
 	w.who = c.Thread.who
 	w.owes = c.owes(w)
 	c.Thread.waits = append(c.Thread.waits, w)

@@ -58,8 +58,7 @@ func TestNoHangs(t *testing.T) {
 		"in a loop":             `checked func F(n int) { for i := range n { for range Upto(i) { } } }`,
 		"for others":            `checked func F(in <-chan int, out chan<- int) requires sends(out) { x := <-in; out <- x }`,
 		"a field and a param":   `checked func F(a *Ask, in <-chan int) requires owns(a) { a.Reply <- 1; close(a.Reply); for range in { } }`,
-		"break out of endless":  `checked func (s *Reader) Err() int requires reads(s) { return s.Pos }; checked func F(s *Reader) int requires owns(s) { for { s.Pos++; if s.Pos == 7 { break } }; return s.Err() }`,
-		"return out of endless": `checked func F(l *Left) int requires shared(l) { for { l.mu.Lock(); n := l.N; l.mu.Unlock(); if n > 3 { return n } } }`,
+		"break out of endless":  `checked func (s *Reader) Err() int requires reads(s) { return s.Pos }; checked func F(s *Reader) int requires owns(s) { for decreases s.Pos { if s.Pos < 7 { break }; s.Pos-- }; return s.Err() }`,
 	} {
 		full := hanging + src
 		if name == "arrives" {
@@ -91,7 +90,7 @@ func TestHangsReject(t *testing.T) {
 		"more than promised":     {`checked func F() { ch := make(chan int, 1); promise owed(ch) == 1; ch <- 1; ch <- 2 }`, "exactly as many"},
 		"fewer than promised":    {`checked func F(b bool) int { ch := make(chan int); promise owed(ch) == 1; go func() { if b { ch <- 1 } }(); return <-ch }`, "exactly as many"},
 		"closed in one branch":   {`checked func F(b bool) { ch := make(chan int); go func() { if b { close(ch) } }(); <-ch }`, "without close(ch)"},
-		"closed after for ever":  {`checked func F() { ch := make(chan int); go func() { for { }; close(ch) }(); <-ch }`, "without close(ch)|unreachable"},
+		"closed after for ever":  {`checked func F() { ch := make(chan int); go func() { for { }; close(ch) }(); <-ch }`, "may never end"},
 		"select on nothing":      {`checked func F() { select { } }`, "may never come"},
 		"nil":                    {`checked func F() { var ch <-chan int; <-ch }`, "may never come"},
 		"trusted":                {"trusted func after(n int) <-chan int\nchecked func F() int { return <-after(3) }", "arrives(result)"},
@@ -145,7 +144,7 @@ func hangsToo(t *testing.T, src, name string, list ...string) bool {
 	if !slices.Contains(list, name) {
 		return false
 	}
-	if err := goCheck(src); err == nil || !strings.Contains(err.Error(), "possible deadlock") {
+	if err := goCheck(src); err == nil || !strings.Contains(err.Error(), "possible deadlock") && !strings.Contains(err.Error(), "this loop may never end") {
 		t.Errorf("%s: may hang, but: %v", name, err)
 	}
 	mayHang(t)
@@ -154,6 +153,19 @@ func hangsToo(t *testing.T, src, name string, list ...string) bool {
 	}
 	allowHangs = false
 	return true
+}
+
+// neverEnds is for tests about what else is wrong with src, if it's one of those in list:
+// they have a loop that never ends. Call what it gives after the test.
+func neverEnds(t *testing.T, src, name string, list ...string) func() {
+	if !slices.Contains(list, name) {
+		return func() {}
+	}
+	if err := goCheck(src); err == nil || !strings.Contains(err.Error(), "this loop may never end") {
+		t.Errorf("%s: never ends, but: %v", name, err)
+	}
+	allowHangs = true
+	return func() { allowHangs = false }
 }
 
 // mayHang lets the checker accept programs that hang, until the test ends.
@@ -238,7 +250,8 @@ func (n *node) change(r *rand.Rand) {
 		b.in[i] = around(oneOf(r, "for range 2 { % }", "wg.Go(func() { % })", "for range some() { % }"), x)
 	case 8:
 		put(one(oneOf(r, "a <- 1", "<-a", "b <- 1", "<-b", "<-c", "c <- 1", "close(a)", "close(b)", "for range a { }", "for range b { }", "wg.Wait()", "Consume(a)", "Consumer(b)", "LockLeft(l)", "return",
-			"l.mu.Lock()", "l.mu.Unlock()", "m.mu.Lock()", "m.mu.Unlock()", "select { case <-a: case <-b: }", "select { case a <- 1: case <-b: }", "select { case b <- 1: default: }", "a <- <-b", "for range Double(a) { }", "for x := range a { b <- x }", "Fill(a)", "Fill(b)", "FillAndClose(a)", "go FillAndClose(a)", "go FillAndClose(b)", "{ x := &Box{Out: a}; FillBox(x) }", "{ x := &Box{Out: b}; go FillBox(x) }")))
+			"l.mu.Lock()", "l.mu.Unlock()", "m.mu.Lock()", "m.mu.Unlock()", "select { case <-a: case <-b: }", "select { case a <- 1: case <-b: }", "select { case b <- 1: default: }", "a <- <-b", "for range Double(a) { }", "for x := range a { b <- x }", "Fill(a)", "Fill(b)", "FillAndClose(a)", "go FillAndClose(a)", "go FillAndClose(b)", "{ x := &Box{Out: a}; FillBox(x) }", "{ x := &Box{Out: b}; go FillBox(x) }",
+			"Poll(a)", "go Poll(b)", "Quit(a, b)", "go Quit(a, b)", "Quit(b, a)", "for { select { case _, ok := <-a: if !ok { return }; default: pause() } }", "for { select { case <-b: return; case x := <-a: l.mu.Lock(); l.N = x; l.mu.Unlock() } }", "for { x, ok := <-a; if !ok { break }; b <- x }")))
 	}
 }
 
@@ -268,6 +281,9 @@ func hangShapes() []*node {
 		around("%", run(send("a"), one("close(a)")), run(one("close(b)")), one("select { case <-a: case <-b: }"), drain("a")),
 		around("%", run(drain("Double(a)")), send("a"), one("close(a)")),
 		around("%", one("Consumer(a)"), send("a"), one("close(a)")),
+		around("%", wait(one("Poll(a)")), send("a"), one("close(a)"), one("wg.Wait()")),
+		around("%", wait(one("Quit(a, b)")), send("a"), one("close(b)"), one("wg.Wait()")),
+		around("%", run(send("a"), one("close(b)")), one("for { select { case <-b: return; case x := <-a: l.mu.Lock(); l.N = x; l.mu.Unlock() } }")),
 		around("%", one("go FillAndClose(a)"), drain("a")),
 		around("%", run(one("{ x := &Box{Out: a}; FillBox(x) }")), drain("a")),
 		around("%", run(one("Fill(a)"), one("FillAndClose(a)")), run(drain("a", one("b <- 1")), one("close(b)")), drain("b")),
@@ -296,6 +312,9 @@ checked func Fill(out chan<- int) requires sends(out) { for range 2 { out <- 1 }
 checked func FillAndClose(out chan<- int) requires owns(out) { defer close(out); out <- 1 }
 pure type Box struct { Out chan<- int } requires owns(Out)
 checked func FillBox(x *Box) requires owns(x) { x.Out <- 1; close(x.Out) }
+trusted func pause()
+checked func Poll(in <-chan int) { for { select { case _, ok := <-in: if !ok { return }; default: pause() } } }
+checked func Quit(in, done <-chan int) { for { select { case <-done: return; case <-in: default: pause() } } }
 `
 	const start = "a := make(chan int); b := make(chan int); c := make(chan int, %d); promise owed(c) == 2; var wg sync.WaitGroup; l := &Left{N: 0}; m := &Right{N: 0}; "
 	type result struct {
@@ -326,7 +345,7 @@ checked func FillBox(x *Box) requires owns(x) { x.Out <- 1; close(x.Out) }
 			accepted++
 			src += fmt.Sprintf("checked func Good%d() { %s }\n", i, p.body)
 			runs += fmt.Sprintf("try(\"Good%d\", Good%d, 6)\n", i, i)
-		} else if strings.Contains(p.err.Error(), "possible deadlock") && refused < 200 && !strings.Contains(p.body, "return; ") {
+		} else if strings.Contains(p.err.Error(), "possible deadlock") && refused < 200 && !strings.Contains(p.body, "for { ") && !strings.Contains(p.body, "Poll(") && !strings.Contains(p.body, "Quit(") && !strings.Contains(p.body, "return; ") {
 			refused++
 			funcs += fmt.Sprintf("func Bad%d() { %s }\n", i, erased(p.body))
 			runs += fmt.Sprintf("try(\"Bad%d\", Bad%d, 2)\n", i, i)
@@ -340,6 +359,7 @@ checked func FillBox(x *Box) requires owns(x) { x.Out <- 1; close(x.Out) }
 	text = strings.Replace(text, `import "sync"`, `import ("sync"; "fmt"; "math/rand/v2"; "runtime"; "time")
 func yes() bool { runtime.Gosched(); return rand.IntN(2) == 0 }
 func some() int { return rand.IntN(3) }
+func pause() { time.Sleep(time.Microsecond) }
 func try(name string, f func(), times int) {
 	for range times {
 		before := runtime.NumGoroutine()
