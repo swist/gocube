@@ -184,7 +184,7 @@ func (c Ctx) beginRound(s *For) (Ctx, *ending) {
 			same := equal(c2.level(), now, v) || c2.proves(prim("==", now, v)) || c2.proves(prim("same", now, v))
 			return same && c2.proves(negate(last))
 		}}
-		if isChan(ty) {
+		if isChan(ty) || c.mayEnd(ty) && !c.surelyEnds(v) {
 			w.on = v
 		} else {
 			c.mustProve(x.Pos(), "that this surely ends", prim("ends", v))
@@ -252,10 +252,10 @@ func (e *ending) surely(c Ctx) {
 	i := slices.IndexFunc(e.ways, func(w *way) bool { return !w.no })
 	if i >= 0 {
 		if ch := e.ways[i].on; ch != nil && !isNilChan(ch) {
-			// Others may wait for this loop to receive. If that's what a round begins with,
-			// it gets to it.
-			on := []option{{point: point{forClose, c.nameOf(ch)}, ch: ch}}
-			on = append(on, c.firstReceives(s.Body.List)...)
+			// Others may wait for this loop to receive or to send. If that's what a round
+			// begins with, it gets to it.
+			on := []option{{point: point{forShut, c.nameOf(ch)}, ch: ch}}
+			on = append(on, c.firstWaits(s.Body.List)...)
 			c.waitsFor(s.At, on...)
 			return
 		} else if ch == nil {
@@ -278,9 +278,9 @@ func (c Ctx) source(x Expr) string {
 	return c.show(eval(c.Env, t))
 }
 
-// firstReceives lists the channels that a round may receive from before it does anything
-// else.
-func (c Ctx) firstReceives(list []Stmt) (on []option) {
+// firstWaits lists the channels that a round may receive from or send on before it does
+// anything else.
+func (c Ctx) firstWaits(list []Stmt) (on []option) {
 	for len(list) > 0 {
 		b, ok := list[0].(*Block)
 		if !ok {
@@ -292,16 +292,21 @@ func (c Ctx) firstReceives(list []Stmt) (on []option) {
 		return nil
 	}
 	var from []*Recv
+	var to []*Send
 	switch s := list[0].(type) {
 	case *Select:
 		for _, k := range s.Cases {
 			if k.Do == nil {
 				continue
 			}
-			if _, sends := k.Do.(*Send); !sends {
+			if d, sends := k.Do.(*Send); sends {
+				to = append(to, d)
+			} else {
 				from = append(from, received(k.Do))
 			}
 		}
+	case *Send:
+		to = append(to, s)
 	case *Assign:
 		if len(s.Values) == 1 {
 			if r, ok := s.Values[0].(*Recv); ok {
@@ -314,7 +319,15 @@ func (c Ctx) firstReceives(list []Stmt) (on []option) {
 		try(func() {
 			t, _ := c.infer(r.X)
 			ch := eval(c.Env, t)
-			on = append(on, option{point: point{forClose, c.nameOf(ch)}, ch: ch})
+			on = append(on, option{point: point{forClose, c.nameOf(ch)}, ch: ch, loop: true})
+		})
+	}
+	for _, d := range to {
+		try(func() {
+			t, _ := c.infer(d.Ch)
+			o := c.sending(eval(c.Env, t))
+			o.loop = true
+			on = append(on, o)
 		})
 	}
 	return on

@@ -407,7 +407,11 @@ func (c Ctx) receive(e *Recv, comma bool, then func(c Ctx, v, ty, ok Value) Term
 	}
 
 	if !e.Chosen {
-		c.waitsFor(e.At, c.receiving(ch))
+		o := c.receiving(ch)
+		if e.Range {
+			o.kind = forShut
+		}
+		c.waitsFor(e.At, o)
 	}
 	count := c.receivesFrom(e.X.Pos(), ch) // before the zero value, because that doesn't count
 	sent := c.hidden("the value from "+c.show(ch), elem)

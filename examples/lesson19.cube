@@ -1,0 +1,127 @@
+//go:build ignore
+
+package main
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"time"
+)
+
+// ---- What is believed about context and time
+
+trusted type context.Context
+trusted type context.CancelFunc
+trusted func context.Background() context.Context
+
+// ctx ends when somebody calls cancel, or when parent ends.
+trusted func context.WithCancel(parent context.Context) (ctx context.Context, cancel context.CancelFunc)
+	ensures owns(cancel)
+	ensures !ends(cancel) || ends(ctx)
+	ensures !ends(parent) || ends(ctx)
+
+trusted func (ctx context.Context) Err() error
+	ensures err != nil || !ended(ctx)
+trusted pure func (ctx context.Context) Done() <-chan struct{}
+	ensures !ends(ctx) || ends(result)
+
+trusted type time.Duration
+trusted func time.Sleep(d time.Duration)
+trusted var pause time.Duration
+trusted func work()
+
+// ---- 1. Stop a loop that polls
+
+checked func Poll(ctx context.Context) int {
+	n := 0
+	for
+		until ended(ctx)
+	{
+		if err := ctx.Err(); err != nil {
+			return n
+		}
+		n++
+		time.Sleep(pause)
+	}
+}
+
+checked func PollWhileWorking() {
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	wg.Go(func() { Poll(ctx) })
+	work()
+	cancel()
+	wg.Wait()
+}
+
+// ---- 2. Take what you need, and leave
+
+checked func Upto(ctx context.Context, n int) <-chan int {
+	out := make(chan int)
+	go func() {
+		defer close(out)
+		for i := range n {
+			select {
+			case out <- i:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return out
+}
+
+checked func Squares(ctx context.Context, in <-chan int) <-chan int {
+	out := make(chan int)
+	go func() {
+		defer close(out)
+		for x := range in {
+			select {
+			case out <- x * x:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return out
+}
+
+checked func FirstAbove(limit int) int {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	for x := range Squares(ctx, Upto(ctx, 1000000)) {
+		if x > limit {
+			return x
+		}
+	}
+	return 0
+}
+
+// ---- 3. Hand the duty over
+
+// StopLater calls stop when it's done.
+checked func StopLater(stop context.CancelFunc)
+	requires owns(stop)
+{
+	work()
+	stop()
+}
+
+checked func PollUntilStopped() int {
+	ctx, cancel := context.WithCancel(context.Background())
+	go StopLater(cancel)
+	return Poll(ctx)
+}
+
+// ---- Ordinary Go
+
+var pause = time.Millisecond
+
+func work() { time.Sleep(5 * time.Millisecond) }
+
+func main() {
+	PollWhileWorking()
+	fmt.Println(FirstAbove(50))
+	fmt.Println(0 < PollUntilStopped())
+}

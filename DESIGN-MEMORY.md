@@ -91,6 +91,9 @@ How checked code deals with memory that changes. Lessons 10 to 17 work today. **
 - **Mutexes go by type.** One order for all structs of the same type is simple to follow, and Linux's [lockdep](https://docs.kernel.org/6.7/locking/lockdep-design.html) also goes by classes of locks. The price is that nobody can hold two of one type.
 - **Goroutines that are left behind count too**, even if nobody waits for them.
 - **One case of a select has to be enough.** Nothing is known about two cases that only work together, such as "somebody receives, or else the context is cancelled".
+- **`cancel` is like the right to close a channel**, with one difference: calling it twice is fine. So `owns(cancel)` is only a duty. Anybody may call `cancel`, and a goroutine takes the duty over only if it calls it on every path.
+- **Who ends a context is found, not written.** A contract with `ends` on every func would say it for each caller, but `defer cancel()` can't prove it at the time of the call. So it's part of the second check. The price is that ordinary Go that calls such a func isn't warned.
+- **Waiting for a value isn't waiting for the end.** Somebody who sends in every round makes a receiver happy, but not a `range`. Treating the two alike in the graph lets a sender and a `range` keep each other busy for ever.
 
 ## Later
 

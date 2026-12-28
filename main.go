@@ -68,6 +68,7 @@ func pass(name string, src []byte, taken map[string]bool, again bool) (decls []*
 	}
 	ck.growing(decls)
 	ck.replacing(decls)
+	ck.ending(decls)
 	for _, d := range usedFirst(decls, p.toks) {
 		ck.decl(d)
 	}

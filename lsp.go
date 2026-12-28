@@ -494,7 +494,7 @@ var builtinDoc = map[string]string{
 	"drained":            "**drained(ch)**: `ch` is closed, and nothing is left in it.",
 	"arrives":            "**arrives(ch)**: for a trusted func only. A receive from `ch` doesn't wait for ever.",
 	"until":              "**until ended(x)**: what ends this loop. `x` surely ends, and once it has, there is no next round.",
-	"ends":               "**ends(ctx)**: `ctx` surely ends some time, for example because it has a timeout.",
+	"ends":               "**ends(ctx)**: `ctx` surely ends some time, for example because it has a timeout. If it ends because somebody calls `cancel()`, leave this out: the checker looks for who does.",
 	"ended":              "**!ended(x)**: `x` hadn't ended yet when this was called. A channel has ended once it's closed and empty.",
 	"shared":             "**shared(p)**: `*p` has a mutex, and may be used by whoever locks it. The caller mustn't have it locked.\n\nIn separation logic: `is_lock`.",
 	"every":              "**every(m, func(k K, v V) bool { return P })**: `P` is true for all keys of a map, or all indexes of a slice.",

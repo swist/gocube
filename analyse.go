@@ -77,6 +77,7 @@ func analyse(dir string, files []*source, taken map[string]bool) (a analysis) {
 	ck.Taken = taken
 	ck.growing(decls)
 	ck.replacing(decls)
+	ck.ending(decls)
 	for _, d := range decls {
 		a.places = append(a.places, p.places(d, fset)...)
 	}

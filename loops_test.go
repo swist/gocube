@@ -21,10 +21,12 @@ trusted func ready() bool
 trusted func (ctx context.Context) Err() error ensures err != nil || !ended(ctx)
 trusted pure func (ctx context.Context) Done() <-chan struct{} ensures !ends(ctx) || ends(result)
 trusted func soon(ctx context.Context) context.Context ensures ends(result)
+trusted func some() context.Context
 checked func Poll(ctx context.Context) bool requires ends(ctx) ensures !result || !ended(ctx) {
 	for until ended(ctx) { if err := ctx.Err(); err != nil { return false }; if ready() { return true }; time.Sleep(short()) } }
 func short() time.Duration { return 0 }
 func ready() bool { return true }
+func some() context.Context { return nil }
 func soon(ctx context.Context) context.Context { return ctx }
 checked func Quit(done <-chan struct{}) { for { select { case <-done: return; default: }; time.Sleep(short()) } }
 pure type Work struct { ctx context.Context; N int } requires ends(ctx)
@@ -62,7 +64,7 @@ func TestLoopsEnd(t *testing.T) {
 	}
 	for name, c := range map[string]struct{ src, want string }{
 		"nothing ends it":        {`checked func F(ctx context.Context) { for { if err := ctx.Err(); err != nil { return } } }`, "nothing says what ends it"},
-		"maybe it doesn't end":   {`checked func F(ctx context.Context) { for until ended(ctx) { if err := ctx.Err(); err != nil { return } } }`, "this surely ends"},
+		"maybe it doesn't end":   {`checked func F() { ctx := some(); for until ended(ctx) { if err := ctx.Err(); err != nil { return } } }`, "nothing says who surely ends it"},
 		"caller doesn't know":    {`checked func F(ctx context.Context) { Poll(ctx) }`, "ends(ctx)"},
 		"never looks":            {`checked func F(ctx context.Context) requires ends(ctx) { for until ended(ctx) { time.Sleep(short()) } }`, "no next round"},
 		"looked before":          {`checked func F(ctx context.Context) requires ends(ctx) { err := ctx.Err(); for until ended(ctx) { if err != nil { return } } }`, "no next round"},
@@ -85,9 +87,9 @@ func TestLoopsEnd(t *testing.T) {
 		"closed too late":        {`checked func F() { done := make(chan struct{}); var wg sync.WaitGroup; wg.Go(func() { Quit(done) }); wg.Wait(); close(done) }`, "wait for each other"},
 		"sums zeros":             {`checked func F(in <-chan int) { n := 0; for { x := <-in; n += x } }`, "nothing says what ends it"},
 		"closed goes unnoticed":  {`checked func F(in <-chan int) { for { select { case <-in: default: } } }`, "nothing says what ends it"},
-		"wait for any ctx":       {`checked func F(ctx context.Context) { <-ctx.Done() }`, "may never come"},
-		"serve for ever":         {`checked func F(ctx context.Context, in <-chan int) { for { select { case <-ctx.Done(): return; case x := <-in: } } }`, "may never come"},
-		"done with another":      {`checked func F(a, b context.Context) requires ends(a) { <-b.Done() }`, "may never come"},
+		"wait for any ctx":       {`checked func G(ctx context.Context) { <-ctx.Done() }; checked func F() { G(some()) }`, "may never come"},
+		"serve for ever":         {`checked func G(ctx context.Context, in <-chan int) { for { select { case <-ctx.Done(): return; case x := <-in: } } }; checked func F(in <-chan int) { G(some(), in) }`, "may never come"},
+		"done with another":      {`checked func G(a, b context.Context) requires ends(a) { <-b.Done() }; checked func F(a context.Context) requires ends(a) { G(a, some()) }`, "may never come"},
 		"the wrong one ends":     {`checked func F(ctx context.Context) requires ends(ctx) { done := make(chan int); for until ended(done) { select { case <-ctx.Done(): case <-done: return } } }`, "may never come"},
 		"both go on":             {`checked func F(a, b <-chan int) { for { select { case <-a: case <-b: } } }`, "nothing says what ends it"},
 		"passed over in ensures": {`checked func F(a, b <-chan int) ensures !ended(a) { select { case <-a: case <-b: } }`, "what is ensured"},
