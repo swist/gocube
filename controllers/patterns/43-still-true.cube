@@ -1,0 +1,103 @@
+//go:build ignore
+
+package main
+
+import (
+	"context"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/client-go/kubernetes"
+	typedv1 "k8s.io/client-go/kubernetes/typed/core/v1"
+	listersv1 "k8s.io/client-go/listers/core/v1"
+)
+
+// What was true when you read a pod may not be true any more when your Delete arrives. This program
+// deletes pods that are finished, and has to show that they still are.
+
+// ---- What the server does. Nobody proves this part.
+
+// podLater is the pod that has this name when a later request arrives.
+trusted proof podLater(namespace, name string) corev1.Pod
+
+// in is the namespace that a client is for.
+trusted proof in(pods typedv1.PodInterface) string
+
+// owner is the UID, as a string, of the controller that the pod belongs to.
+trusted proof owner(p corev1.Pod) string
+
+// since says what stays true of a pod after somebody has read it. A version is only used once. It can
+// be another pod with the same name later, and that one has another UID.
+proof since(then, now corev1.Pod) bool {
+	return (now.ResourceVersion != then.ResourceVersion || owner(now) == owner(then) && now.UID == then.UID) &&
+		(now.UID != then.UID ||
+			(then.DeletionTimestamp == nil || now.DeletionTimestamp != nil) &&
+			(then.Spec.NodeName == "" || now.Spec.NodeName == then.Spec.NodeName) &&
+			(!finished(then) || finished(now)))
+}
+
+// meant says that the server accepts a Delete with these options for this pod.
+proof meant(opts metav1.DeleteOptions, now corev1.Pod) bool {
+	return opts.Preconditions == nil ||
+		(opts.Preconditions.UID == nil || *opts.Preconditions.UID == now.UID) &&
+		(opts.Preconditions.ResourceVersion == nil || *opts.Preconditions.ResourceVersion == now.ResourceVersion)
+}
+
+trusted type typedv1.PodsGetter interface {
+	Pods(namespace string) typedv1.PodInterface
+		ensures result != nil && in(result) == namespace
+}
+
+trusted type typedv1.PodInterface interface {
+	Get(ctx context.Context, name string, opts metav1.GetOptions) (*corev1.Pod, error)
+		ensures err != nil || owns(result)
+		ensures err != nil || result.Name == name && result.Namespace == in(self) && since(*result, podLater(in(self), name))
+	Delete(ctx context.Context, name string, opts metav1.DeleteOptions) error
+		requires !meant(opts, podLater(in(self), name)) || mayGo(podLater(in(self), name))
+	...
+}
+
+trusted type listersv1.PodLister interface {
+	List(selector labels.Selector) (ret []*corev1.Pod, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *corev1.Pod) bool { return x != nil && frozen(x) && since(*x, podLater(x.Namespace, x.Name)) })
+	...
+}
+
+// ---- What this controller may do
+
+proof finished(p corev1.Pod) bool {
+	return p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed
+}
+
+// mayGo is what people should read: only such pods are ever deleted.
+proof mayGo(p corev1.Pod) bool { return finished(p) }
+
+// ---- The code
+
+pure type Controller struct {
+	client kubernetes.Interface
+	pods   listersv1.PodLister
+} requires client != nil && pods != nil
+
+checked func (c *Controller) collect(ctx context.Context) error
+	requires reads(c)
+{
+	pods, err := c.pods.List(labels.Everything())
+	if err != nil {
+		return err
+	}
+	for _, pod := range pods {
+		if pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed {
+			continue
+		}
+		uid := pod.UID
+		opts := metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}}
+		if err := c.client.CoreV1().Pods(pod.Namespace).Delete(ctx, pod.Name, opts); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+checked func main() {}

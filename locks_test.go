@@ -34,6 +34,8 @@ func TestLocks(t *testing.T) {
 		"through a field":        `checked func F(h Holder) requires shared(h.C) { h.C.mu.Lock(); h.C.Count = 0; h.C.mu.Unlock() }`,
 		"new ones are separate":  `checked func F(c *Counter) int requires shared(c) { d := New(); e := &Counter{Count: 0, Max: 0}; if d == e || c == e { z := 0; return 1 / z }; return 1 }`,
 		"nobody else has it":     `checked func F() { c := New(); d := New(); c.mu.Lock(); d.mu.Lock(); d.mu.Unlock(); c.mu.Unlock() }`,
+		"in a frozen struct":     `pure type Handler struct { c *Counter } requires shared(c); checked func Make() *Handler ensures frozen(result) { return &Handler{c: New()} }; checked func F() { h := Make(); var wg sync.WaitGroup; wg.Go(func() { Get(h.c) }); wg.Go(func() { h.c.mu.Lock(); h.c.Count = 0; h.c.mu.Unlock() }); wg.Wait() }`,
+		"never gets there":       `checked func F(c *Counter, ok bool) requires shared(c) && ok { c.mu.Lock(); if !ok { Get(c) }; c.mu.Unlock() }`,
 		"preserves shared":       `checked func F(c *Counter) preserves shared(c) { Get(c); Get(c) }`,
 	} {
 		if hangsToo(t, locking+src, name, "two mutexes", "nobody else has it") {
