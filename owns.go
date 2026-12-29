@@ -212,7 +212,7 @@ func (ck *Checker) checked(d *Decl, c Ctx, doms []Term, kinds []kind) {
 			fail(d.TParams[i].Type.Pos(), "a checked func can only have ordinary types in [ ] for now")
 		}
 	}
-	for _, n := range []string{"owns", "reads", "calls", "keeps", "sends", "receives", "shared", "frozen", "volatile", "old", "owed", "coming", "drained", "arrives", "ends", "ended"} {
+	for _, n := range []string{"owns", "reads", "calls", "keeps", "sends", "receives", "shared", "frozen", "volatile", "old", "owed", "coming", "drained", "arrives", "ends", "ended", "whenIs"} {
 		if ck.Globals[n] != nil {
 			fail(d.At, "%s is declared in this package, so contracts can't use its usual meaning", n)
 		}
@@ -1272,6 +1272,7 @@ func (c Ctx) load(x Expr, p, ty Value) (Term, Value) {
 	if c.forEverybody(ty.(VPrim).Args[0]) {
 		fail(x.Pos(), "%s can be used by several goroutines at once, so a copy of what it points to could be half written", c.show(p))
 	}
+	c.notGhost(x.Pos(), p)
 	c = c.uncover(p)
 	i := c.find(p)
 	what := "that " + c.show(p) + " may be read here"
@@ -1318,6 +1319,8 @@ func (c Ctx) old(e *Call) (Term, Value) {
 		return nil, nil
 	}
 	switch id.Name {
+	case "whenIs":
+		return c.whenIs(e)
 	case "owed", "coming", "drained":
 		return c.count(id, e)
 	case "arrives":
@@ -1670,6 +1673,7 @@ func (c Ctx) call(e *Call, g *Global, id *Ident, args []argument, need Value) (C
 	f := c.frame(params, vals)
 	f.Entry = nil
 	f = f.take(g.Decl.Requires, e.Pos(), "what "+id.Name+" requires", id.Name, nil)
+	c.quietly(e.Pos(), g.Decl)
 	now.left = f.Held
 	for _, m := range before {
 		if at, ok := c.Busy[m.ID]; ok {
@@ -2006,6 +2010,7 @@ func (c Ctx) mayWrite(place Expr) {
 
 // owned finds the memory that p points to, to write to it. p was written as x.
 func (c Ctx) owned(x Expr, p, elem Value) int {
+	c.notGhost(x.Pos(), p)
 	if c.forEverybody(elem) {
 		fail(x.Pos(), "%s can be used by several goroutines at once, so it can't be replaced by another one", c.show(p))
 	}

@@ -107,6 +107,10 @@ type Checker struct {
 	Compares  token.Pos             // where two interfaces are compared
 	Vars      map[string]bool       // the variables that never change, see vars.go
 	Frozen    []cell                // and what they point to
+	Ghosts    []string              // those of them that only exist in proofs, see ghosts.go
+	Hides     map[string]hiding     // the methods that an interface doesn't say use one of them
+	Quiet     map[string]token.Pos  // where such a method may be called, by its short name
+	Through   bool                  // this is in throughIface
 	Changing  []global              // the variables that do change, see globals.go
 	Everybody []share               // and those that everybody may lock
 	Decls     []*Decl               // all of them
@@ -577,7 +581,7 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 			fail(e.At, "%s has to be called right here, as in %s(...)", e.Name, e.Name)
 		case "nil":
 			fail(e.At, "nil has no type of its own, so it can only be used where a pointer is needed")
-		case "owns", "reads", "sends", "receives", "shared", "frozen", "volatile", "old", "owed", "coming", "drained", "arrives", "ends", "ended":
+		case "owns", "reads", "sends", "receives", "shared", "frozen", "volatile", "old", "owed", "coming", "drained", "arrives", "ends", "ended", "whenIs":
 			fail(e.At, "%s needs one argument, as in %s(p)", e.Name, e.Name)
 		case "Interval":
 			fail(e.At, "Interval is only allowed as the type of a parameter")

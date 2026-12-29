@@ -9,7 +9,7 @@
     "cube": {
       "patterns": [
         {
-          "match": "^\\s*(proof)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
+          "match": "^\\s*(proof)(?:\\s+var)?\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
           "captures": { "1": { "name": "keyword.other.gocube" }, "2": { "name": "entity.name.function.gocube" } }
         },
         {
@@ -21,7 +21,7 @@
         { "match": "\\bproof(?=\\s*[\\[(])", "name": "keyword.other.gocube" },
         { "match": "(?<!\\.)\\b(Interval|Path)\\b", "name": "support.type.gocube" },
         {
-          "match": "(?<!\\.)\\b(Transport|CloseBox|When|PathFromConversion|ByArithmetic|ByLogic|Build|owns|reads|sends|receives|owed|coming|drained|every|shared|old)(?=\\s*[\\[(])",
+          "match": "(?<!\\.)\\b(Transport|CloseBox|When|PathFromConversion|ByArithmetic|ByLogic|Build|owns|reads|sends|receives|owed|coming|drained|every|shared|old|whenIs)(?=\\s*[\\[(])",
           "name": "support.function.gocube"
         }
       ]

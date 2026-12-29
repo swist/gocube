@@ -426,6 +426,18 @@ func parseWith(file *token.File, src []byte, cons map[string]*Con, rename func(s
 			}
 			from := file.Offset(t.pos)
 			to := from + len(t.lit)
+			if t.lit == "proof" && p.peek().kind == token.VAR { // see ghosts.go
+				p.next()
+				d.Changes, d.Kind = true, "var"
+				d.NameTok = p.i
+				d.Name = p.want(token.IDENT).lit
+				d.Result = p.typ()
+				d.Last = p.i
+				p.erase = append(p.erase, span{from: from, to: p.lastEnd()})
+				p.endDecl()
+				decls = append(decls, d)
+				continue
+			}
 			if (d.Kind == "pure" || d.Kind == "trusted") && p.isInterface() {
 				if d.Kind == "pure" {
 					p.erase = append(p.erase, span{from: from, to: to})

@@ -148,6 +148,11 @@ func (ck *Checker) variable(d *Decl) {
 		ck.Globals[d.Name] = g
 		ck.Vars[d.Name] = true
 	}
+	if d.Proof {
+		ck.Ghosts = append(ck.Ghosts, d.Name)
+		set(VPrim{Op: opaque + "(" + d.Name + " at the start)"}, want)
+		return
+	}
 	if d.X == nil {
 		z := c.zero(want)
 		if z == nil {
