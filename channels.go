@@ -194,6 +194,11 @@ func (c Ctx) makeChan(e *Call, ty Value, then func(Ctx, Term, Value) Term) Term 
 	ch, open := out.Env[c.level()], openChan(ty)
 	out = out.unlikeHeld(ch, ty, open)
 	out = out.hold(cell{Ptr: ch, Val: uncounted, Type: open})
+	if room := c.Room; room == nil {
+		out = out.assume(prim("==", prim(opaque+"cap", ch), VLit{int64(0)}), true)
+	} else {
+		out = out.assume(prim("==", prim(opaque+"cap", ch), room), true)
+	}
 	out.Made = ch
 	name := fmt.Sprint("@", e.Pos())
 	out = out.nameChan(ch, name)

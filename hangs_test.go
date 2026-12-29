@@ -215,7 +215,7 @@ func one(text string) *node                 { return &node{text: text} }
 func around(text string, in ...*node) *node { return &node{text, true, in} }
 
 // change makes a small change somewhere.
-func (n *node) change(r *rand.Rand) {
+func (n *node) change(r *rand.Rand, more bool) {
 	blocks := n.blocks()
 	b := blocks[r.IntN(len(blocks))]
 	if len(b.in) == 0 {
@@ -230,7 +230,14 @@ func (n *node) change(r *rand.Rand) {
 		to.in = append(to.in[:k:k], append([]*node{x}, to.in[k:]...)...)
 	}
 	inside := func(k *node) bool { return slices.ContainsFunc(x.blocks(), func(o *node) bool { return o == k }) }
-	switch r.IntN(13) {
+	switch r.IntN(map[bool]int{false: 13, true: 17}[more]) {
+	case 13, 14, 15, 16: // with q, on which one value is promised, and d, which can only be closed
+		put(one(oneOf(r, "q <- 1", "<-q", "go func() { <-a; q <- 1 }()", "go func() { <-b; close(d) }()", "for { select { case b <- 1: case <-q: return } }", "for { select { case a <- 1: case <-q: break } }", "close(d)", "<-d", "for { select { case a <- 1: case <-d: return } }",
+			"UntilQuit(a, q)", "UntilQuit(b, q)", "go UntilQuit(a, q)", "go func() { for range 2 { <-a }; q <- 1 }()", "wg.Go(func() { <-a; <-a; close(d) })", "for { select { case x := <-a: b <- x; case <-q: return; default: pause() } }",
+			"{ e := make(chan int, 1); go func() { e <- 1 }(); select { case <-e: case <-a: } }", "{ e := make(chan int); go func() { if yes() { e <- 1; return }; e <- 2 }(); <-e }", "{ e := make(chan int, 1); go func() { defer close(e); if yes() { e <- 1 } }(); if yes() { <-e } }",
+			"{ e := make(chan int); go func() { <-e; q <- 1 }(); e <- 1 }", "{ e := make(chan int); go func() { e <- 1; e <- 1 }(); <-e; if yes() { <-e } }", "{ e := make(chan int, 1); if yes() { e <- 1 } else { <-a; e <- 2 }; <-e }", "{ e := make(chan int); go func() { e <- 1 }(); go func() { e <- 1 }(); <-e; <-b; <-e }",
+			"wg.Add(1); go func() { defer wg.Done(); <-a }()", "wg.Add(2); go func() { defer wg.Done(); <-d }(); go func(x int) { b <- x; wg.Done() }(1)", "wg.Add(2); for range 2 { go func() { defer wg.Done(); if yes() { return }; <-a }() }", "{ t := After(); select { case <-t: case <-a: } }", "{ t := After(); for { select { case a <- 1: case <-t: return } } }", "{ t := After(); <-t; if yes() { <-d } }",
+			"for range 2 { e := make(chan int); f := make(chan int); go func() { <-e; f <- 1 }(); if yes() { e <- 1 }; <-f }", "for range 2 { e := make(chan int); go func() { <-a; e <- 1 }(); a <- 1; <-e }")))
 	case 11, 12: // senders that share a WaitGroup, and give up when a context ends
 		put(one(oneOf(r, "wg.Go(func() { Give(ctx, a) })", "wg.Go(func() { Give(ctx2, b) })", "for range 2 { wg.Go(func() { Give(ctx, b) }) }", "wg.Go(func() { GiveAll(ctx, a, b) })", "wg.Go(func() { Spam(ctx, b) })", "wg.Go(func() { Spam(ctx2, a) })", "wg.Go(func() { select { case b <- 1: case <-ctx.Done(): } })",
 			"wg.Go(func() { select { case a <- 1: case b <- 1: case <-ctx.Done(): } })", "go func() { wg.Wait(); close(b) }()", "go func() { wg.Wait(); close(a) }()", "wg.Wait(); close(b)", "for range b { if yes() { break } }", "for range a { if yes() { return } }", "for range b { if yes() { cancel(); return } }",
@@ -267,6 +274,22 @@ func (n *node) change(r *rand.Rand) {
 }
 
 func oneOf(r *rand.Rand, from ...string) string { return from[r.IntN(len(from))] }
+
+// quitShapes are more of those, with a channel that tells somebody to stop.
+func quitShapes() []*node {
+	run := func(in ...*node) *node { return around("go func() { % }()", in...) }
+	three := around("for range 3 { % }", one("<-a"))
+	return []*node{
+		around("%", run(three, one("q <- 1")), one("for { select { case a <- 1: case <-q: return } }")),
+		around("%", run(three, one("close(d)")), one("for { select { case a <- 1: case <-d: return } }")),
+		around("%", run(three, one("q <- 1")), one("UntilQuit(a, q)")),
+		around("%", one("go UntilQuit(a, q)"), three, one("q <- 1")),
+		around("%", run(one("<-a"), one("close(d)")), one("a <- 1"), one("<-d")),
+		around("%", run(one("<-a"), one("<-b"), one("q <- 1")), one("a <- 1"), one("b <- 1"), one("<-q")),
+		around("%", around("for range 2 { % }", one("wg.Add(1); go func() { defer wg.Done(); b <- 1 }()")), run(one("wg.Wait()"), one("close(d)")), one("<-b"), one("<-b"), one("<-d")),
+		around("%", run(around("for { select { case <-d: return; case <-a: % } }")), one("a <- 1"), one("close(d)")),
+	}
+}
 
 // hangShapes are programs that end, to begin with.
 func hangShapes() []*node {
@@ -354,26 +377,36 @@ checked func FillAndClose(out chan<- int) requires owns(out) { defer close(out);
 pure type Box struct { Out chan<- int } requires owns(Out)
 checked func FillBox(x *Box) requires owns(x) { x.Out <- 1; close(x.Out) }
 trusted func pause()
+trusted func After() <-chan int ensures owns(<-result) && coming(result) == 1 && arrives(result)
+checked func UntilQuit(out chan<- int, quit <-chan int) preserves owns(<-quit) requires sends(out) && coming(quit) == 1 ensures coming(quit) == 0 { for { select { case out <- 1: case <-quit: return } } }
 checked func Poll(in <-chan int) { for { select { case _, ok := <-in: if !ok { return }; default: pause() } } }
 checked func Quit(in, done <-chan int) { for { select { case <-done: return; case <-in: default: pause() } } }
 `
+	const more = "q := make(chan int, %d); promise owed(q) == 1; d := make(chan struct{}); "
 	const start = "a := make(chan int); b := make(chan int); c := make(chan int, %d); promise owed(c) == 2; var wg sync.WaitGroup; l := &Left{N: 0}; m := &Right{N: 0}; ctx, cancel := context.WithCancel(context.Background()); ctx2, stop := context.WithCancel(ctx); "
 	type result struct {
 		body string
 		err  error
 	}
 	all := make([]result, programs)
-	shapes := hangShapes()
+	shapes, quitting := hangShapes(), quitShapes()
 	each(programs, func(i int) {
 		r := rand.New(rand.NewPCG(uint64(i+seed), 5))
 		p := shapes[r.IntN(len(shapes))].copy()
+		quits := i%2 == 1
+		if quits && r.IntN(4) > 0 {
+			p = quitting[r.IntN(len(quitting))].copy()
+		}
 		if len(p.blocks()) > 0 && r.IntN(3) == 0 { // two at once
 			p.in = append(p.in, shapes[r.IntN(len(shapes))].copy().in...)
 		}
 		for range r.IntN(5) {
-			p.change(r)
+			p.change(r, quits)
 		}
 		body := fmt.Sprintf(start, r.IntN(3)) + p.String()
+		if quits {
+			body = fmt.Sprintf(more, r.IntN(2)) + body
+		}
 		_, _, err := process("t.cube", []byte(header+"checked func F() { "+body+" }"))
 		if err != nil && strings.Contains(err.Error(), "bug in gocube") {
 			t.Error(err)
@@ -399,11 +432,13 @@ checked func Quit(in, done <-chan int) { for { select { case <-done: return; cas
 		t.Fatal(err)
 	}
 	text := strings.ReplaceAll(string(out)+funcs, "stop := context.WithCancel(ctx); ", "stop := context.WithCancel(ctx); _, _, _, _, _, _, _, _, _, _ = a, b, c, l, m, &wg, ctx, cancel, ctx2, stop; ")
+	text = strings.ReplaceAll(text, "d := make(chan struct{}); ", "d := make(chan struct{}); _, _ = q, d; ")
 	text = strings.Replace(text, `import ("sync"; "context")`, `import ("sync"; "context"; "fmt"; "math/rand/v2"; "runtime"; "time")
 func yes() bool { runtime.Gosched(); return rand.IntN(2) == 0 }
 func some() int { return rand.IntN(3) }
 func Derived(ctx context.Context) context.Context { return context.WithValue(ctx, "k", 1) }
 func pause() { time.Sleep(time.Microsecond) }
+func After() <-chan int { t := make(chan int, 1); t <- 1; return t }
 func try(name string, f func(), times int) {
 	for range times {
 		before := runtime.NumGoroutine()

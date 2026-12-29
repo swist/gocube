@@ -85,7 +85,7 @@ func TestChannels(t *testing.T) {
 		if name == "trusted" {
 			full = strings.Replace(full, `import "sync"`, "import (\"sync\"; \"context\")", 1)
 		}
-		if hangsToo(t, full, name, "channel of channels", "give to a func", "make and send", "many senders", "worker that stops", "own it and stop", "select for ever", "lend to a func") {
+		if hangsToo(t, full, name, "channel of channels", "give to a func", "many senders", "worker that stops", "own it and stop", "select for ever", "lend to a func") {
 			continue
 		}
 		if err := goCheck(full); err != nil && !unused(err) {

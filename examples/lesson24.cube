@@ -1,0 +1,136 @@
+//go:build ignore
+
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+)
+
+// ---- 1. Wait for an answer, but not for ever
+
+checked func slow(n int) (int, error) {
+	if n < 0 {
+		return 0, errors.New("negative")
+	}
+	return n / 2, nil
+}
+
+pure type answer struct {
+	n   int
+	err error
+}
+
+checked func Ask(ctx context.Context, n int) (int, error) {
+	c := make(chan answer, 1)
+	go func() {
+		r, err := slow(n)
+		c <- answer{r, err}
+	}()
+	select {
+	case a := <-c:
+		return a.n, a.err
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	case <-time.After(time.Second):
+		return 0, errors.New("too slow")
+	}
+}
+
+// ---- 2. A WaitGroup the old way
+
+checked func PrintAll(names []string)
+	requires reads(names)
+{
+	var wg sync.WaitGroup
+	wg.Add(len(names))
+	for _, name := range names {
+		go func(s string) {
+			defer wg.Done()
+			fmt.Println("hello", s)
+		}(name)
+	}
+	wg.Wait()
+}
+
+// ---- 3. One value from each
+
+checked func sum(xs []int, c chan int)
+	requires reads(xs) && sends(c) && 1 <= owed(c)
+	ensures owed(c) == old(owed(c)) - 1
+{
+	n := 0
+	for _, x := range xs {
+		n += x
+	}
+	c <- n
+}
+
+checked func Total() int {
+	xs := []int{1, 2, 3, 4}
+	c := make(chan int)
+	promise owed(c) == 2
+	go sum(xs[:len(xs)/2], c)
+	go sum(xs[len(xs)/2:], c)
+	return <-c + <-c
+}
+
+// ---- 4. Go on until somebody says stop
+
+checked func fibonacci(c, quit chan int)
+	preserves owns(<-quit)
+	requires sends(c) && coming(quit) == 1
+	ensures coming(quit) == 0
+{
+	x, y := 0, 1
+	for {
+		select {
+		case c <- x:
+			x, y = y, x+y
+		case <-quit:
+			return
+		}
+	}
+}
+
+checked func FirstTen() {
+	c := make(chan int)
+	quit := make(chan int)
+	promise owed(quit) == 1
+	go func() {
+		for range 10 {
+			fmt.Println(<-c)
+		}
+		quit <- 0
+	}()
+	fibonacci(c, quit)
+}
+
+// ---- 5. Do something now and then
+
+checked func Heartbeat(ctx context.Context)
+	requires ends(ctx)
+{
+	tick := time.Tick(10 * time.Millisecond)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick:
+			fmt.Println("alive")
+		}
+	}
+}
+
+checked func main() {
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Millisecond)
+	defer cancel()
+	fmt.Println(Ask(ctx, 42))
+	PrintAll([]string{"Ann"})
+	fmt.Println(Total())
+	FirstTen()
+	Heartbeat(ctx)
+}

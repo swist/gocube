@@ -13,7 +13,14 @@ These are the programs of [A Tour of Go](https://go.dev/tour), with `checked` be
 | `solutions-readers`, `solutions-rot13`, `solutions-http` | contracts for `Read` and `ServeHTTP`, and `requires` on the struct with an `io.Reader` | they have to keep what the interface says |
 | `solutions-slices` | `requires 0 <= dx && 0 <= dy` | `make` panics if the size is negative |
 | `solutions-loops`, `solutions-errors` | stop after 100 rounds | it isn't proved that Newton's method always settles |
+| `concurrency-channels` | `owed` in the contract of `sum`, `promise owed(c) == 2` | how many values come, so that receiving two doesn't hang |
+| `concurrency-range-and-close` | `requires owns(c)` | only the owner may close a channel |
+| `concurrency-select` | contracts for `quit`, `promise owed(quit) == 1` | the loop ends because one value comes on `quit` |
+| `concurrency-mutex-counter` | `requires shared(c)`, and `v != nil` on the struct | several goroutines use it, and a write to a nil map panics |
+| `solutions-binarytrees_quit` | who may read the trees, send and close | `Walk` closes the channel, and `walkImpl` only sends |
+| `solutions-webcrawler` | the promise and invariants for `done`, and `requires fetcher != nil` | each child sends once |
+| `solutions-webcrawler` | the struct with the lock has a name, `main` locks it too, and the results aren't pointers | gocube has no unnamed structs, nor maps of pointers in a package variable. The lock isn't needed there, but the checker can't tell |
 
-The Tour has 94 programs, not counting the empty exercises. 81 of them are here. Four never will be: `flowcontrol-forever` never ends, `methods-nil-interface-values` and `methods-type-assertions` panic, and `methods-interfaces` doesn't compile, all on purpose. The others are about concurrency and aren't accepted yet.
+The Tour has 94 programs, not counting the empty exercises. 89 of them are here. Five never will be. `flowcontrol-forever` never ends, `methods-nil-interface-values` and `methods-type-assertions` panic, and `methods-interfaces` doesn't compile, all on purpose. In `solutions-binarytrees`, two goroutines are left waiting for ever if the trees differ. The Tour's own `solutions-binarytrees_quit` fixes that.
 
 The programs are copyright The Go Authors, under the licence in [LICENSE](LICENSE).

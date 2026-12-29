@@ -1,0 +1,41 @@
+//go:build ignore
+
+package main
+
+import (
+	"fmt"
+	"sync"
+	"time"
+)
+
+// SafeCounter is safe to use concurrently.
+pure type SafeCounter struct {
+	mu sync.Mutex
+	v  map[string]int
+} requires v != nil
+
+// Inc increments the counter for the given key.
+checked func (c *SafeCounter) Inc(key string) requires shared(c) {
+	c.mu.Lock()
+	// Lock so only one goroutine at a time can access the map c.v.
+	c.v[key]++
+	c.mu.Unlock()
+}
+
+// Value returns the current value of the counter for the given key.
+checked func (c *SafeCounter) Value(key string) int requires shared(c) {
+	c.mu.Lock()
+	// Lock so only one goroutine at a time can access the map c.v.
+	defer c.mu.Unlock()
+	return c.v[key]
+}
+
+checked func main() {
+	c := SafeCounter{v: make(map[string]int)}
+	for i := 0; i < 1000; i++ {
+		go c.Inc("somekey")
+	}
+
+	time.Sleep(time.Second)
+	fmt.Println(c.Value("somekey"))
+}

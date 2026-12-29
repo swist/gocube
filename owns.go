@@ -65,6 +65,7 @@ type Memory struct {
 	Uses     map[int]bool      // the memory used so far, by ID: true if it was more than reading
 	Again    bool              // the code was checked before
 	Outside  []*routine        // inside a goroutine: those that the code around it could wait for
+	Around   int               // where the Locals of the code right around this goroutine begin
 	WaitsFor map[int]bool      // and the IDs of the WaitGroups that it waits for instead
 	Handed   map[int]token.Pos // WaitGroups that a goroutine waits for, and where it was started
 	Drains   *[]gone           // the channels that it goes through until they are closed
@@ -232,6 +233,7 @@ func (c Ctx) resultType(d *Decl) Term {
 
 // bodyOf checks the body of a checked func, and that its contract makes sense.
 func (ck *Checker) bodyOf(d *Decl, c Ctx, names []string, want Value, types []Value) {
+	ck.classicGo(d)
 	ck.findBoxes(d)
 	ck.In, ck.Copied = d.At, 0
 	c.Locals = append([]Local(nil), c.Locals...)
@@ -248,6 +250,10 @@ func (ck *Checker) bodyOf(d *Decl, c Ctx, names []string, want Value, types []Va
 	}
 	params, vals := c.Locals, c.Env
 	for i, l := range c.Locals {
+		// Whoever knows that owed(ch) == n counts on it that nobody else receives any.
+		if receivable(l.Type) && countsFor(d.Requires, l.Name) && !claimsEnd(d.Requires, l.Name) {
+			c.Ends = append(c.Ends[:len(c.Ends):len(c.Ends)], end(c.Env[i]))
+		}
 		if r := inRange(l.Type, c.Env[i]); r != nil {
 			c = c.assume(r, true)
 		}
@@ -1519,8 +1525,8 @@ func (c Ctx) call(e *Call, g *Global, id *Ident, args []argument, need Value) (C
 	}
 	for i, ch := range known {
 		// Types that were left out are arguments too, so look for it from the end.
-		if p := params[len(params)-count+i]; receivable(p.Type) && !claimsEnd(g.Decl.Requires, p.Name) {
-			fail(args[len(args)-count+i].Expr.Pos(), "%s has a promise about how many values come, and %s could receive some without anybody knowing. Its requires needs receives(%s) or owns(<-%s), or its type chan<-", c.show(ch), id.Name, p.Name, p.Name)
+		if p := params[len(params)-count+i]; receivable(p.Type) && !claimsEnd(g.Decl.Requires, p.Name) && !countsFor(g.Decl.Requires, p.Name) {
+			fail(args[len(args)-count+i].Expr.Pos(), "%s has a promise about how many values come, and %s could receive some without anybody knowing. Its requires needs receives(%s) or owns(<-%s), or owed(%s) == n if it only sends, or its type chan<-", c.show(ch), id.Name, p.Name, p.Name, p.Name)
 		} else if !isChan(p.Type) {
 			fail(args[len(args)-count+i].Expr.Pos(), "%s has a promise about how many values come, so %s has to know that it's a channel", c.show(ch), id.Name)
 		}

@@ -1,0 +1,39 @@
+package context
+
+import (
+	"context"
+	"time"
+)
+
+trusted type context.Context
+trusted type context.CancelFunc
+
+trusted var context.Canceled error
+	ensures context.Canceled != nil
+trusted var context.DeadlineExceeded error
+	ensures context.DeadlineExceeded != nil
+
+trusted func context.Background() context.Context
+trusted func context.TODO() context.Context
+
+// ctx ends when somebody calls cancel, or when parent ends. Whoever has cancel has to call it.
+trusted func context.WithCancel(parent context.Context) (ctx context.Context, cancel context.CancelFunc)
+	ensures owns(cancel)
+	ensures !ends(cancel) || ends(ctx)
+	ensures !ends(parent) || ends(ctx)
+
+// These also end by themselves.
+trusted func context.WithTimeout(parent context.Context, d time.Duration) (ctx context.Context, cancel context.CancelFunc)
+	ensures owns(cancel) && ends(ctx)
+	ensures !ends(cancel) || ends(ctx)
+trusted func context.WithDeadline(parent context.Context, t time.Time) (ctx context.Context, cancel context.CancelFunc)
+	ensures owns(cancel) && ends(ctx)
+	ensures !ends(cancel) || ends(ctx)
+trusted func context.WithValue(parent context.Context, key, val any) (ctx context.Context)
+	ensures !ends(parent) || ends(ctx)
+
+trusted func (ctx context.Context) Err() error
+	ensures err != nil || !ended(ctx)
+	ensures err == nil || err == context.Canceled || err == context.DeadlineExceeded
+trusted pure func (ctx context.Context) Done() <-chan struct{}
+	ensures !ends(ctx) || ends(result)

@@ -117,7 +117,7 @@ func (c Ctx) groupCall(e Expr, next func(Ctx) Term) Term {
 	}
 	group := c.Locals[i].Group
 	if i < c.Literal {
-		if sel.Name != "Wait" || c.WaitsFor == nil {
+		if sel.Name != "Wait" || c.WaitsFor == nil || i < c.Around {
 			fail(id.At, "a goroutine can only Wait for the WaitGroup of the code around it. For anything else, give it one of its own")
 		}
 		c.WaitsFor[group] = true
@@ -158,7 +158,7 @@ func (c Ctx) groupCall(e Expr, next func(Ctx) Term) Term {
 		c.waitsFor(sel.At, option{point: point{forGroup, c.groupName(i)}})
 		return c.wait(sel.At, group, next)
 	case "Add", "Done":
-		fail(sel.At, "%s isn't supported. %s.Go(func() { ... }) does the counting for you", sel.Name, id.Name)
+		fail(sel.At, "%s only works if it's clear that the numbers agree: %s.Add(1) with go func() { defer %s.Done(); ... }() after it, or %s.Add(n) before a loop with n rounds that starts one in each. %s.Go(func() { ... }) does the counting for you", sel.Name, id.Name, id.Name, id.Name, id.Name)
 	}
 	fail(sel.At, "a WaitGroup has no %s here", sel.Name)
 	return nil
@@ -217,7 +217,7 @@ func (c Ctx) start(at token.Pos, body *Block, literal, waited bool, group string
 	ends := c.newEndings()
 	var left [][]cell // what it has at each of its ends
 	if literal {
-		in.Outside, in.WaitsFor = c.Started, taken
+		in.Outside, in.WaitsFor, in.Around = c.Started, taken, c.Literal
 	}
 	for _, m := range c.Held {
 		in.Outer[m.ID] = true
@@ -367,14 +367,14 @@ func (c Ctx) wait(at token.Pos, group int, next func(Ctx) Term) Term {
 		in = in.inner()
 		in.Literal, in.Spec, in.Again = in.level(), false, true
 		in.Held, in.Started, in.Uses, in.Outer, in.Locks, in.Drains = r.cells, nil, nil, nil, nil, nil
-		in.Outside, in.WaitsFor = r.outer, map[int]bool{}
+		in.Outside, in.WaitsFor, in.Around = r.outer, map[int]bool{}, r.from.Literal
 		in.Thread = nil
 		return in.routineBody(r.body, r.cells, func(c2 Ctx) Term {
 			out := c2.unframe(c)
 			out.Want, out.Return, out.Break, out.Continue, out.Labels, out.Rec, out.Scope = c.Want, c.Return, c.Break, c.Continue, c.Labels, c.Rec, c.Scope
 			out.Again, out.Started, out.Uses = c.Again, c.Started, c.Uses
 			out.Outer, out.Locks, out.Deferred = c.Outer, c.Locks, c.Deferred
-			out.Outside, out.WaitsFor, out.Handed, out.Drains, out.Shut = c.Outside, c.WaitsFor, c.Handed, c.Drains, c.Shut
+			out.Outside, out.WaitsFor, out.Around, out.Handed, out.Drains, out.Shut = c.Outside, c.WaitsFor, c.Around, c.Handed, c.Drains, c.Shut
 			out.Thread, out.Duties, out.Passed, out.Begun = c.Thread, c.Duties, c.Passed, c.Begun
 			out.Held = c.Held
 			for _, m := range c2.Held {
