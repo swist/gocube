@@ -145,7 +145,7 @@ func (c Ctx) linked(at token.Pos, x Value, name string, said bool) {
 		}
 		log.links = append(log.links, link{name, by})
 	} else if said {
-		log.undone = append(log.undone, undone{name, notKnown, at, c.Thread.who, nil})
+		log.undone = append(log.undone, undone{name, notKnown, at, c.Thread.who, nil, nil})
 	}
 }
 
@@ -195,7 +195,7 @@ func (c Ctx) madeOutside(at token.Pos, ty, x Value) {
 		}
 		log, in := c.Thread.log, "in "+d.D.Name+"."+n
 		log.show[in], log.ends[in] = n+" of "+d.D.Name, true
-		log.undone = append(log.undone, undone{in, notKnown, at, c.Thread.who, nil})
+		log.undone = append(log.undone, undone{in, notKnown, at, c.Thread.who, nil, nil})
 	}
 }
 

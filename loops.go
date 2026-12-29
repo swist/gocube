@@ -255,6 +255,11 @@ func (e *ending) surely(c Ctx) {
 			// Others may wait for this loop to receive or to send. If that's what a round
 			// begins with, it gets to it.
 			on := []option{{point: point{forShut, c.nameOf(ch)}, ch: ch}}
+			if o := c.receiving(ch); o.kind == forValue {
+				// More is coming, so there's always a value to take or a goroutine that will send
+				// one. Taking it leaves one less, so that can't go on for ever either.
+				on[0] = o
+			}
 			on = append(on, c.firstWaits(s.Body.List)...)
 			c.waitsFor(s.At, on...)
 			return

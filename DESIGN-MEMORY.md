@@ -124,6 +124,14 @@ How checked code deals with memory that changes. Lessons 10 to 17 work today. **
 - **`==` and printing are checked for the whole package.** `a == b` panics if both hold a slice. So the checker writes down what goes in interfaces, and what gets compared. The alternative is a contract on each `any`.
 - **A type parameter with `<` is opaque.** Floats and NaN are allowed for `cmp.Ordered`, so nothing is known about the order until the type is.
 
+## Choices made for ordinary concurrency
+
+- **Old spellings are turned into the ones that are known.** `wg.Add(1)` with `go` and `wg.Done()` becomes `wg.Go` before the check, and a `go func(x int) { ... }(a)` gets a variable. Only the checker sees that, and the Go that comes out is what you wrote. The price is that it's all or nothing: if the pattern isn't clear, `Add` is refused.
+- **Promises are filled in if they can be seen.** If every path sends the same number of values, the checker adds the `promise`. If the paths differ but the channel has room for the most, no send can wait, and that's enough.
+- **A value that's coming can end a loop**, just like a close. The count goes down when it's received, so it can't be used twice.
+- **A timer is a channel with a trusted contract**, and nothing in the checker knows about time.
+- **A goroutine waits only for the group of the code right around it.** Deeper down, it could be waiting for itself.
+
 ## Later
 
 **What a channel says about all its values.** The count is there now. The next step is which values they are, for example all of `nums`, in any order. Also a `done` channel that gives memory back when it is closed.

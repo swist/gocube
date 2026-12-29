@@ -243,6 +243,10 @@ func (c Ctx) field(e *Sel) (Term, Value) {
 		c.Sync = true
 		return TPrim{Op: "sync." + e.Name}, VUniv{Level: 0}
 	}
+	if id, ok := e.X.(*Ident); ok && c.lookup(id.Name) < 0 && c.Globals[id.Name] == nil && !c.Vars[id.Name] {
+		full := id.Name + "." + e.Name
+		fail(e.At, "undefined: %s\n    if %s is a Go package, say what you believe about it first, as in  trusted func %s(n int) error  or  trusted type %s", full, id.Name, full, full)
+	}
 	x, ty := c.peek(e.X)
 	if data, ok := ty.(VData); ok && data.D.Struct {
 		return c.plainField(e, x, data)

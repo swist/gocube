@@ -156,6 +156,20 @@ func saysOwed(es []Expr, x Expr) bool {
 	return found
 }
 
+// countsComing is saysOwed for coming(x).
+func countsComing(es []Expr, name string) (found bool) {
+	for _, e := range es {
+		visit(e, func(n any) {
+			if call, is := n.(*Call); is && len(call.Args) == 1 {
+				found = found || isIdent(call.Fn, "coming") && isIdent(call.Args[0], name)
+			}
+		})
+	}
+	return found
+}
+
+func countsFor(es []Expr, name string) bool { return saysOwed(es, &Ident{Name: name}) }
+
 // ---- Counting
 
 // promises handles the statement. made is the channel that the one before it made.
@@ -380,6 +394,9 @@ func (c Ctx) receivesFrom(at token.Pos, ch Value) int {
 		}
 		fail(at, "%s took owns(<-%s)%s, and its ensures doesn't give it back", g.who, c.show(ch), c.onLine(g.at))
 	}
+	if slices.ContainsFunc(c.Ends, func(o Value) bool { return equal(c.level(), o, end(ch)) }) {
+		fail(at, "somebody else counts what comes from %s, so this may not receive. If it should, say so in the requires: receives(%s), or owns(<-%s)", c.show(ch), c.show(ch), c.show(ch))
+	}
 	return -1
 }
 
@@ -500,10 +517,21 @@ func (c Ctx) uses(s *For, m cell) bool {
 		return false
 	}
 	found := false
+	last := map[*Recv]bool{} // there is no next round after these
 	visit(s, func(n any) {
 		switch n := n.(type) {
+		case *Select:
+			for _, k := range n.Cases {
+				if l := k.Body.List; k.Do != nil && len(l) > 0 {
+					if _, ends := l[len(l)-1].(*Return); ends {
+						if _, sends := k.Do.(*Send); !sends {
+							last[received(k.Do)] = true
+						}
+					}
+				}
+			}
 		case *Recv:
-			found = found || receives && is(n.X)
+			found = found || receives && !last[n] && is(n.X)
 		case *Range:
 			found = found || receives && is(n.Over)
 		case *Send:

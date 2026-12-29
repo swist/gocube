@@ -87,6 +87,7 @@ type Checker struct {
 
 	// For interfaces, see interfaces.go.
 	Ifaces    map[string]*Iface
+	Roomy     map[string]bool      // channels that surely have room for all, see classicgo.go
 	Methods   map[Stmt][]Stmt      // what goes before a statement with x.M in it
 	Lists     [][][]given          // see newList
 	Embeds    bool                 // some struct has an embedded field

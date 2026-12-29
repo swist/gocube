@@ -17,6 +17,7 @@ package main
 import (
 	"go/token"
 	"slices"
+	"strings"
 )
 
 // hoists reports whether there is a call to take out of e.
@@ -213,7 +214,7 @@ func (c Ctx) hoist(e Expr, top bool, then func(Ctx, Expr) Term) Term {
 			if g == nil && local == nil && !c.isValueCall(e) || top {
 				return then(c, e)
 			}
-			if local != nil && (len(c.changedBy(local.lit)) > 0 || c.writes(local.lit.Body.List)) {
+			if local != nil && (len(c.changedBy(local.lit)) > 0 || c.touches(local.lit)) {
 				c.misplaced(e.Fn.(*Ident))
 			}
 			if g != nil && g.changes() && !c.First {
@@ -426,4 +427,40 @@ func (c Ctx) splitOr(cond Value, err *Error) {
 		panic(err)
 	}
 	panic(&split{cond, err})
+}
+
+// touches reports whether a func literal may change memory that others have, or wait. It's writes
+// for a place where funcs that only do something else, such as printing, make no difference.
+func (c Ctx) touches(lit *FuncLit) (found bool) {
+	visit(lit.Body, func(n any) {
+		switch n := n.(type) {
+		case *Store, *Go, *Send, *Recv, *Select, *Defer:
+			found = true
+		case *Assign:
+			found = found || n.Box
+		case *Call:
+			name := ""
+			switch f := n.Fn.(type) {
+			case *Ident:
+				name = f.Name
+				if i := c.lookup(name); i >= 0 && isFunc(c.Locals[i].Type) {
+					found = true
+				}
+			case *Sel:
+				name = f.Name
+			default:
+				found = found || !n.Bracket
+			}
+			for full, g := range c.Globals {
+				if g.checked() && (full == name || strings.HasSuffix(full, "."+name)) {
+					found = found || g.changes() || mentionsShared(g.Decl)
+				}
+			}
+		}
+	})
+	return found
+}
+
+func mentionsShared(d *Decl) bool {
+	return slices.ContainsFunc(d.Requires, func(e Expr) bool { return mentionsIdent(e, "shared") })
 }

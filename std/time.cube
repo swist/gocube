@@ -39,6 +39,11 @@ trusted const time.Saturday time.Weekday = 6
 trusted const time.RFC3339 = "2006-01-02T15:04:05Z07:00"
 
 trusted func time.Sleep(d time.Duration)
+trusted func time.After(d time.Duration) <-chan time.Time
+	ensures owns(<-result) && coming(result) == 1 && arrives(result)
+trusted func time.Tick(d time.Duration) <-chan time.Time
+	requires 0 < d
+	ensures arrives(result)
 trusted func time.Now() time.Time
 trusted func time.Since(t time.Time) time.Duration
 trusted func time.Until(t time.Time) time.Duration
@@ -72,6 +77,10 @@ trusted pure func (t time.Time) Format(layout string) string
 trusted pure func (t time.Time) String() string
 trusted pure func (d time.Duration) Seconds() float64
 trusted pure func (d time.Duration) Milliseconds() int64
+trusted pure func (d time.Duration) Round(m time.Duration) time.Duration
+trusted pure func (d time.Duration) Truncate(m time.Duration) time.Duration
+trusted pure func (d time.Duration) Minutes() float64
+trusted pure func (d time.Duration) Hours() float64
 trusted pure func (d time.Duration) String() string
 trusted pure func (d time.Weekday) String() string
 trusted pure func (m time.Month) String() string

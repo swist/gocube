@@ -137,10 +137,12 @@ type (
 		unless []excuse
 		same   []bool // whether the options, or the arguments of the call, are this channel
 		cell   int
-		outer  bool // it's from the code around this goroutine, so it depends on
-		whole  bool // whether the goroutine takes it over, or only
-		loan   bool // borrows it
-		cand   int  // or whether it drains this one, if it isn't 0
+		outer  bool    // it's from the code around this goroutine, so it depends on
+		whole  bool    // whether the goroutine takes it over, or only
+		loan   bool    // borrows it
+		cand   int     // or whether it drains this one, if it isn't 0
+		by     *thread // the one that does
+		sure   bool    // it still has to send one, or to close it
 
 		// If this waits for a WaitGroup: what its goroutines, by where they were started, call
 		// this channel.
@@ -163,6 +165,7 @@ type (
 		at     token.Pos
 		who    string
 		unless []excuse
+		after  []string // whoever leaves this undone has received all from these before
 	}
 
 	// transit is a channel that has to be closed by whoever receives a value from another.
@@ -190,6 +193,8 @@ const (
 	notDrained = "not drained"
 	putAway    = "put away"
 	notKnown   = "not known"
+	notShut    = "maybe not closed" // but something comes each time that somebody asks for it,
+	notMore    = "maybe no more"    // or as often as its contract says
 )
 
 // ---- Writing it down
@@ -337,11 +342,12 @@ func (c Ctx) owes(w *wait) (out []owe) {
 			// If a call takes this over, what it waits for with it is noted there.
 			taken := w.call != nil && !slices.ContainsFunc(w.call.left, func(l cell) bool { return l.ID == m.ID })
 			if !m.Read && !taken {
-				o.point, o.whole = point{forClose, name}, true
+				o.point, o.whole, o.sure = point{forClose, name}, true, !w.gets(c, m.Ptr)
 				add(o)
 			}
 			if m.counts() && (o.outer || m.Read || !c.proves(prim("==", m.Val, VLit{int64(0)}))) {
 				o.point, o.whole, o.loan = point{forValue, name}, true, true
+				o.sure = !w.gets(c, m.Ptr) && c.proves(prim("<", VLit{int64(0)}, m.Val))
 				add(o)
 			}
 		case isComing(m.Type):
@@ -366,7 +372,7 @@ func (c Ctx) owes(w *wait) (out []owe) {
 	}
 	for i, ch := range c.Thread.cands {
 		if c.Thread.log.main != c.Thread {
-			add(owe{point: point{forDrain, c.nameOf(ch)}, ch: ch, unless: c.clears(ch), cand: i + 1})
+			add(owe{point: point{forDrain, c.nameOf(ch)}, ch: ch, unless: c.clears(ch), cand: i + 1, by: c.Thread})
 		}
 	}
 	return out
@@ -402,6 +408,10 @@ func (c Ctx) calledIn(group string, ch Value) map[token.Pos][]string {
 // clears collects reasons why others surely receive all that is sent on ch.
 func (c Ctx) clears(ch Value) (out []excuse) {
 	if c.isDrained(ch) {
+		return []excuse{{now: true}}
+	}
+	// If there's a promise, and this goroutine has received all that was left, then that's as good.
+	if i := c.find(end(ch)); i >= 0 && c.proves(prim("==", c.Held[i].Val, VLit{int64(0)})) {
 		return []excuse{{now: true}}
 	}
 	for _, p := range c.Passed {
@@ -466,7 +476,7 @@ func (c Ctx) leavesUndone(at token.Pos, held []cell, duties, gives []Value) {
 func (c Ctx) leftUndone(at token.Pos, held []cell, duties, gives []Value) {
 	log := c.Thread.log
 	put := func(ch Value, what string, unless []excuse) {
-		log.undone = append(log.undone, undone{c.nameOf(ch), what, at, c.Thread.who, unless})
+		log.undone = append(log.undone, undone{c.nameOf(ch), what, at, c.Thread.who, unless, c.emptied(held)})
 	}
 	for _, m := range held {
 		more, used := c.Uses[m.ID]
@@ -535,7 +545,7 @@ func (c Ctx) movesInto(at token.Pos, ch Value, field string) {
 		log.transit = append(log.transit, transit{in, c.Via, at, c.Thread.who})
 	}
 	if c.Stores {
-		log.undone = append(log.undone, undone{in, putAway, at, c.Thread.who, nil})
+		log.undone = append(log.undone, undone{in, putAway, at, c.Thread.who, nil, nil})
 	}
 }
 
@@ -568,16 +578,22 @@ func (c Ctx) arrives(id *Ident, e *Call) (Term, Value) {
 // Those that skip says are noted by their callers.
 func (l *funcLog) believed(d *Decl, names []string, skip func(int) bool) {
 	for i, n := range names {
-		said := skip(i)
+		said, arrives, counts := skip(i), false, countsComing(d.Ensures, n)
 		for _, e := range conjuncts(d.Ensures) {
 			if call, ok := e.(*Call); ok && !call.Bracket && len(call.Args) == 1 {
 				f, _ := call.Fn.(*Ident)
 				x, _ := call.Args[0].(*Ident)
-				said = said || f != nil && x != nil && f.Name == "arrives" && x.Name == n
+				arrives = arrives || f != nil && x != nil && f.Name == "arrives" && x.Name == n
 			}
 		}
 		if !said {
-			l.undone = append(l.undone, undone{fmt.Sprint("result ", i), notKnown, d.At, d.Name, nil})
+			what := notKnown
+			if arrives && counts {
+				what = notMore
+			} else if arrives {
+				what = notShut
+			}
+			l.undone = append(l.undone, undone{fmt.Sprint("result ", i), what, d.At, d.Name, nil, nil})
 		}
 	}
 }
@@ -594,9 +610,11 @@ type (
 	}
 	need struct {
 		point
-		at  token.Pos
-		who string
-		via string // the func that was called, if the waiting is in there
+		at    token.Pos
+		who   string
+		via   string   // the func that was called, if the waiting is in there
+		while []string // whoever waits still has to send on these, or to close them
+		stays bool     // it's a goroutine that waits, and this func may return before that
 
 		also string // as in await
 	}
@@ -934,7 +952,7 @@ func (h *hangs) graph(l *funcLog) *graph {
 		}
 	}
 	for _, name := range l.made {
-		if !l.promised[name] || l.tight[name] {
+		if (!l.promised[name] || l.tight[name]) && !g.Roomy[name] {
 			g.tight[g.root(name)] = true
 		}
 	}
@@ -1056,7 +1074,7 @@ func (g *graph) wait(w *wait) {
 		return
 	}
 	for _, b := range g.blocked(w) {
-		n := need{point: g.at(b.point), at: w.at, who: w.who, via: b.via, also: b.also()}
+		n := need{point: g.at(b.point), at: w.at, who: w.who, via: b.via, also: b.also(), while: w.stillDoes(), stays: !w.main}
 		g.needs = append(g.needs, n)
 		if w.main {
 			g.waits = append(g.waits, n)
@@ -1065,7 +1083,8 @@ func (g *graph) wait(w *wait) {
 			g.step(step{from: point{forGroup, w.group}, to: b.point, at: b.at, who: w.whoIn(b)})
 		}
 		for i, o := range w.owes {
-			if g.sure(o.unless) {
+			// To receive until it's closed is only a duty if somebody counts on it.
+			if g.sure(o.unless) || o.cand > 0 && !g.drains(o.by, o.cand-1) {
 				continue
 			}
 			kinds := []string{o.kind}
@@ -1100,7 +1119,11 @@ func (g *graph) wait(w *wait) {
 	}
 	for _, k := range slices.SortedFunc(maps.Keys(s.needs), comparePoints) {
 		if p, ok := w.call.point(k); ok {
-			g.needs = append(g.needs, need{point: g.at(p), at: w.at, who: w.who, via: w.call.fn})
+			n := need{point: g.at(p), at: w.at, who: w.who, via: w.call.fn, stays: s.needs[k].stays || !w.main}
+			if !s.needs[k].stays {
+				n.while = w.stillDoes()
+			}
+			g.needs = append(g.needs, n)
 		}
 	}
 	for _, u := range s.undone {
@@ -1234,8 +1257,7 @@ func (g *graph) summary() *summary {
 	}
 	for _, n := range g.needs {
 		for _, p := range seen(n.point) {
-			if _, ok := s.needs[p]; !ok {
-				s.needs[p] = n
+			if old, ok := s.needs[p]; !ok || n.stays && !old.stays {
 				n := n
 				n.point = p
 				s.needs[p] = n
@@ -1263,7 +1285,7 @@ func (g *graph) summary() *summary {
 		for _, n := range members[u.of] {
 			if _, ok := s.undone[[2]string{n, u.what}]; !ok {
 				u := u
-				u.of, u.unless = n, nil
+				u.of, u.unless, u.after = n, nil, nil
 				s.undone[[2]string{n, u.what}] = u
 			}
 		}
@@ -1279,7 +1301,7 @@ func (g *graph) summary() *summary {
 		}
 		if of == g.root(unknownChan) {
 			for _, n := range list {
-				s.undone[[2]string{n, notKnown}] = undone{n, notKnown, 0, g.log.name, nil}
+				s.undone[[2]string{n, notKnown}] = undone{n, notKnown, 0, g.log.name, nil, nil}
 			}
 		}
 	}
@@ -1317,20 +1339,96 @@ func (g *graph) reach(from point, next map[point][]step, found func(point, []ste
 	}
 }
 
+// gets reports whether what w waits for may be a func that sends on ch, or closes it.
+func (w *wait) gets(c Ctx, ch Value) bool {
+	if w.call == nil {
+		return slices.ContainsFunc(w.on, func(o option) bool { return o.point == anyFunc })
+	}
+	return slices.ContainsFunc(w.call.vals, func(v Value) bool { return v != nil && equal(c.level(), v, ch) }) ||
+		!slices.ContainsFunc(w.call.left, func(m cell) bool { return isOpen(m.Type) && equal(c.level(), m.Ptr, ch) })
+}
+
+// stillDoes lists the channels that somebody who waits surely has to send on, or to close.
+func (w *wait) stillDoes() (out []string) {
+	for _, o := range w.owes {
+		if o.sure {
+			out = append(out, o.kind+" "+o.of)
+		}
+	}
+	return out
+}
+
+// emptied lists the channels from which all values have been received, and which are closed.
+func (c Ctx) emptied(held []cell) (out []string) {
+	for _, n := range c.Chans {
+		if c.isDrained(n.ch) {
+			out = append(out, forClose+" "+n.name, forValue+" "+n.name)
+		}
+	}
+	for _, m := range held {
+		if isComing(m.Type) && c.proves(prim("==", m.Val, VLit{int64(0)})) {
+			out = append(out, forValue+" "+c.nameOf(m.Ptr.(VPrim).Args[0]))
+		}
+	}
+	return out
+}
+
+// later reports whether u is only left undone after n is over. That is so if whoever leaves it
+// has received all from a channel on which whoever waits has yet to send. A quit channel does
+// that, and so does one that says that a goroutine is done.
+//
+// A name can stand for another channel in each round of a loop. So this only goes for one that
+// was made outside of all loops.
+func (g *graph) later(u undone, n need) bool {
+	return slices.ContainsFunc(u.after, func(a string) bool {
+		_, of, _ := strings.Cut(a, " ")
+		return slices.Contains(n.while, a) && g.isOne(of)
+	})
+}
+
+// isOne reports whether a name stands for a single channel while the func runs.
+func (g *graph) isOne(name string) bool {
+	if strings.HasPrefix(name, "param ") {
+		return true
+	}
+	var at token.Pos
+	if n, _ := fmt.Sscanf(name, "@%d", &at); n == 0 {
+		if n, _ = fmt.Sscanf(name, "%d/", &at); n == 0 {
+			return false
+		}
+	}
+	d := g.Globals[g.log.name]
+	if d == nil || d.Decl == nil || d.Decl.Body == nil {
+		return false
+	}
+	one := true
+	visit(d.Decl.Body, func(n any) {
+		switch n := n.(type) {
+		case *For:
+			one = one && !(n.At <= at && at <= n.Body.End)
+		case *FuncLit:
+			one = one && !(n.Pos() <= at && at <= n.Body.End)
+		}
+	})
+	return one
+}
+
 // ---- What is wrong
 
 // problem gives the first one, and notes in wrong where all of them are.
 func (g *graph) problem() (first *Error) {
 	for _, n := range g.needs {
 		for _, u := range append(slices.Clone(g.undone), undone{of: g.root(unknownChan), what: notKnown}) {
-			if u.of != n.of || n.kind == forLock || n.kind == forGroup {
+			if u.of != n.of || n.kind == forLock || n.kind == forGroup || g.later(u, n) {
 				continue
 			}
 			bad := false
 			switch n.kind {
 			case forValue:
 				bad = u.what == notAllSent || u.what == putAway || u.what == notKnown
-			case forClose, forShut:
+			case forClose:
+				bad = u.what != notDrained && u.what != notShut
+			case forShut:
 				bad = u.what != notDrained
 			case forRoom:
 				bad = u.what == notAllSent || g.tight[n.of] && (u.what == notDrained || u.what == notKnown)
@@ -1486,6 +1584,10 @@ func (g *graph) nobody(n need, u undone) *Error {
 			text += fmt.Sprintf("%s, and maybe %s hasn't got exactly as many as were promised by then", where, name)
 		case putAway:
 			text += fmt.Sprintf("%s puts the right to close it in a struct%s, and nothing says that anybody uses it", u.who, g.onLine(u.at))
+		case notShut:
+			text += "it gives values, but nothing says that it's ever closed. If it is, " + u.who + " could say  ensures ends(result)"
+		case notMore:
+			text += u.who + " only says that as many come as its ensures has in coming(result), and nothing says that it's ever closed"
 		default:
 			text += "nothing says who sends on it or closes it. For a channel from a trusted func, that is  ensures arrives(result)"
 		}
@@ -1509,7 +1611,7 @@ func (g *graph) nobody(n need, u undone) *Error {
 			}
 		}
 		if g.tight[n.of] && !strings.Contains(name, " ") {
-			text += fmt.Sprintf(". Or give it room for all, with  promise owed(%s) == n  and a capacity of n", name)
+			text += fmt.Sprintf(". Or give it room for the most that are ever sent, as in  make(chan T, 1).  If the checker can't count them, because of a loop or another func, add  promise owed(%s) == n", name)
 		}
 		text += giveUp
 	case notAllSent:

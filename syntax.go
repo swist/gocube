@@ -271,6 +271,7 @@ type Decl struct {
 	Rest    bool    // it ends with a parameter ...T
 	Body    *Block  // nil if it's trusted
 	Boxed   bool    // findBoxes was here
+	Classic bool    // and so was classicGo
 
 	Requires, Ensures []Expr
 
@@ -1104,7 +1105,11 @@ func (p *parser) loop(label string) Stmt {
 			s.Init = p.simple()
 		}
 		p.want(token.SEMICOLON)
-		s.Cond = p.expr()
+		if p.peek().kind == token.SEMICOLON {
+			s.Cond = &Ident{At: s.At, Name: "true"}
+		} else {
+			s.Cond = p.expr()
+		}
 		p.want(token.SEMICOLON)
 		if p.assigns() {
 			s.Post = p.simple()

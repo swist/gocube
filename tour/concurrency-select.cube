@@ -1,0 +1,31 @@
+//go:build ignore
+
+package main
+
+import "fmt"
+
+checked func fibonacci(c, quit chan int) preserves owns(<-quit) requires sends(c) && coming(quit) == 1 ensures coming(quit) == 0 {
+	x, y := 0, 1
+	for {
+		select {
+		case c <- x:
+			x, y = y, x+y
+		case <-quit:
+			fmt.Println("quit")
+			return
+		}
+	}
+}
+
+checked func main() {
+	c := make(chan int)
+	quit := make(chan int)
+	promise owed(quit) == 1
+	go func() {
+		for i := 0; i < 10; i++ {
+			fmt.Println(<-c)
+		}
+		quit <- 0
+	}()
+	fibonacci(c, quit)
+}
