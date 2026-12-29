@@ -109,7 +109,7 @@ func G() { One[Option, Lose, MapSliceIdentity](None[int]()) }`, "type mismatch"}
 		"a law at run time":         {`pure func G[F[_] any, M Functor[F]](x F[int]) F[int] { return M.MapIdentity[int](x)(0) }`, "proofs are erased"},
 		"a proof as a function": {`proof P[A, B any](f func(A) B, xs Slice[A]) Slice[B] { return MapSlice[A, B](f, xs) }
 pure var Bad = Functor[Slice]{Map: P, MapIdentity: MapSliceIdentity}`, "proofs are erased"},
-		"a bundle that mentions itself":  {`pure type Loop struct { X func(Loop) int }`, "undefined"},
+		"a bundle that mentions itself":  {`pure type Loop struct { X func(Loop) int }`, "can't be part of another one"},
 		"a type that takes itself apart": {`data Bad { Make(f func(Bad) int) }`, ""},
 		"recursion on the same value": {bad + `data Nat { Zero(); Succ(n Nat) }
 pure func F(n Nat) int { switch n { case Zero(): return 0; case Succ(m): return F(n) } }`, "taken out by the switch"},

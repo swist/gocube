@@ -33,8 +33,7 @@ func (c Ctx) arg(a argument, want Value) Term {
 	if a.term == nil {
 		return c.check(a.Expr, want)
 	}
-	c.fits(a.Expr, a.typ, want)
-	return a.term
+	return c.fitTo(a.Expr, a.term, a.typ, want)
 }
 
 // fits fails unless a value of type got will do where want is needed.
@@ -249,7 +248,7 @@ func (c Ctx) complete(e *Call, head Expr, ty Value, args []argument, need Value)
 	}
 	if !generic(ty) {
 		if id, ok := head.(*Ident); ok && c.lookup(id.Name) < 0 && c.Globals[id.Name] != nil && given < len(c.Globals[id.Name].Kinds) && !e.Bracket {
-			if pi, ok := ty.(VPi); ok && generic(VPi{"", VUniv{0}, func(Value) Value { return ty }}) {
+			if pi, ok := ty.(VPi); ok && generic(VPi{"", VUniv{Level: 0}, func(Value) Value { return ty }}) {
 				fail(e.Pos(), "%s needs its argument %s in [ ]: only ordinary types can be left out", id.Name, pi.Name)
 			}
 		}
@@ -341,7 +340,7 @@ func (c Ctx) complete(e *Call, head Expr, ty Value, args []argument, need Value)
 	c.writeOut(e, head, us, given)
 	out := slices.Clone(args[:given])
 	for _, u := range us {
-		out = append(out, argument{Expr: head, bracket: true, term: c.quote(u.answer), typ: VUniv{0}})
+		out = append(out, argument{Expr: head, bracket: true, term: c.quote(u.answer), typ: VUniv{Level: 0}})
 	}
 	return append(out, rest...)
 }
@@ -415,8 +414,8 @@ func (c Ctx) writeOut(e, head Expr, us unknownTypes, given int) {
 		return // this isn't kept
 	}
 	if id, ok := head.(*Ident); ok && c.lookup(id.Name) < 0 && c.Globals[id.Name] != nil {
-		if d := c.Globals[id.Name].Decl; d != nil && d.Kind == "trusted" {
-			return // it may have no type parameters in Go, as sort.Slice
+		if d := c.Globals[id.Name].Decl; d != nil && (d.Kind == "trusted" || d.Method) {
+			return // it may have no type parameters in Go, as sort.Slice, and the receiver of a method says it
 		}
 	}
 	var texts []string
@@ -500,6 +499,12 @@ func (c Ctx) typeText(v Value) (string, bool) {
 		if isChan(v) {
 			s, ok := c.typeText(v.Args[0])
 			return v.Op + " (" + s + ")", ok
+		}
+		if isIface(v) {
+			return ifaceName(v), c.lookup(ifaceName(v)) < 0
+		}
+		if name, ok := strings.CutPrefix(v.Op, opaque); ok && len(v.Args) == 0 {
+			return name, true
 		}
 		return v.Op, (isNum(v) || v.Op == "bool" || v.Op == "string" || isFloat(v) || isComplex(v) || v.Op == "error" || v.Op == emptyStruct.Op) && c.lookup(v.Op) < 0
 	case VData:

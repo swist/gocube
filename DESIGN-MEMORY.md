@@ -114,6 +114,16 @@ How checked code deals with memory that changes. Lessons 10 to 17 work today. **
 - **`calls(f)` is a loan and not a right to keep.** Most Go funcs that take a func only call it. Those that keep it are few, and the default has to be safe for them.
 - **Package variables belong to `main`.** The alternative is that each func says nothing, and the checker works out who uses what. That would be shorter, but then a contract doesn't tell you what a func changes.
 
+## Choices made for interfaces
+
+- **An interface is either like a pointer, or free for all.** If its methods say `owns(self)`, one func has it. If not, everybody may have it, and what goes in is frozen. A right that is counted in fractions would allow more, and nobody would want to write it.
+- **What is frozen stays frozen.** So nobody has to give anything back, and an `error` needs no contract. The price is a program that changes something after it was in an `any`.
+- **Frozen goes down**: all that a struct owns is frozen along with it. It's worked out one level at a time, when somebody looks, so recursive types need nothing special.
+- **Trees and lists are frozen for now.** Owning a part of the same type would need a name for "all the memory of this list".
+- **A nil pointer doesn't go in an interface**, unless all methods can deal with it. Go allows it, but it's nearly always a mistake.
+- **`==` and printing are checked for the whole package.** `a == b` panics if both hold a slice. So the checker writes down what goes in interfaces, and what gets compared. The alternative is a contract on each `any`.
+- **A type parameter with `<` is opaque.** Floats and NaN are allowed for `cmp.Ordered`, so nothing is known about the order until the type is.
+
 ## Later
 
 **What a channel says about all its values.** The count is there now. The next step is which values they are, for example all of `nums`, in any order. Also a `done` channel that gives memory back when it is closed.
@@ -124,7 +134,7 @@ How checked code deals with memory that changes. Lessons 10 to 17 work today. **
 
 **A part of a slice for each goroutine.** `xs[:k]` and `xs[k:]` would have to split `owns(xs)`, and be joined again after `Wait`.
 
-**Linked structures.** A name for "all the memory of this list", defined by recursion.
+**Linked structures that change.** A name for "all the memory of this list", defined by recursion.
 
 ## What others do
 

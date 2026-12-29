@@ -49,6 +49,7 @@ type boxer struct {
 	all    []*boxVar
 	vars   map[*Ident]*boxVar // by declaration
 	later  []func()
+	called *Sel // the x.M of the call that is being looked at
 }
 
 // boxes finds the variables of d that may need a box.
@@ -340,13 +341,22 @@ func (b *boxer) expr(slot *Expr) {
 		b.expr(&e.X)
 	case *Call:
 		if f, ok := e.Fn.(*Sel); ok && !e.Bracket {
+			b.called = f
 			if root := b.root(f); root != nil {
 				root.methods[f.Name] = true
 			}
 		}
 		b.fields(reflect.ValueOf(e).Elem())
 	case *Sel:
-		if _, ok := e.X.(*Ident); !ok { // x.f means the same if x is a pointer
+		called := b.called == e
+		if id, ok := e.X.(*Ident); ok && !called && b.ck.PointerMethods[e.Name] { // f := x.M keeps &x
+			if v := b.find(id.Name); v != nil {
+				if v.whole = true; !v.addr.IsValid() {
+					v.addr = e.At
+				}
+				b.expr(&e.X)
+			}
+		} else if !ok { // x.f means the same if x is a pointer
 			b.expr(&e.X)
 		}
 	case *FuncLit:
@@ -391,6 +401,9 @@ func (b *boxer) fields(v reflect.Value) {
 			return
 		}
 	case reflect.Pointer:
+		if e, ok := v.Interface().(*Call); ok && e != nil { // of a go or a defer
+			b.called, _ = e.Fn.(*Sel)
+		}
 		if k, ok := v.Interface().(*Block); ok {
 			b.block(k)
 		} else if _, ok := v.Interface().(*Ident); !ok && !v.IsNil() && v.Elem().Kind() == reflect.Struct {

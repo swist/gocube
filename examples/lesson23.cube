@@ -1,0 +1,165 @@
+//go:build ignore
+
+package main
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+)
+
+// ---- 1. A contract for whoever implements it
+
+pure type Store interface {
+	Put(key string, n int) error
+		preserves owns(self)
+	Total() (n int)
+		requires reads(self)
+		ensures 0 <= n
+}
+
+pure type Memory struct {
+	sum int
+} requires 0 <= sum
+
+checked func (m *Memory) Put(key string, n int) error
+	preserves owns(m)
+{
+	if n < 0 || n > 1000 || m.sum > 1000000 {
+		return &Refused{key, n}
+	}
+	m.sum += n
+	return nil
+}
+
+checked func (m *Memory) Total() (n int)
+	requires reads(m)
+	ensures n == m.sum
+	ensures 0 <= n
+{
+	return m.sum
+}
+
+checked func Fill(s Store) error
+	requires s != nil
+	preserves owns(s)
+{
+	if err := s.Put("a", 3); err != nil {
+		return fmt.Errorf("fill: %w", err)
+	}
+	assert s != nil
+	return s.Put("b", -4)
+}
+
+// ---- 2. An error of your own, and how to find it again
+
+pure type Refused struct {
+	Key string
+	N   int
+}
+
+checked func (r *Refused) Error() string
+	requires reads(r)
+{
+	return fmt.Sprintf("%s can't be %d", r.Key, r.N)
+}
+
+checked func Why(err error) string {
+	var r *Refused
+	if errors.As(err, &r) {
+		return "refused " + r.Key
+	}
+	return "something else"
+}
+
+// ---- 3. What is in there?
+
+checked func Describe(v any) string {
+	switch x := v.(type) {
+	case nil:
+		return "nothing"
+	case int:
+		return fmt.Sprintf("the number %d", x)
+	case string:
+		return "a string of length " + fmt.Sprint(len(x))
+	case *Refused:
+		return "refused " + x.Key
+	case error, bool:
+		return "an error or a bool"
+	}
+	return "something else"
+}
+
+// ---- 4. Embedded fields
+
+pure type Counted struct {
+	Store
+	calls int
+} requires Store != nil && owns(Store)
+
+checked func (c *Counted) Put(key string, n int) error
+	preserves owns(c)
+{
+	c.calls++
+	return c.Store.Put(key, n)
+}
+
+// ---- 5. Any type that has an order, and trees that nobody changes
+
+pure type Tree[T cmp.Ordered] struct {
+	Left  *Tree[T]
+	Value T
+	Right *Tree[T]
+} requires (Left == nil || frozen(Left)) && (Right == nil || frozen(Right))
+
+checked func (t *Tree[T]) Insert(v T) *Tree[T]
+	requires t == nil || frozen(t)
+	ensures frozen(result)
+{
+	switch {
+	case t == nil:
+		return &Tree[T]{nil, v, nil}
+	case v < t.Value:
+		return &Tree[T]{t.Left.Insert(v), t.Value, t.Right}
+	}
+	return &Tree[T]{t.Left, t.Value, t.Right.Insert(v)}
+}
+
+checked func (t *Tree[T]) Print(w io.Writer)
+	requires t == nil || frozen(t)
+	requires w != nil
+	preserves owns(w)
+{
+	if t != nil {
+		t.Left.Print(w)
+		fmt.Fprint(w, t.Value, " ")
+		t.Right.Print(w)
+	}
+}
+
+checked func main() {
+	m := &Memory{}
+	c := &Counted{Store: m}
+	err := Fill(c)
+	fmt.Println(err, "|", Why(err), "|", c.calls)
+	fmt.Println(Describe(3), Describe("abc"), Describe(nil), Describe(err))
+
+	var t *Tree[string]
+	t = t.Insert("m").Insert("a").Insert("z")
+	t.Print(os.Stdout)
+	fmt.Println()
+
+	r := strings.NewReader("Hello, Reader!")
+	b := make([]byte, 8)
+	for decreases r.Len() {
+		n, err := r.Read(b)
+		if err == io.EOF {
+			break
+		}
+		fmt.Printf("%q ", b[:n])
+	}
+	fmt.Println()
+}

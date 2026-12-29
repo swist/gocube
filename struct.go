@@ -27,7 +27,7 @@ func (ck *Checker) plain(d *Decl) bool {
 		return true
 	}
 	for _, p := range d.TParams {
-		if id, ok := p.Type.(*Ident); !ok || id.Name != "any" {
+		if id, ok := p.Type.(*Ident); boundOf(p.Type) == "" && (!ok || id.Name != "any") {
 			return false
 		}
 	}
@@ -49,7 +49,7 @@ func (ck *Checker) plain(d *Decl) bool {
 			}
 		}
 	}
-	return len(d.Fields) > 0
+	return len(d.Fields) > 0 || len(d.TParams) == 0
 }
 
 func (ck *Checker) structure(d *Decl) {
@@ -70,6 +70,24 @@ func (ck *Checker) structure(d *Decl) {
 	}
 	data := &Data{Name: d.Name, Struct: true}
 	con := &DataCon{D: data, Name: d.Name, Params: n, Rec: make([]bool, len(d.Fields))}
+	var typ, val Term = TUniv{Level: 0}, TData{data, self}
+	for i := n - 1; i >= 0; i-- {
+		typ = TPi{d.TParams[i].Name, TUniv{Bound: boundOf(d.TParams[i].Type)}, typ}
+		val = TLam{d.TParams[i].Name, val}
+	}
+	g := &Global{Type: eval(nil, typ), Val: eval(nil, val), Arity: n, Kinds: make([]kind, n), Data: data, Decl: d}
+	for _, f := range d.Fields { // a pointer to itself is fine, as in Next *Node
+		if at := holdsItself(f.X, d.Name); at.IsValid() {
+			fail(at, "a %s can't be part of another one here, but a pointer to one can", d.Name)
+		}
+	}
+	ck.Globals[d.Name] = g
+	done := false
+	defer func() {
+		if !done {
+			delete(ck.Globals, d.Name)
+		}
+	}()
 	in := c
 	for _, f := range d.Fields {
 		if f.Name == "_" {
@@ -84,6 +102,9 @@ func (ck *Checker) structure(d *Decl) {
 		}
 		con.Fields = append(con.Fields, t)
 		data.Names = append(data.Names, f.Name)
+		if f.Embedded {
+			data.Embedded, ck.Embeds = append(data.Embedded, f.Name), true
+		}
 		if isMutex(eval(c.Env, t)) {
 			if data.Mutex != "" {
 				fail(f.At, "a struct can only have one mutex for now, because it guards all the other fields")
@@ -96,9 +117,13 @@ func (ck *Checker) structure(d *Decl) {
 	data.Cons = []*DataCon{con}
 	in.Spec = true
 	facts := d.Requires
-	if owning(facts) || data.Mutex != "" && n == 0 {
-		if n > 0 {
-			fail(d.At, "a struct with type parameters can't say what it owns yet")
+	if owning(facts) || data.Mutex != "" {
+		for _, p := range d.TParams {
+			for _, r := range d.Requires {
+				if mentionsIdent(r, p.Name) {
+					fail(r.Pos(), "a requires about memory can't mention %s yet", p.Name)
+				}
+			}
 		}
 		facts = nil
 		for _, r := range conjuncts(d.Requires) {
@@ -119,14 +144,33 @@ func (ck *Checker) structure(d *Decl) {
 	}
 	if len(data.Guards) > 0 {
 		in.Owner, in.Spec = true, true
+		for _, r := range conjuncts(data.Guards) {
+			if k := in.claim(r); k.elem != nil && k.kind != "frozen" && k.kind != "shared" && equal(in.level(), k.elem, eval(in.Env[:n], TData{data, self})) {
+				fail(r.Pos(), "a %s that owns another one, which owns another one, isn't supported yet. If nobody changes them after they're made, say frozen(...) instead", d.Name)
+			}
+		}
 		in.give(data.Guards, "") // does it make sense?
 	}
-	var typ, val Term = TUniv{0}, TData{data, self}
-	for i := n - 1; i >= 0; i-- {
-		typ = TPi{d.TParams[i].Name, TUniv{0}, typ}
-		val = TLam{d.TParams[i].Name, val}
+	done = true
+}
+
+// holdsItself finds the name of a type in one of its own fields, where that isn't behind a
+// pointer or in a slice.
+func holdsItself(e Expr, name string) (at token.Pos) {
+	switch e := e.(type) {
+	case nil, *Deref, *ChanType, *Slice:
+		return token.NoPos
+	case *Ident:
+		if e.Name == name {
+			return e.At
+		}
 	}
-	ck.Globals[d.Name] = &Global{Type: eval(nil, typ), Val: eval(nil, val), Arity: n, Kinds: make([]kind, n), Data: data, Decl: d}
+	children(e, func(n any) {
+		if x, ok := n.(Expr); ok && !at.IsValid() {
+			at = holdsItself(x, name)
+		}
+	})
+	return at
 }
 
 // structLit checks Slot{Length: 3, Index: 1}.

@@ -149,6 +149,7 @@ func (c Ctx) mutexMethod(e Expr) (name string, at token.Pos, ptr, elem Value) {
 	if !ok {
 		return
 	}
+	c.promote(method)
 	mu, ok := method.X.(*Sel)
 	if !ok || !c.Owner {
 		return

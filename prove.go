@@ -505,7 +505,7 @@ func stuck(v Value) bool {
 	case VElim:
 		return v.D.Struct
 	case VPrim:
-		return v.Op == "at" || v.Op == "get"
+		return v.Op == "at" || v.Op == "get" || v.Op == "kind" || v.Op == "unboxed"
 	}
 	return false
 }

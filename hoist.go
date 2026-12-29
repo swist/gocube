@@ -10,7 +10,8 @@ package main
 //	x := l.active.currentOffset()
 //	if offset <= x { ... }
 //
-// That makes no difference as long as the call changes nothing. For && and ||, the
+// That makes no difference as long as the call changes nothing, or if it's the first thing to
+// run, as in  if errors.As(err, &e) { ... }. For && and ||, the
 // right side only runs if it has to, so there it follows both ways separately.
 
 import (
@@ -33,7 +34,7 @@ func (c Ctx) hoists(e Expr) bool {
 		return any(e.List...)
 	case *Sel:
 		return any(e.X)
-	case *Recv:
+	case *Recv, *TypeAssert:
 		return true
 	case *FuncLit, *Routine:
 		return !c.pureLit(e)
@@ -106,6 +107,15 @@ func (c Ctx) hoist(e Expr, top bool, then func(Ctx, Expr) Term) Term {
 				return then(c, &Known{e.At, eval(c.Env, t), ty})
 			})
 		})
+	case *TypeAssert:
+		return c.hoist(e.X, false, func(c Ctx, x Expr) Term {
+			e := &TypeAssert{x, e.At, e.Type}
+			if top {
+				return then(c, e)
+			}
+			c, v, ty := c.asserted(e)
+			return then(c, &Known{e.At, v, ty})
+		})
 	case *FuncLit, *Routine:
 		if top {
 			return then(c, e)
@@ -157,7 +167,10 @@ func (c Ctx) hoist(e Expr, top bool, then func(Ctx, Expr) Term) Term {
 		if xs := c.nilSlice(e); xs != nil {
 			return c.isNil(e, xs, then)
 		}
-		and := e.Op == token.LAND
+		and, first := e.Op == token.LAND, c.First
+		if !and && e.Op != token.LOR && !c.isFixed(e.R) {
+			c.First = false // Go doesn't say whether it looks at a variable in e.R before or after
+		}
 		return c.hoist(e.L, false, func(c Ctx, l Expr) Term {
 			if !and && e.Op != token.LOR {
 				return c.hoist(e.R, false, func(c Ctx, r Expr) Term { return then(c, &Binary{e.At, e.Op, l, r}) })
@@ -167,6 +180,7 @@ func (c Ctx) hoist(e Expr, top bool, then func(Ctx, Expr) Term) Term {
 			if !right.hoists(e.R) {
 				return then(c, &Binary{e.At, e.Op, l, e.R})
 			}
+			right.First = first // all that is left of e.L is its value
 			right.hoist(e.R, false, then)
 			then(c.assume(v, !and), &Known{e.At, VLit{!and}, vBool})
 			return done
@@ -182,7 +196,9 @@ func (c Ctx) hoist(e Expr, top bool, then func(Ctx, Expr) Term) Term {
 				return c.hoist(&Call{f, e.Args, e.Bracket, e.End, e.Spread}, top, then)
 			})
 		}
+		first := c.First
 		return c.hoistArgs(e, func(c Ctx, args []Expr) Term {
+			c.First = first // the arguments run before the call anyway
 			e := &Call{e.Fn, args, e.Bracket, e.End, e.Spread}
 			if call, ty := c.makesChan(e); call != nil && !top {
 				return c.makeChan(call, ty, func(c Ctx, t Term, ty Value) Term {
@@ -200,9 +216,10 @@ func (c Ctx) hoist(e Expr, top bool, then func(Ctx, Expr) Term) Term {
 			if local != nil && (len(c.changedBy(local.lit)) > 0 || c.writes(local.lit.Body.List)) {
 				c.misplaced(e.Fn.(*Ident))
 			}
-			if g != nil && g.changes() {
+			if g != nil && g.changes() && !c.First {
 				c.misplaced(id)
 			}
+			c.First = false
 			return c.effect(e, nil, func(c Ctx, t Term, ty Value) Term {
 				if equal(c.level(), ty, noResult) {
 					fail(e.Pos(), "this has no result")
@@ -236,6 +253,13 @@ func (c Ctx) hoistArgs(e *Call, then func(Ctx, []Expr) Term) Term {
 }
 
 func (c Ctx) hoistAll(es []Expr, then func(Ctx, []Expr) Term) Term {
+	loose := 0
+	for _, e := range es {
+		if !c.isFixed(e) {
+			loose++
+		}
+	}
+	c.First = c.First && loose < 2
 	var from func(c Ctx, i int, out []Expr) Term
 	from = func(c Ctx, i int, out []Expr) Term {
 		if i == len(es) {
@@ -245,6 +269,21 @@ func (c Ctx) hoistAll(es []Expr, then func(Ctx, []Expr) Term) Term {
 		return c.hoist(es[i], false, func(c Ctx, e Expr) Term { return from(c, i+1, append(out, e)) })
 	}
 	return from(c, 0, nil)
+}
+
+// isFixed reports whether e is the same whenever it's worked out.
+func (c Ctx) isFixed(e Expr) bool {
+	if e == nil {
+		return true
+	}
+	if _, ok := c.isConst(e); ok {
+		return true
+	}
+	switch e.(type) {
+	case *Known:
+		return true
+	}
+	return isIdent(e, "nil")
 }
 
 // changes reports whether a checked func may change memory that the caller has.

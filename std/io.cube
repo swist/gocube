@@ -1,0 +1,51 @@
+package io
+
+import "io"
+
+// What a Reader or a Writer does with its own memory is its own business, so a call needs
+// owns(r). See interfaces.go.
+trusted type io.Reader interface {
+	Read(p []byte) (n int, err error)
+		preserves owns(self) && owns(p)
+		ensures 0 <= n && n <= len(p)
+}
+trusted type io.Writer interface {
+	Write(p []byte) (n int, err error)
+		preserves owns(self)
+		requires reads(p)
+		ensures 0 <= n && n <= len(p) && (n == len(p) || err != nil)
+}
+trusted type io.Closer interface {
+	Close() error
+		preserves owns(self)
+}
+trusted type io.ReadWriter interface {
+	io.Reader
+	io.Writer
+}
+trusted type io.ReadCloser interface {
+	io.Reader
+	io.Closer
+}
+trusted type io.WriteCloser interface {
+	io.Writer
+	io.Closer
+}
+
+trusted var io.EOF error
+	ensures io.EOF != nil
+trusted var io.ErrUnexpectedEOF error
+	ensures io.ErrUnexpectedEOF != nil
+trusted var io.Discard io.Writer
+	ensures io.Discard != nil
+
+trusted func io.Copy(dst io.Writer, src io.Reader) (written int64, err error)
+	requires dst != nil && src != nil
+	preserves owns(dst) && owns(src)
+	ensures 0 <= written
+trusted func io.ReadAll(r io.Reader) ([]byte, error)
+	requires r != nil
+	preserves owns(r)
+trusted func io.WriteString(w io.Writer, s string) (n int, err error)
+	requires w != nil
+	preserves owns(w)

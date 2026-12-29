@@ -378,6 +378,9 @@ func (c Ctx) zero(ty Value) Value {
 		if isFunc(ty) {
 			return null(ty)
 		}
+		if isIface(ty) {
+			return null(ty)
+		}
 		if len(t.Args) == 0 {
 			return prim("zero", ty)
 		}
@@ -682,7 +685,13 @@ func (c Ctx) escaped(id *Ident, declared token.Pos) (found token.Pos) {
 				walk(n.Fn)
 			}
 			for k, a := range n.Args {
-				if !isIt(a) || c.borrows(n.Fn, k) == "" {
+				if p, ok := a.(*Part); ok && isIt(p.X) && c.borrows(n.Fn, k) != "" {
+					children(p, func(x any) { // the call only borrows a part of it
+						if x != p.X {
+							walk(x)
+						}
+					})
+				} else if !isIt(a) || c.borrows(n.Fn, k) == "" {
 					walk(a)
 				}
 			}

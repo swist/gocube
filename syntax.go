@@ -64,6 +64,11 @@ type (
 		At token.Pos
 		X  Expr
 	}
+	TypeAssert struct { // X.(Type), or X.(type) if Type is nil
+		X    Expr
+		At   token.Pos
+		Type Expr
+	}
 	Deref struct { // *X: what a pointer points to, or the type of pointers to X
 		At token.Pos
 		X  Expr
@@ -117,24 +122,25 @@ type (
 	}
 )
 
-func (e *Ident) Pos() token.Pos     { return e.At }
-func (e *Num) Pos() token.Pos       { return e.At }
-func (e *Call) Pos() token.Pos      { return e.Fn.Pos() }
-func (e *Sel) Pos() token.Pos       { return e.X.Pos() }
-func (e *Slice) Pos() token.Pos     { return e.At }
-func (e *Part) Pos() token.Pos      { return e.X.Pos() }
-func (e *Not) Pos() token.Pos       { return e.At }
-func (e *Deref) Pos() token.Pos     { return e.At }
-func (e *AddressOf) Pos() token.Pos { return e.At }
-func (e *Binary) Pos() token.Pos    { return e.L.Pos() }
-func (e *FuncType) Pos() token.Pos  { return e.At }
-func (e *FuncLit) Pos() token.Pos   { return e.Type.At }
-func (e *Routine) Pos() token.Pos   { return e.At }
-func (e *StructLit) Pos() token.Pos { return e.Type.Pos() }
-func (e *Str) Pos() token.Pos       { return e.At }
-func (e *SliceLit) Pos() token.Pos  { return e.Type.At }
-func (e *Tuple) Pos() token.Pos     { return e.List[0].Pos() }
-func (e *Known) Pos() token.Pos     { return e.At }
+func (e *Ident) Pos() token.Pos      { return e.At }
+func (e *Num) Pos() token.Pos        { return e.At }
+func (e *Call) Pos() token.Pos       { return e.Fn.Pos() }
+func (e *Sel) Pos() token.Pos        { return e.X.Pos() }
+func (e *Slice) Pos() token.Pos      { return e.At }
+func (e *Part) Pos() token.Pos       { return e.X.Pos() }
+func (e *Not) Pos() token.Pos        { return e.At }
+func (e *TypeAssert) Pos() token.Pos { return e.X.Pos() }
+func (e *Deref) Pos() token.Pos      { return e.At }
+func (e *AddressOf) Pos() token.Pos  { return e.At }
+func (e *Binary) Pos() token.Pos     { return e.L.Pos() }
+func (e *FuncType) Pos() token.Pos   { return e.At }
+func (e *FuncLit) Pos() token.Pos    { return e.Type.At }
+func (e *Routine) Pos() token.Pos    { return e.At }
+func (e *StructLit) Pos() token.Pos  { return e.Type.Pos() }
+func (e *Str) Pos() token.Pos        { return e.At }
+func (e *SliceLit) Pos() token.Pos   { return e.Type.At }
+func (e *Tuple) Pos() token.Pos      { return e.List[0].Pos() }
+func (e *Known) Pos() token.Pos      { return e.At }
 
 type Param struct {
 	Name string
@@ -275,6 +281,9 @@ type Decl struct {
 	X    Expr  // the value of a variable, see vars.go
 
 	Changes bool // it's a variable that funcs write to, see globals.go
+
+	Iface  *Iface        // it's an interface
+	Before func(Ctx) Ctx // what is known before its contract, see throughIface
 }
 
 // span is a byte range to blank out when erasing. If put is set, that text is
@@ -307,6 +316,8 @@ type parser struct {
 	header  bool
 	unnamed map[string]*Decl // structs without a name
 	elem    bool             // in the T of []T(x), which isn't T(x)
+
+	anyValue bool // any is an interface here, see interfaces.go
 }
 
 type Error struct {
@@ -402,6 +413,18 @@ func parseWith(file *token.File, src []byte, cons map[string]*Con, rename func(s
 			}
 			from := file.Offset(t.pos)
 			to := from + len(t.lit)
+			if (d.Kind == "pure" || d.Kind == "trusted") && p.isInterface() {
+				if d.Kind == "pure" {
+					p.erase = append(p.erase, span{from: from, to: to})
+				}
+				start := p.i
+				decls = append(decls, p.interfaceDecl(d)...)
+				if strings.Contains(d.Name, ".") {
+					p.checkInterface(from, start)
+				}
+				continue
+			}
+			p.anyValue = d.Kind == "checked" || d.Kind == "trusted"
 			if d.Kind == "pure" && !p.got(token.FUNC) {
 				if d.Kind = "value"; !p.got(token.VAR) {
 					p.want(token.TYPE)
@@ -664,6 +687,9 @@ func (p *parser) dataSwitch() Stmt {
 // switchStmt parses a switch. One on ordinary values is Go as it is, and is checked as if
 // it were written with if and else.
 func (p *parser) switchStmt() Stmt {
+	if s := p.typeSwitch(); s != nil {
+		return s
+	}
 	start, erased := p.i, len(p.erase)
 	at := p.next().pos
 	back := p.inside(true)
@@ -1175,7 +1201,8 @@ func (p *parser) simple() Stmt {
 		}
 		_, call := s.Values[0].(*Call)
 		_, recv := s.Values[0].(*Recv)
-		if len(s.Values) != len(names) && !((call || recv && len(names) == 2) && len(s.Values) == 1) {
+		_, isType := s.Values[0].(*TypeAssert)
+		if len(s.Values) != len(names) && !((call || (recv || isType) && len(names) == 2) && len(s.Values) == 1) {
 			fail(op.pos, "%d variables but %d values", len(names), len(s.Values))
 		}
 		return s
@@ -1209,6 +1236,9 @@ func (p *parser) assigned(op tok, x Expr) Expr {
 // both f and g have type T. If no entry has a name, all entries are types.
 func (p *parser) params(end token.Token) []Param {
 	defer p.inside(false)()
+	if end == token.RBRACK { // there, any is the type of a type
+		defer p.anyIsValue(false)()
+	}
 	type entry struct {
 		first, typ Expr
 		text       string // of typ, or of first if there is no typ
@@ -1350,6 +1380,9 @@ func (p *parser) parse(isType bool) Expr {
 	switch t := p.next(); t.kind {
 	case token.IDENT:
 		e = &Ident{At: t.pos, Name: t.lit}
+		if t.lit == "any" && p.anyValue {
+			e = &Ident{At: t.pos, Name: anyName}
+		}
 	case token.INT, token.SUB:
 		sign := ""
 		if t.kind == token.SUB {
@@ -1463,11 +1496,13 @@ func (p *parser) parse(isType bool) Expr {
 			return ft
 		}
 		e = &FuncLit{ft, p.block()}
-	default:
-		switch t.kind {
-		case token.INTERFACE:
-			fail(t.pos, "%s isn't supported in checked code yet. Put it in an ordinary func, and say what you believe about that: trusted func ...", t.kind)
+	case token.INTERFACE:
+		if p.want(token.LBRACE); p.peek().kind != token.RBRACE {
+			fail(t.pos, "give this interface a name first: pure type Name interface { ... }")
 		}
+		p.next()
+		e = &Ident{At: t.pos, Name: anyName}
+	default:
 		fail(t.pos, "expected an expression, found %s", t.kind)
 	}
 	for {
@@ -1475,6 +1510,17 @@ func (p *parser) parse(isType bool) Expr {
 		switch p.peek().kind {
 		case token.PERIOD:
 			p.next()
+			if at := p.peek().pos; p.got(token.LPAREN) {
+				a := &TypeAssert{X: e, At: at}
+				if !p.got(token.TYPE) {
+					back := p.inside(false)
+					a.Type = p.typ()
+					back()
+				}
+				p.want(token.RPAREN)
+				e = a
+				continue
+			}
 			f := p.want(token.IDENT)
 			e = &Sel{e, f.pos, f.lit}
 			continue

@@ -23,10 +23,14 @@ func (c Ctx) body(b *Block, want Value, ret func(Ctx, Expr) Term) Term {
 }
 
 func (c Ctx) stmts(list []Stmt, then func(Ctx) Term) Term {
+	c = c.settleGiven()
 	if len(list) == 0 {
 		return then(c)
 	}
 	if c.Owner {
+		if before := c.methodValues(list[0]); before != nil {
+			list = append(before, list...)
+		}
 		return c.orSplit(func(c Ctx) Term { return c.stmt(list, then) })
 	}
 	return c.stmt(list, then)
@@ -55,7 +59,11 @@ func (c Ctx) stmt(list []Stmt, then func(Ctx) Term) Term {
 		if s.X == nil {
 			return c.Return(c, nil)
 		}
-		return c.hoist(s.X, true, c.Return)
+		c.First = true
+		return c.hoist(s.X, true, func(c Ctx, x Expr) Term {
+			c.First = false
+			return c.Return(c, x)
+		})
 
 	case *Assign:
 		if s.Box {
@@ -174,7 +182,9 @@ func (c Ctx) stmt(list []Stmt, then func(Ctx) Term) Term {
 	case *If:
 		return c.block(prefix(s.Init), func(in Ctx) Term {
 			out := func(c2 Ctx) Term { return next(c2.leave(c)) }
+			in.First = true
 			return in.hoist(s.Cond, false, func(in Ctx, x Expr) Term {
+				in.First = false
 				cond := in.check(x, vBool)
 				cv := eval(in.Env, cond)
 				if b, ok := cv.(VVar); ok && !c.Pure {
@@ -263,6 +273,9 @@ func (c Ctx) block(list []Stmt, then func(Ctx) Term) Term {
 }
 
 func (c Ctx) assign(s *Assign, next func(Ctx) Term) Term {
+	if a, ok := s.Values[0].(*TypeAssert); ok && len(s.Values) == 1 && len(s.Names) == 2 {
+		return c.hoist(a.X, false, func(c Ctx, x Expr) Term { return c.commaType(s, &TypeAssert{x, a.At, a.Type}, next) })
+	}
 	if c.Owner && c.hoists(&Tuple{s.Values}) {
 		if len(s.Values) == 1 {
 			return c.hoist(s.Values[0], true, func(c Ctx, x Expr) Term {

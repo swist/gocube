@@ -16,7 +16,7 @@ type Term interface{}
 type (
 	TVar      struct{ Ix int }    // 0 is the innermost binder
 	TRef      struct{ Val Value } // a finished top-level declaration
-	TUniv     struct{ Level int } // any is level 0; its own type is level 1
+	TUniv     univ
 	TInterval struct{}            // Interval, the interval
 	TEnd      struct{ One bool }  // 0 or 1
 	TPi       struct {            // func(x Dom) Cod
@@ -102,7 +102,7 @@ type (
 type Value interface{}
 
 type (
-	VUniv     struct{ Level int }
+	VUniv     univ
 	VInterval struct{}
 	VEnd      struct{ One bool }
 	VPi       struct {
@@ -186,6 +186,8 @@ type Data struct {
 	// For a struct, which has one constructor. See struct.go.
 	Struct   bool
 	Names    []string // of its fields
+	Embedded []string // those that have the name of their type
+	Partial  bool     // it may have other fields too, see trust
 	Requires []Term   // conditions on its type parameters and fields
 	Mutex    string   // the field that is a sync.Mutex, if there is one
 	RW       bool     // whether that is a sync.RWMutex
@@ -253,7 +255,7 @@ func eval(env Env, t Term) Value {
 	case TRef:
 		return t.Val
 	case TUniv:
-		return VUniv{t.Level}
+		return VUniv(t)
 	case TInterval:
 		return VInterval{}
 	case TEnd:
@@ -496,6 +498,12 @@ func prim(op string, args ...Value) Value {
 				return x
 			}
 		}
+	}
+	if v := boundPrim(op, args); v != nil {
+		return v
+	}
+	if v := ifacePrim(op, args); v != nil {
+		return v
 	}
 	if v := mapPrim(op, args); v != nil {
 		return v
@@ -779,7 +787,7 @@ func equal(level int, a, b Value) bool {
 		return ok && a.Name == b.Name && equal(level, a.X, b.X)
 	case VUniv:
 		b, ok := b.(VUniv)
-		return ok && a.Level == b.Level
+		return ok && a == b
 	case VInterval:
 		_, ok := b.(VInterval)
 		return ok

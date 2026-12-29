@@ -159,9 +159,8 @@ func TestRealGoReject(t *testing.T) {
 		"wrong second result":    {`checked func G(n int) (int, int) ensures result2 == n { return n, 1 }`, "can't prove"},
 		"nothing new":            {`checked func F() { a := 1; a := 2 }`, ""},
 		"nothing new, a pointer": {`checked func F() { o, err := NewPage(1); if err != nil { return }; o.Add(Note{N: 1}); o, err := NewPage(2) }`, "no new variable"},
-		"method value":           {`checked func F(p *Page) requires reads(p) { f := p.Len }`, ""},
 		"unknown method":         {`checked func F(p *Page) requires reads(p) { p.Nope() }`, "Nope"},
-		"call that writes":       {`checked func G(p *Page) int preserves owns(p) { p.start = 1; return 1 }; checked func F(p *Page) int preserves owns(p) { return G(p) + 1 }`, "line of its own"},
+		"call that writes":       {`checked func G(p *Page) int preserves owns(p) { p.start = 1; return 1 }; checked func F(p *Page) int preserves owns(p) { return G(p) + p.start }`, "line of its own"},
 		"method without it":      {`checked func F(p *Page) int { return p.Len() }`, "reads(p)"},
 		"writes while reads":     {`checked func F(p *Page, n Note) error requires reads(p) { return p.Add(n) }`, "only read"},
 
@@ -310,7 +309,22 @@ func (p randomPrograms) run(t *testing.T, programs int) {
 	bodies, ends := make([]string, programs), make([]string, programs)
 	results := "(" + strings.Repeat("int, ", len(look)-1) + "int) "
 	check := func(body, end, ensures string) error {
-		_, _, err := process("t.cube", []byte(p.header+"checked func F() "+results+ensures+" { "+body+"return "+end+" }"))
+		src := []byte(p.header + "checked func F() " + results + ensures + " { " + body + "return " + end + " }")
+		if dir := os.Getenv("LAST"); dir != "" { // for a crash of the checker: the file is what it was at
+			f, err := os.CreateTemp(dir, "*.cube")
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.Write(src)
+			f.Close()
+			defer func() {
+				if r := recover(); r != nil {
+					panic(fmt.Sprint(f.Name(), ": ", r))
+				}
+				os.Remove(f.Name())
+			}()
+		}
+		_, _, err := process("t.cube", src)
 		return err
 	}
 	none := strings.Repeat("0, ", len(look)-1) + "0"

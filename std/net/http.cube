@@ -1,0 +1,46 @@
+package http
+
+import (
+	"io"
+	"net/http"
+)
+
+trusted type http.Header map[string][]string
+trusted type http.ResponseWriter interface {
+	Header() http.Header
+		requires reads(self)
+	Write(p []byte) (n int, err error)
+		preserves owns(self)
+		requires reads(p)
+		ensures 0 <= n && n <= len(p) && (n == len(p) || err != nil)
+	WriteHeader(statusCode int)
+		preserves owns(self)
+		requires 100 <= statusCode && statusCode <= 999
+}
+trusted type http.Request struct {
+	Method string
+	Host   string
+	Header http.Header
+	Body   io.ReadCloser
+}
+
+// A server calls ServeHTTP from many goroutines at once, each with its own w and r.
+trusted type http.Handler interface {
+	ServeHTTP(w http.ResponseWriter, r *http.Request)
+		requires w != nil && owns(w) && owns(r)
+}
+
+trusted const http.StatusOK = 200
+trusted const http.StatusBadRequest = 400
+trusted const http.StatusNotFound = 404
+trusted const http.StatusInternalServerError = 500
+
+trusted func http.Handle(pattern string, handler http.Handler)
+	requires pattern != "" && handler != nil
+trusted func http.Error(w http.ResponseWriter, error string, code int)
+	requires w != nil && 100 <= code && code <= 999
+	preserves owns(w)
+
+// It only comes back if something went wrong.
+trusted func http.ListenAndServe(addr string, handler http.Handler) error
+	ensures err != nil

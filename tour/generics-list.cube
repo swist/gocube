@@ -1,0 +1,13 @@
+//go:build ignore
+
+package main
+
+// List represents a singly-linked list that holds
+// values of any type.
+pure type List[T any] struct {
+	next *List[T]
+	val  T
+}
+
+checked func main() {
+}

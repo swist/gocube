@@ -50,7 +50,7 @@ func (c Ctx) arrayType(e *ArrayType) (Term, Value) {
 	if n < 0 {
 		fail(e.Len.Pos(), "the length of an array can't be negative")
 	}
-	return TPrim{Op: "array", Args: []Term{t, TLit{n}}}, VUniv{l}
+	return TPrim{Op: "array", Args: []Term{t, TLit{n}}}, VUniv{Level: l}
 }
 
 // wholeArray writes an array in a way that shows its length.
@@ -174,7 +174,7 @@ func (c Ctx) full(x *Elided, ty Value) Expr {
 		}
 		return c.fill(&MapLit{Type: &MapType{At: x.At}, Ty: ty, Keys: x.Keys, Vals: x.Vals})
 	}
-	s := &StructLit{Type: &Known{x.At, ty, VUniv{0}}, Values: x.Vals, End: x.End}
+	s := &StructLit{Type: &Known{x.At, ty, VUniv{Level: 0}}, Values: x.Vals, End: x.End}
 	for _, k := range x.Keys {
 		id, ok := k.(*Ident)
 		if !ok {
@@ -334,7 +334,7 @@ func (c Ctx) goEqual(ty Value, l, r Term) Term {
 		return nil
 	}
 	d, ok := ty.(VData)
-	if !ok || !d.D.Struct {
+	if !ok || !d.D.Struct || d.D.Partial {
 		return nil
 	}
 	var all Term = TLit{true}

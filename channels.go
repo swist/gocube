@@ -160,7 +160,7 @@ func (c Ctx) chanType(e *ChanType) (Term, Value) {
 	if l > 0 || !smallType(eval(c.Env, t)) {
 		fail(e.Elem.Pos(), "a channel can only carry an ordinary type")
 	}
-	return TPrim{Op: e.Op, Args: []Term{t}}, VUniv{0}
+	return TPrim{Op: e.Op, Args: []Term{t}}, VUniv{Level: 0}
 }
 
 // makesChan recognises make(chan T), and gives its type.

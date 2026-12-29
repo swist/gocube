@@ -223,8 +223,8 @@ func (c Ctx) conversion(e *Call) (Term, Value) {
 		t := c.check(e.Args[i], want)
 		return t, eval(c.Env, t)
 	}
-	a, av := arg(0, VUniv{0})
-	b, bv := arg(1, VUniv{0})
+	a, av := arg(0, VUniv{Level: 0})
+	b, bv := arg(1, VUniv{Level: 0})
 	to := func(x, y Value) Value { return VPi{"x", x, func(Value) Value { return y }} }
 	there, tv := arg(2, to(av, bv))
 	back, kv := arg(3, to(bv, av))
@@ -233,7 +233,7 @@ func (c Ctx) conversion(e *Call) (Term, Value) {
 	}
 	thereBack, _ := arg(4, undo(av, tv, kv))
 	backThere, _ := arg(5, undo(bv, kv, tv))
-	return TConvPath{TConv{nil, a, b, there, back, thereBack, backThere}}, VPath{VUniv{0}, av, bv}
+	return TConvPath{TConv{nil, a, b, there, back, thereBack, backThere}}, VPath{VUniv{Level: 0}, av, bv}
 }
 
 // TConvPath is the whole path. The Dim in it isn't used.

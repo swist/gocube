@@ -1,0 +1,37 @@
+package image
+
+import (
+	"image"
+	"image/color"
+)
+
+trusted type image.Point struct {
+	X, Y int
+}
+trusted type image.Rectangle struct {
+	Min, Max image.Point
+}
+trusted pure func image.Rect(x0, y0, x1, y1 int) image.Rectangle
+	ensures result.Min.X <= result.Max.X && result.Min.Y <= result.Max.Y
+	ensures x0 > x1 || result.Min.X == x0 && result.Max.X == x1
+	ensures y0 > y1 || result.Min.Y == y0 && result.Max.Y == y1
+trusted type image.Image interface {
+	ColorModel() color.Model
+	Bounds() image.Rectangle
+	At(x, y int) color.Color
+}
+trusted type image.RGBA
+trusted func image.NewRGBA(r image.Rectangle) *image.RGBA
+	requires r.Min.X <= r.Max.X && r.Min.Y <= r.Max.Y
+	ensures owns(result)
+trusted func (p *image.RGBA) ColorModel() color.Model
+	requires reads(p)
+	ensures result != nil
+trusted func (p *image.RGBA) Bounds() image.Rectangle
+	requires reads(p)
+trusted func (p *image.RGBA) At(x, y int) color.Color
+	requires reads(p)
+	ensures result != nil
+trusted func (p *image.RGBA) Set(x, y int, c color.Color)
+	preserves owns(p)
+	requires c != nil

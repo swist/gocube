@@ -1,6 +1,11 @@
 package strings
 
-import "strings"
+import (
+	"io"
+	"strings"
+)
+
+var _ = io.EOF
 
 trusted pure func strings.Contains(s, substr string) bool
 trusted pure func strings.HasPrefix(s, prefix string) bool
@@ -32,3 +37,36 @@ trusted func strings.SplitN(s, sep string, n int) []string
 	ensures sep == "" || n == 0 || len(result) >= 1
 trusted func strings.Join(elems []string, sep string) string
 	requires reads(elems)
+
+trusted type strings.Reader
+trusted func strings.NewReader(s string) *strings.Reader
+	ensures owns(result) && (*result).Len() == len(s)
+trusted pure func (r strings.Reader) Len() int
+	ensures 0 <= result
+trusted func (r *strings.Reader) Read(b []byte) (n int, err error)
+	preserves owns(r) && owns(b)
+	ensures 0 <= n && n <= len(b) && r.Len() == old(r.Len()) - n
+	ensures err == nil || err == io.EOF && n == 0
+	ensures err != nil || n > 0 || len(b) == 0
+
+trusted type strings.Builder
+trusted func (b *strings.Builder) Write(p []byte) (int, error)
+	preserves owns(b)
+	requires reads(p)
+	ensures result == len(p) && err == nil
+trusted func (b *strings.Builder) WriteString(s string) (int, error)
+	preserves owns(b)
+	ensures err == nil
+trusted func (b *strings.Builder) WriteByte(c byte) error
+	preserves owns(b)
+	ensures err == nil
+trusted func (b *strings.Builder) WriteRune(r rune) (int, error)
+	preserves owns(b)
+	ensures err == nil
+trusted func (b *strings.Builder) Reset()
+	preserves owns(b)
+trusted func (b *strings.Builder) Len() int
+	requires reads(b)
+	ensures 0 <= result
+trusted func (b *strings.Builder) String() string
+	requires reads(b)

@@ -23,6 +23,8 @@ import (
 type Field struct {
 	At       token.Pos
 	Name     string
+	Text     string // the Go for its type
+	Embedded bool
 	Proof    bool
 	X        Expr // its type in a bundle, or its value in a value
 	From, To int  // the tokens of X
@@ -45,13 +47,16 @@ func newChecker() *Checker {
 
 func (p *parser) bundle(d *Decl) token.Pos {
 	d.Kind = "bundle"
+	defer p.anyIsValue(true)()
 	end := p.fields(d, token.SEMICOLON, func(f *Field) {
 		if t := p.peek(); t.kind == token.IDENT && t.lit == "proof" {
 			// proof[A any](x A) B has the type func[A any](x A) B.
 			f.Proof = true
 			p.toks[p.i].kind = token.FUNC
 		}
+		at := p.i
 		f.X = p.typ()
+		f.Text = p.between(at)
 		p.got(token.STRING) // a tag
 	})
 	from := p.i
@@ -64,6 +69,7 @@ func (p *parser) bundle(d *Decl) token.Pos {
 		}
 		p.erase = append(p.erase, span{from: p.file.Offset(p.toks[from-1].pos) + 1, to: p.file.Offset(end) + size})
 	}
+	d.Last = p.i - 1
 	p.endDecl()
 	return end
 }
@@ -91,7 +97,14 @@ func (p *parser) fields(d *Decl, sep token.Token, rest func(*Field)) token.Pos {
 	seen := map[string]bool{}
 	for p.peek().kind != token.RBRACE {
 		var group []Field // X, Y int
-		for {
+		embedded := ""
+		if sep == token.SEMICOLON {
+			embedded = p.embeds()
+		}
+		if embedded != "" {
+			group = append(group, Field{At: p.peek().pos, Name: embedded, Embedded: true})
+		}
+		for embedded == "" {
 			id := p.want(token.IDENT)
 			if seen[id.lit] {
 				fail(id.pos, "%s is there twice", id.lit)
@@ -105,7 +118,7 @@ func (p *parser) fields(d *Decl, sep token.Token, rest func(*Field)) token.Pos {
 		f := group[len(group)-1]
 		rest(&f)
 		for _, g := range group {
-			g.Proof, g.X, g.From, g.To = f.Proof, f.X, f.From, f.To
+			g.Proof, g.X, g.From, g.To, g.Text = f.Proof, f.X, f.From, f.To, f.Text
 			d.Fields = append(d.Fields, g)
 		}
 		if !p.got(sep) {
@@ -152,7 +165,7 @@ func (ck *Checker) bundle(d *Decl) {
 		}
 		b.Level = level
 		ck.Bundles[d.Name] = b
-		typ, val = TUniv{level}, TPrim{Op: "type " + d.Name, Args: vars}
+		typ, val = TUniv{Level: level}, TPrim{Op: "type " + d.Name, Args: vars}
 	} else {
 		typ, val = c.value(d)
 	}
@@ -222,12 +235,13 @@ func (c Ctx) field(e *Sel) (Term, Value) {
 	if q := c.qualified(e); q != nil {
 		return c.infer(q)
 	}
+	c.promote(e)
 	if id, ok := e.X.(*Ident); ok && id.Name == "sync" && c.lookup("sync") < 0 {
 		if e.Name != "Mutex" && e.Name != "RWMutex" {
 			fail(e.At, "sync.%s isn't supported here", e.Name)
 		}
 		c.Sync = true
-		return TPrim{Op: "sync." + e.Name}, VUniv{0}
+		return TPrim{Op: "sync." + e.Name}, VUniv{Level: 0}
 	}
 	x, ty := c.peek(e.X)
 	if data, ok := ty.(VData); ok && data.D.Struct {
