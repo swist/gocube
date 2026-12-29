@@ -23,7 +23,7 @@ proof Stay[A any](x A) Path(A, x, x) { return func(i Interval) A { return x } }
 `
 
 func TestLessons(t *testing.T) {
-	for _, name := range []string{"lesson1.cube", "lesson2.cube", "lesson3.cube", "lesson4.cube", "lesson5.cube", "lesson6.cube", "lesson9.cube", "lesson10.cube", "lesson11.cube", "lesson12.cube", "lesson15.cube", "lesson16.cube", "lesson17.cube", "lesson18.cube", "lesson19.cube", "lesson20.cube", "lesson21.cube"} {
+	for _, name := range []string{"lesson1.cube", "lesson2.cube", "lesson3.cube", "lesson4.cube", "lesson5.cube", "lesson6.cube", "lesson9.cube", "lesson10.cube", "lesson11.cube", "lesson12.cube", "lesson15.cube", "lesson16.cube", "lesson17.cube", "lesson18.cube", "lesson19.cube", "lesson20.cube", "lesson21.cube", "lesson29.cube", "lesson29-hosts.cube"} {
 		t.Run(name, func(t *testing.T) { testLesson(t, name) })
 	}
 }

@@ -466,6 +466,12 @@ func prim(op string, args ...Value) Value {
 		}
 		return VPrim{Op: op, Args: args}
 	}
+	if op == "logic" { // ByLogic(b, ...), a path from b to true
+		if l, ok := args[0].(VLit); !ok || l.V != true {
+			return VPrim{Op: op, Args: args}
+		}
+		return VLam{"i", func(Value) Value { return VLit{true} }}
+	}
 	if v := copyPrim(op, args); v != nil {
 		return v
 	}

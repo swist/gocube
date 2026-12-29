@@ -204,6 +204,9 @@ func (c Ctx) structLit(e *StructLit) (Term, Value) {
 		}
 		return c.quote(c.zero(p)), p
 	}
+	if want := eval(c.Env, t); c.isBundle(want) {
+		return c.bundleLit(e, want), want
+	}
 	data, ok := eval(c.Env, t).(VData)
 	if !ok || !data.D.Struct {
 		fail(e.Pos(), "this isn't a struct declared above with pure type")
