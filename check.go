@@ -108,6 +108,7 @@ type Checker struct {
 	Frozen    []cell                // and what they point to
 	Changing  []global              // the variables that do change, see globals.go
 	Everybody []share               // and those that everybody may lock
+	Decls     []*Decl               // all of them
 }
 
 type Ctx struct {

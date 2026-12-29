@@ -144,13 +144,24 @@ How checked code deals with memory that changes. Lessons 10 to 17 work today. **
 - **Reading a flag gives something unknown each time**, instead of a rule about when `Parse` runs.
 - **Which fields of a mutex's struct are steady is worked out**, from all writes in the package. It could be a word on the field, but there's nothing to choose.
 
+## Choices made for controllers that get there
+
+- **No temporal logic.** Anvil proves its claim about all behaviours of a state machine, and most of its proof is about how a run goes on from one step to the next. Here the claim is split into two that are each about one run, and the text of `Reconcile` is that run. That's possible because a `Reconcile` keeps nothing. A controller that remembers something between two runs, and depends on it, doesn't fit.
+- **The two checks start differently.** A good run starts from one state of the cluster and changes it. Any run knows no state at all, and each write is compared with a state that nobody knows anything about, except through a version.
+- **What a controller never does is a fact.** The checker keeps a list of what it writes to each kind. If the second check finds something that isn't on it, it starts again. That's how it knows that the status of a child stops changing.
+- **Helpers are looked at where they're called**, instead of saying in a contract what they do to the cluster. That costs time in the checker, and nothing in the source.
+- **`Cluster` is yours**, and not a type with everything in it. So the match can only talk about kinds that you named, and that's also the list of what has to wake the controller.
+- **An object from the server is a deep copy.** What its pointers point to is equal, and the pointers themselves never are.
+
 ## Later
+
+**Children in a loop.** One object for each item of a list needs an invariant that says which of them are done already.
 
 **What a channel says about all its values.** The count is there now. The next step is which values they are, for example all of `nums`, in any order. Also a `done` channel that gives memory back when it is closed.
 
 **A `WaitGroup` that is passed on**, and one goroutine per element. The first needs a contract for what a group still owes, and the second needs to split a slice.
 
-**More about controllers.** That each item from a queue gets its `Done`, that a finalizer stays until the cleanup worked, and that a second reconcile changes nothing.
+**More about controllers.** That each item from a queue gets its `Done`, that a finalizer stays until the cleanup worked, and that a second reconcile writes nothing.
 
 **More about mutexes.** Two locks of the same type at once need an order. Also how a shared value changes over time, such as a counter that only goes up.
 
@@ -160,6 +171,7 @@ How checked code deals with memory that changes. Lessons 10 to 17 work today. **
 
 ## What others do
 
+- **[Anvil](https://github.com/anvil-verifier/anvil)** proves that controllers in Rust reach what they are for, with Verus. It has a model of the whole cluster, with the scheduler of all controllers in it, so it can also say what two controllers do to each other. Its controllers are written as state machines for its own framework, where one step does one request.
 - **[Gobra](https://viperproject.github.io/gobra-book/02/permission-write.html)** (ETH) checks Go with contracts in comments. `acc(p)` is our `owns(p)`, and it has `old` and `preserves`. [Reading](https://viperproject.github.io/gobra-book/02/fractional-permissions.html) uses fractions: `acc(p, 1/2)` can be split further, and a caller who keeps some of it knows that the value stays. For step 1 a loan does the same with less to write. [Slices](https://viperproject.github.io/gobra-book/slices.html) have a permission per element, and overlapping ones need an extra hint. [`go`](https://viperproject.github.io/gobra-book/05/goroutine.html) takes the precondition and gives nothing back, and a wait group [moves permissions](https://link.springer.com/chapter/10.1007/978-3-030-81685-8_17) back to whoever waits.
 - **[Goose](https://tchajed.github.io/sys-verif-fa25/notes/ownership.html)** (MIT) translates Go to a language inside a proof assistant, where you prove things by hand in Iris. A struct splits into its fields there, which is what mutexes need here. It also treats a slice's spare capacity as separate memory, because `append` may write to it.
 - **[Iris](https://6826.csail.mit.edu/2020/lec/l16-iris.md)** is the logic under Goose. A lock there gives you what it guards, and wants it back when you unlock. As there, ownership here is a separate kind of statement, and ordinary facts are the special case that can be copied.

@@ -74,6 +74,7 @@ func TestBasics(t *testing.T) {
 		"defer anything":    `checked func F() { defer fmt.Println("done"); for i := 0; i < 10; i++ { defer fmt.Println(i) } }`,
 		"defer changes it":  `checked func F(n int) (r int, err error) ensures r == n + 1 && err == ErrNo { defer func() { r++; if err == nil { err = ErrNo } }(); return n, nil }`,
 		"defer in order":    `checked func F(p *Point) preserves owns(p) ensures p.X == 2 { defer func() { p.X = 2 }(); defer func() { p.X = 1 }() }`,
+		"defer changes one": `checked func F(n int) (_, r int) ensures r == 6 { defer func() { r++ }(); return n, 5 }`,
 		"defer sees later":  `checked func F() (r int) ensures r == 5 { x := 1; defer func() { r = x }(); { x := 3; _ = x }; x = 5; return 0 }`,
 		"defer a method":    `checked func (p *Point) Reset() preserves owns(p) ensures p.X == 0 { p.X = 0 }; checked func F(p *Point) preserves owns(p) ensures p.X == 0 { defer p.Reset(); p.X = 4 }`,
 		"package variables": `checked func F() int ensures result == 5 { assert len(Primes) == 3 && Origin.X == 0 && One == (Point{1, 1}); assert ErrNo != nil && ErrNo.Error() == "no" && !ready; return Primes[2] }`,

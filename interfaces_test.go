@@ -215,10 +215,10 @@ func TestFrozen(t *testing.T) {
 		}
 	}
 	for _, c := range [][2]string{
-		{`checked func F(t *Tree) int requires frozen(t) { return t.Left.Value }`, `can't prove that *t.Left may be read here`},
+		{`checked func F(t *Tree) int requires frozen(t) { return t.Left.Value }`, `need  *t.Left != nil`},
 		{`checked func F(t *Tree) requires frozen(t) { t.Value = 1 }`, `can't write to t any more: it's frozen, so others may look a`},
-		{`checked func F(t *Tree) requires frozen(t) { if t.Left != nil { t.Left.Value = 1 } }`, `can't prove that *t.Left may be written to here`},
-		{`checked func F(t *Tree) preserves owns(t) { if t.Left != nil { t.Left.Value = 1 } }`, `can't write to t.Left any more: it's frozen, so others may l`},
+		{`checked func F(t *Tree) requires frozen(t) { if t.Left != nil { t.Left.Value = 1 } }`, `can't write through *t.Left, because it's from a field that says frozen(...)`},
+		{`checked func F(t *Tree) preserves owns(t) { if t.Left != nil { t.Left.Value = 1 } }`, `can't write through t.Left, because it's from a field that says frozen(...)`},
 		{`checked func F(t *Tree) requires owns(t) ensures frozen(t) { }; checked func G() { t := &Tree{nil, 1, nil}; F(t); t.Value = 2 }`, `can't write to t any more: it's frozen, so others may look a`},
 		{`checked func F(t *Tree) requires t == nil || frozen(t) { fmt.Println(t.Value) }`, `can't prove that t may be read here`},
 		{`pure type L struct { next *L } requires next == nil || owns(next)`, `a L that owns another one, which owns another one, isn't sup`},

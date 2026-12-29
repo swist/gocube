@@ -2,10 +2,13 @@ package client
 
 import (
 	"context"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
+
+var _ = apierrors.IsNotFound
 
 trusted type client.Object interface {
 	metav1.Object
@@ -67,6 +70,8 @@ trusted type client.Client interface {
 trusted pure func client.IgnoreNotFound(err error) error
 	ensures err != nil || result == nil
 	ensures result == nil || result == err
+	ensures result == nil || !apierrors.IsNotFound(err)
+	ensures result != nil || err == nil || apierrors.IsNotFound(err)
 trusted pure func client.IgnoreAlreadyExists(err error) error
 	ensures err != nil || result == nil
 	ensures result == nil || result == err
