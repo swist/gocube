@@ -1,0 +1,21 @@
+package flag
+
+import (
+	"flag"
+	"time"
+)
+
+// flag.Parse writes to p, so from here on nobody knows what is there.
+trusted func flag.StringVar(p *string, name string, value string, usage string)
+	requires owns(p)
+	ensures volatile(p)
+trusted func flag.BoolVar(p *bool, name string, value bool, usage string)
+	requires owns(p)
+	ensures volatile(p)
+trusted func flag.IntVar(p *int, name string, value int, usage string)
+	requires owns(p)
+	ensures volatile(p)
+trusted func flag.DurationVar(p *time.Duration, name string, value time.Duration, usage string)
+	requires owns(p)
+	ensures volatile(p)
+trusted func flag.Parse()

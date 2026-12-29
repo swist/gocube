@@ -118,6 +118,29 @@ type cell struct {
 	Back     bool        // a receiving end that goroutines had, and we waited for them
 	Frozen   bool        // nobody ever writes to it again
 	FrozenAt token.Pos   // since then, if that was in this func
+	InField  bool        // and that was by a field that says frozen
+	Volatile bool        // a call can write to it that doesn't say so, see steady in std/flag.cube
+}
+
+const whyVolatile = "calls such as flag.Parse can write to it, whoever has it. Copy it to a new variable after that, and use the copy"
+
+// onlyTrusted refuses volatile(p) in all other places.
+func onlyTrusted(d *Decl) {
+	for i, es := range [][]Expr{d.Requires, d.Ensures} {
+		for _, e := range es {
+			visit(e, func(n any) {
+				if call, ok := n.(*Call); ok && isIdent(call.Fn, "volatile") && (i == 0 || d.Kind != "trusted" || d.Pure) {
+					fail(call.Pos(), "volatile only works in the ensures of a trusted func")
+				}
+			})
+		}
+	}
+}
+
+// isScalar reports whether a type is a number, a string or a bool.
+func isScalar(ty Value) bool {
+	p, ok := ty.(VPrim)
+	return ok && (isNum(p) || p.Op == "string" || p.Op == "bool")
 }
 
 // gone says who took a pointer, for error messages.
@@ -163,12 +186,12 @@ var done Term = TLit{true}
 
 func isPointer(ty Value) bool {
 	p, ok := ty.(VPrim)
-	return ok && p.Op == "*"
+	return ok && (p.Op == "*" || p.Op == fixedPtr)
 }
 
 // null is nil, as a value of the type ty.
 func null(ty Value) Value {
-	if p, ok := ty.(VPrim); ok && p.Op == "*" {
+	if p, ok := ty.(VPrim); ok && isPointer(p) {
 		return prim("nil", p.Args[0])
 	} else if isIface(ty) { // the same in all of them
 		return prim("nil", vAny)
@@ -187,9 +210,14 @@ func (ck *Checker) checked(d *Decl, c Ctx, doms []Term, kinds []kind) {
 			fail(d.TParams[i].Type.Pos(), "a checked func can only have ordinary types in [ ] for now")
 		}
 	}
-	for _, n := range []string{"owns", "reads", "calls", "sends", "receives", "shared", "frozen", "old", "owed", "coming", "drained", "arrives", "ends", "ended"} {
+	for _, n := range []string{"owns", "reads", "calls", "keeps", "sends", "receives", "shared", "frozen", "volatile", "old", "owed", "coming", "drained", "arrives", "ends", "ended"} {
 		if ck.Globals[n] != nil {
 			fail(d.At, "%s is declared in this package, so contracts can't use its usual meaning", n)
+		}
+	}
+	for _, p := range d.Params {
+		if k := keepsOf(d, p.Name); k != nil && d.Body != nil {
+			fail(k.Pos(), "keeps is only for trusted funcs for now")
 		}
 	}
 	names := resultNames(d)
@@ -502,7 +530,7 @@ func owning(es []Expr) bool {
 				return
 			}
 			id, ok := call.Fn.(*Ident)
-			found = found || ok && (id.Name == "owns" || id.Name == "reads" || id.Name == "sends" || id.Name == "receives" || id.Name == "shared" || id.Name == "frozen")
+			found = found || ok && (id.Name == "owns" || id.Name == "reads" || id.Name == "sends" || id.Name == "receives" || id.Name == "shared" || id.Name == "frozen" || id.Name == "volatile")
 		})
 	}
 	return found
@@ -547,6 +575,12 @@ func (c Ctx) claim(e Expr) claim {
 		return claim{}
 	}
 	id, ok := call.Fn.(*Ident)
+	if ok && id.Name == "keeps" && c.lookup("keeps") < 0 {
+		if len(call.Args) != 2 || asLit(call.Args[1]) == nil {
+			fail(id.At, "keeps needs a func, and one that says what its arguments are like, as in keeps(f, func(n int) bool { return 0 <= n })")
+		}
+		return claim{kind: "slice"}
+	}
 	if ok && id.Name == "calls" && c.lookup("calls") < 0 {
 		if len(call.Args) == 0 {
 			fail(id.At, "calls needs a func, as in calls(f)")
@@ -556,7 +590,7 @@ func (c Ctx) claim(e Expr) claim {
 		}
 		return claim{kind: "slice"} // see runArgs
 	}
-	if !ok || id.Name != "owns" && id.Name != "reads" && id.Name != "frozen" && id.Name != "sends" && id.Name != "receives" && id.Name != "shared" || c.lookup(id.Name) >= 0 {
+	if !ok || id.Name != "owns" && id.Name != "reads" && id.Name != "frozen" && id.Name != "sends" && id.Name != "receives" && id.Name != "shared" && id.Name != "volatile" || c.lookup(id.Name) >= 0 {
 		return claim{}
 	}
 	if len(call.Args) != 1 {
@@ -602,6 +636,12 @@ func (c Ctx) claim(e Expr) claim {
 	if isChan(ty) && id.Name == "reads" {
 		fail(id.At, "for sending, use sends. For receiving, use receives, if it matters how many come")
 	}
+	if isFixed(ty) {
+		if id.Name == "owns" {
+			fail(call.Args[0].Pos(), "nobody can own this, because it's from a field that says frozen(...)")
+		}
+		return claim{kind: "slice"}
+	}
 	if isIface(ty) {
 		return c.claimIface(id, call.Args[0], eval(c.Env, t), ty)
 	}
@@ -611,6 +651,15 @@ func (c Ctx) claim(e Expr) claim {
 	elem := ty.(VPrim).Args[0]
 	if id.Name == "shared" && !hasMutex(elem) {
 		fail(call.Args[0].Pos(), "shared needs a pointer to a struct with a sync.Mutex, but this has type %s", c.show(ty))
+	}
+	if c.forEverybody(elem) {
+		if id.Name == "owns" {
+			fail(call.Args[0].Pos(), "%s can be used by several goroutines at once, so nobody owns it", c.show(eval(c.Env, t)))
+		}
+		return claim{kind: "slice"}
+	}
+	if id.Name == "volatile" && !isScalar(elem) {
+		fail(call.Args[0].Pos(), "volatile only works for a pointer to a number, a string or a bool, and this has type %s", c.show(ty))
 	}
 	return claim{kind: id.Name, x: call.Args[0], ptr: eval(c.Env, t), elem: elem, null: null(ty)}
 }
@@ -645,9 +694,17 @@ func (c Ctx) giveSome(es []Expr, from string, skip func(int) bool) Ctx {
 			c = c.assume(either(unless, negate(prim("same", k.ptr, k.null))), true)
 			continue
 		}
+		if k.kind == "volatile" {
+			c = c.hold(cell{Ptr: k.ptr, Val: prim("volatile", k.ptr, VLit{int64(0)}), Type: k.elem, Read: true, Volatile: true, Unless: unless})
+			c = c.assume(either(unless, negate(prim("same", k.ptr, k.null))), true)
+			continue
+		}
 		if k.kind == "frozen" {
 			c = c.hold(cell{Ptr: k.ptr, Val: frozenValue(k.ptr), Type: k.elem, Read: true, Frozen: true, Unless: unless})
 			c = c.assume(either(unless, negate(prim("same", k.ptr, k.null))), true)
+			if r := inRange(k.elem, frozenValue(k.ptr)); r != nil {
+				c = c.assume(either(unless, r), true)
+			}
 			continue
 		}
 		if equal(c.level(), k.elem, inside) {
@@ -887,6 +944,12 @@ func (c Ctx) hold(m cell) Ctx {
 		c.Cells++
 		m.ID = c.Cells
 	}
+	if d, ok := m.Type.(VData); ok {
+		for _, i := range d.D.Steady {
+			at := func(v Value) Value { return structField(d.D, d.Args, i, v) }
+			c = c.assume(either(m.Unless, sameKey(eval(d.Args, d.D.Cons[0].Fields[i]), at(m.Val), at(frozenValue(m.Ptr)))), true)
+		}
+	}
 	n := len(c.Held)
 	c.Held = append(c.Held[:n:n], m)
 	return c
@@ -957,6 +1020,12 @@ func (c Ctx) takeSome(es []Expr, at token.Pos, what, who string, seen []cell, fa
 			continue
 		}
 		if k.kind == "frozen" { // if it's ours, that ends here
+			if from.proves(VLit{false}) {
+				continue // never here
+			}
+			if from.proves(prim("same", k.ptr, k.null)) {
+				fail(at, "can't prove %s: frozen(%s)\n    this pointer is nil here", what, c.show(k.ptr))
+			}
 			f := from.freeze(at, k.ptr, k.elem, "something that nobody ever writes to again")
 			rest = f.Held
 			i := f.find(k.ptr)
@@ -992,6 +1061,9 @@ func (c Ctx) takeSome(es []Expr, at token.Pos, what, who string, seen []cell, fa
 		}
 		from.isThere(at, rest[i], text)
 		m := rest[i]
+		if m.Volatile {
+			fail(at, "can't prove %s\n    %s", text, whyVolatile)
+		}
 		if equal(c.level(), m.Type, funcLent) {
 			fail(at, "can't prove %s\n    the caller only lent this func, because the contract says calls(...), so it can't be kept", text)
 		}
@@ -1185,6 +1257,12 @@ func (c Ctx) load(x Expr, p, ty Value) (Term, Value) {
 	if !c.Owner {
 		fail(x.Pos(), "only a checked func can look through a pointer. What is there can change, and here the answer must always be the same")
 	}
+	if c.forEverybody(ty.(VPrim).Args[0]) {
+		fail(x.Pos(), "%s can be used by several goroutines at once, so a copy of what it points to could be half written", c.show(p))
+	}
+	if isFixed(ty) {
+		return c.quote(c.readFixed(x.Pos(), p, ty)), ty.(VPrim).Args[0]
+	}
 	c = c.uncover(p)
 	i := c.find(p)
 	what := "that " + c.show(p) + " may be read here"
@@ -1196,6 +1274,12 @@ func (c Ctx) load(x Expr, p, ty Value) (Term, Value) {
 	}
 	c.isThere(x.Pos(), c.Held[i], what)
 	c.used(c.Held[i], false)
+	if c.Held[i].Volatile {
+		if c.Spec {
+			fail(x.Pos(), "a contract can't say what is in %s: %s", c.show(p), whyVolatile)
+		}
+		return c.quote(prim("volatile", c.Held[i].Val, VLit{int64(x.Pos())})), ty.(VPrim).Args[0] // no other place reads the same
+	}
 	return c.quote(c.Held[i].Val), ty.(VPrim).Args[0]
 }
 
@@ -1306,7 +1390,7 @@ func (c Ctx) effectful(e Expr) bool {
 // effect runs e, and then the rest with its value. want is the type that is
 // needed, or nil.
 func (c Ctx) effect(e Expr, want Value, then func(Ctx, Term, Value) Term) Term {
-	if want != nil && isIface(want) && c.Owner && c.effectful(e) {
+	if want != nil && (isIface(want) || isFixed(want)) && c.Owner && c.effectful(e) {
 		return c.effect(e, nil, func(c Ctx, t Term, ty Value) Term { return then(c, c.fitTo(e, t, ty, want), want) })
 	}
 	fits := func(ty Value) {
@@ -1328,6 +1412,9 @@ func (c Ctx) effect(e Expr, want Value, then func(Ctx, Term, Value) Term) Term {
 	}
 	if a, ok := e.(*TypeAssert); ok && c.Owner {
 		c, v, ty := c.asserted(a)
+		if want != nil && isFixed(ty) {
+			return then(c, c.fitTo(e, c.quote(v), ty, want), want)
+		}
 		fits(ty)
 		return then(c, c.quote(v), ty)
 	}
@@ -1388,8 +1475,25 @@ func (c Ctx) unlikeHeld(p, ty, elem Value) Ctx {
 	return out
 }
 
+// later makes sure that nothing that was read from volatile memory before is what one reads now.
+// Each place in the code that reads has its own answer already. But a call can run the same
+// place again.
+func (c Ctx) later() Ctx {
+	if !slices.ContainsFunc(c.Held, func(m cell) bool { return m.Volatile }) {
+		return c
+	}
+	c.Held = append([]cell(nil), c.Held...)
+	for i, m := range c.Held {
+		if m.Volatile {
+			c.Held[i].Val = prim("volatile", m.Ptr, VLit{m.Val.(VPrim).Args[1].(VLit).V.(int64) + 1})
+		}
+	}
+	return c
+}
+
 // effects runs a call that can have any number of results. Their types are in Last.
 func (c Ctx) effects(e Expr, want []Value, then func(Ctx, []Value) Term) Term {
+	c = c.later()
 	if k := c.localCall(e); k != nil {
 		return c.callLocal(k, e.(*Call), func(c Ctx, vals []Value) Term {
 			return then(c, c.fitResults(e, vals, want, k.results))
@@ -1794,7 +1898,7 @@ func (c Ctx) store(s *Store, next func(Ctx) Term) Term {
 	return c.hoist(s.Value, true, func(c Ctx, value Expr) Term {
 		c.mayWrite(s.Place)
 		want := c.typeOf(s.Place)
-		if g, _, _ := c.callee(value); g != nil && throughMemory(s.Place) {
+		if g, _, _ := c.callee(value); g != nil && g.changes() && throughMemory(s.Place) {
 			fail(value.Pos(), "this call could change where the result goes, so give it a line of its own first")
 		}
 		if f, ok := s.Place.(*Sel); ok && lends(want) && c.Grows[f.Name] && appended(value) == nil && !c.handedOver(value) {
@@ -1873,6 +1977,9 @@ func (c Ctx) mayWrite(place Expr) {
 		return
 	}
 	t, ty := c.peek(x)
+	if isFixed(ty) {
+		c.noFixedWrite(x.Pos(), eval(c.Env, t))
+	}
 	if !isPointer(ty) {
 		c.mayWrite(x)
 	} else if v := c.pointedAt(eval(c.Env, t)); v != nil && c.find(v.ptr) < 0 {
@@ -1895,6 +2002,9 @@ func (c Ctx) owned(x Expr, p, elem Value) int {
 	c.isThere(x.Pos(), c.Held[i], what)
 	if c.Held[i].Frozen {
 		fail(x.Pos(), "can't write to %s any more: %s", c.show(p), c.whyFrozen(c.Held[i]))
+	}
+	if c.Held[i].Volatile {
+		fail(x.Pos(), "can't write to %s any more: %s", c.show(p), whyVolatile)
 	}
 	if c.Held[i].Read {
 		if top := c.whole(c.Held[i]); top.Locked.IsValid() {

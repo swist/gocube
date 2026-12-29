@@ -1,0 +1,163 @@
+package v1
+
+// Written by controllers/gen.
+
+import (
+	"context"
+	appsv1 "k8s.io/api/apps/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/watch"
+	v1 "k8s.io/client-go/kubernetes/typed/apps/v1"
+)
+
+trusted type v1.ControllerRevisionInterface interface {
+	Create(ctx context.Context, controllerRevision *appsv1.ControllerRevision, opts metav1.CreateOptions) (*appsv1.ControllerRevision, error)
+		requires reads(controllerRevision)
+		ensures err != nil || owns(result)
+	Delete(ctx context.Context, name string, opts metav1.DeleteOptions) error
+	DeleteCollection(ctx context.Context, opts metav1.DeleteOptions, listOpts metav1.ListOptions) error
+	Get(ctx context.Context, name string, opts metav1.GetOptions) (*appsv1.ControllerRevision, error)
+		ensures err != nil || owns(result)
+	List(ctx context.Context, opts metav1.ListOptions) (*appsv1.ControllerRevisionList, error)
+		ensures err != nil || owns(result)
+	Patch(ctx context.Context, name string, pt types.PatchType, data []byte, opts metav1.PatchOptions, subresources ...string) (result *appsv1.ControllerRevision, err error)
+		requires reads(data)
+		ensures err != nil || owns(result)
+	Update(ctx context.Context, controllerRevision *appsv1.ControllerRevision, opts metav1.UpdateOptions) (*appsv1.ControllerRevision, error)
+		requires reads(controllerRevision)
+		ensures err != nil || owns(result)
+	Watch(ctx context.Context, opts metav1.ListOptions) (watch.Interface, error)
+		ensures err != nil || result != nil
+	...
+}
+
+trusted type v1.ControllerRevisionsGetter interface {
+	ControllerRevisions(namespace string) v1.ControllerRevisionInterface
+		ensures result != nil
+}
+
+trusted type v1.DaemonSetInterface interface {
+	Create(ctx context.Context, daemonSet *appsv1.DaemonSet, opts metav1.CreateOptions) (*appsv1.DaemonSet, error)
+		requires reads(daemonSet)
+		ensures err != nil || owns(result)
+	Delete(ctx context.Context, name string, opts metav1.DeleteOptions) error
+	DeleteCollection(ctx context.Context, opts metav1.DeleteOptions, listOpts metav1.ListOptions) error
+	Get(ctx context.Context, name string, opts metav1.GetOptions) (*appsv1.DaemonSet, error)
+		ensures err != nil || owns(result)
+	List(ctx context.Context, opts metav1.ListOptions) (*appsv1.DaemonSetList, error)
+		ensures err != nil || owns(result)
+	Patch(ctx context.Context, name string, pt types.PatchType, data []byte, opts metav1.PatchOptions, subresources ...string) (result *appsv1.DaemonSet, err error)
+		requires reads(data)
+		ensures err != nil || owns(result)
+	Update(ctx context.Context, daemonSet *appsv1.DaemonSet, opts metav1.UpdateOptions) (*appsv1.DaemonSet, error)
+		requires reads(daemonSet)
+		ensures err != nil || owns(result)
+	UpdateStatus(ctx context.Context, daemonSet *appsv1.DaemonSet, opts metav1.UpdateOptions) (*appsv1.DaemonSet, error)
+		requires reads(daemonSet)
+		ensures err != nil || owns(result)
+	Watch(ctx context.Context, opts metav1.ListOptions) (watch.Interface, error)
+		ensures err != nil || result != nil
+	...
+}
+
+trusted type v1.DaemonSetsGetter interface {
+	DaemonSets(namespace string) v1.DaemonSetInterface
+		ensures result != nil
+}
+
+trusted type v1.DeploymentInterface interface {
+	Create(ctx context.Context, deployment *appsv1.Deployment, opts metav1.CreateOptions) (*appsv1.Deployment, error)
+		requires reads(deployment)
+		ensures err != nil || owns(result)
+	Delete(ctx context.Context, name string, opts metav1.DeleteOptions) error
+	DeleteCollection(ctx context.Context, opts metav1.DeleteOptions, listOpts metav1.ListOptions) error
+	Get(ctx context.Context, name string, opts metav1.GetOptions) (*appsv1.Deployment, error)
+		ensures err != nil || owns(result)
+	List(ctx context.Context, opts metav1.ListOptions) (*appsv1.DeploymentList, error)
+		ensures err != nil || owns(result)
+	Patch(ctx context.Context, name string, pt types.PatchType, data []byte, opts metav1.PatchOptions, subresources ...string) (result *appsv1.Deployment, err error)
+		requires reads(data)
+		ensures err != nil || owns(result)
+	Update(ctx context.Context, deployment *appsv1.Deployment, opts metav1.UpdateOptions) (*appsv1.Deployment, error)
+		requires reads(deployment)
+		ensures err != nil || owns(result)
+	UpdateStatus(ctx context.Context, deployment *appsv1.Deployment, opts metav1.UpdateOptions) (*appsv1.Deployment, error)
+		requires reads(deployment)
+		ensures err != nil || owns(result)
+	Watch(ctx context.Context, opts metav1.ListOptions) (watch.Interface, error)
+		ensures err != nil || result != nil
+	...
+}
+
+trusted type v1.DeploymentsGetter interface {
+	Deployments(namespace string) v1.DeploymentInterface
+		ensures result != nil
+}
+
+trusted type v1.ReplicaSetInterface interface {
+	Create(ctx context.Context, replicaSet *appsv1.ReplicaSet, opts metav1.CreateOptions) (*appsv1.ReplicaSet, error)
+		requires reads(replicaSet)
+		ensures err != nil || owns(result)
+	Delete(ctx context.Context, name string, opts metav1.DeleteOptions) error
+	DeleteCollection(ctx context.Context, opts metav1.DeleteOptions, listOpts metav1.ListOptions) error
+	Get(ctx context.Context, name string, opts metav1.GetOptions) (*appsv1.ReplicaSet, error)
+		ensures err != nil || owns(result)
+	List(ctx context.Context, opts metav1.ListOptions) (*appsv1.ReplicaSetList, error)
+		ensures err != nil || owns(result)
+	Patch(ctx context.Context, name string, pt types.PatchType, data []byte, opts metav1.PatchOptions, subresources ...string) (result *appsv1.ReplicaSet, err error)
+		requires reads(data)
+		ensures err != nil || owns(result)
+	Update(ctx context.Context, replicaSet *appsv1.ReplicaSet, opts metav1.UpdateOptions) (*appsv1.ReplicaSet, error)
+		requires reads(replicaSet)
+		ensures err != nil || owns(result)
+	UpdateStatus(ctx context.Context, replicaSet *appsv1.ReplicaSet, opts metav1.UpdateOptions) (*appsv1.ReplicaSet, error)
+		requires reads(replicaSet)
+		ensures err != nil || owns(result)
+	Watch(ctx context.Context, opts metav1.ListOptions) (watch.Interface, error)
+		ensures err != nil || result != nil
+	...
+}
+
+trusted type v1.ReplicaSetsGetter interface {
+	ReplicaSets(namespace string) v1.ReplicaSetInterface
+		ensures result != nil
+}
+
+trusted type v1.StatefulSetInterface interface {
+	Create(ctx context.Context, statefulSet *appsv1.StatefulSet, opts metav1.CreateOptions) (*appsv1.StatefulSet, error)
+		requires reads(statefulSet)
+		ensures err != nil || owns(result)
+	Delete(ctx context.Context, name string, opts metav1.DeleteOptions) error
+	DeleteCollection(ctx context.Context, opts metav1.DeleteOptions, listOpts metav1.ListOptions) error
+	Get(ctx context.Context, name string, opts metav1.GetOptions) (*appsv1.StatefulSet, error)
+		ensures err != nil || owns(result)
+	List(ctx context.Context, opts metav1.ListOptions) (*appsv1.StatefulSetList, error)
+		ensures err != nil || owns(result)
+	Patch(ctx context.Context, name string, pt types.PatchType, data []byte, opts metav1.PatchOptions, subresources ...string) (result *appsv1.StatefulSet, err error)
+		requires reads(data)
+		ensures err != nil || owns(result)
+	Update(ctx context.Context, statefulSet *appsv1.StatefulSet, opts metav1.UpdateOptions) (*appsv1.StatefulSet, error)
+		requires reads(statefulSet)
+		ensures err != nil || owns(result)
+	UpdateStatus(ctx context.Context, statefulSet *appsv1.StatefulSet, opts metav1.UpdateOptions) (*appsv1.StatefulSet, error)
+		requires reads(statefulSet)
+		ensures err != nil || owns(result)
+	Watch(ctx context.Context, opts metav1.ListOptions) (watch.Interface, error)
+		ensures err != nil || result != nil
+	...
+}
+
+trusted type v1.StatefulSetsGetter interface {
+	StatefulSets(namespace string) v1.StatefulSetInterface
+		ensures result != nil
+}
+
+trusted type v1.AppsV1Interface interface {
+	v1.ControllerRevisionsGetter
+	v1.DaemonSetsGetter
+	v1.DeploymentsGetter
+	v1.ReplicaSetsGetter
+	v1.StatefulSetsGetter
+	...
+}

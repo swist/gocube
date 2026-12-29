@@ -1,0 +1,61 @@
+//go:build ignore
+
+package main
+
+import (
+	"context"
+	"errors"
+	"github.com/swist/gocube/controllers/api"
+	"k8s.io/apimachinery/pkg/runtime"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+)
+
+const finalizer = "web.example.com/cleanup"
+
+pure type Reconciler struct {
+	client.Client
+	Scheme *runtime.Scheme
+} requires Client != nil && Scheme != nil
+
+checked func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error)
+	requires reads(r)
+{
+	var site api.Website
+	if err := r.Get(ctx, req.NamespacedName, &site); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if site.DeletionTimestamp.IsZero() {
+		if !controllerutil.ContainsFinalizer(&site, finalizer) {
+			controllerutil.AddFinalizer(&site, finalizer)
+			if err := r.Update(ctx, &site); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
+		return ctrl.Result{}, nil
+	}
+	if controllerutil.ContainsFinalizer(&site, finalizer) {
+		if err := r.cleanUp(ctx, &site); err != nil {
+			return ctrl.Result{}, err
+		}
+		controllerutil.RemoveFinalizer(&site, finalizer)
+		if err := r.Update(ctx, &site); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	return ctrl.Result{}, nil
+}
+
+checked func (r *Reconciler) cleanUp(ctx context.Context, site *api.Website) error
+	requires reads(r) && reads(site)
+{
+	for _, host := range site.Spec.Hosts {
+		if host == "" {
+			return errors.New("empty host")
+		}
+	}
+	return nil
+}
+
+checked func main() {}

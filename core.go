@@ -191,6 +191,7 @@ type Data struct {
 	Requires []Term   // conditions on its type parameters and fields
 	Mutex    string   // the field that is a sync.Mutex, if there is one
 	RW       bool     // whether that is a sync.RWMutex
+	Steady   []int    // the fields that nobody needs the mutex for, see locks.go
 	Guards   []Expr   // conditions about memory that the fields point to, see owns.go
 }
 

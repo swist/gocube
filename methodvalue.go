@@ -85,6 +85,12 @@ func (c Ctx) methodValues(s Stmt) (before []Stmt) {
 	return before
 }
 
+// needsAddress reports whether a method wants a pointer, and there is only a value.
+func needsAddress(g *Global, ty Value) bool {
+	_, ptr := g.Decl.Params[0].Type.(*Deref)
+	return ptr && !isPointer(ty)
+}
+
 func (c Ctx) methodValue(e *Sel) (Stmt, Expr) {
 	if !c.hasMethod(e.Name) || c.qualified(e) != nil {
 		return nil, nil
@@ -93,14 +99,20 @@ func (c Ctx) methodValue(e *Sel) (Stmt, Expr) {
 	var ty Value
 	quiet := c
 	quiet.Uses, quiet.Need = nil, nil
-	if try(func() { _, ty = quiet.peek(e.X) }) != nil {
+	runs := c.effectful(e.X)
+	if runs {
+		ty = c.argType(e.X)
+	} else if try(func() { _, ty = quiet.peek(e.X) }) != nil {
+		return nil, nil
+	}
+	if ty == nil {
 		return nil, nil
 	}
 	g := c.ownMethod(ty, e.Name)
 	if g == nil || g.Decl == nil || g.Decl.Any {
 		return nil, nil
 	}
-	if !isPlace(e.X) {
+	if !isPlace(e.X) && !(runs && !needsAddress(g, ty)) {
 		fail(e.At, "put this in a variable first, and then use its method %s", e.Name)
 	}
 	x := e.X

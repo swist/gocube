@@ -1,0 +1,12 @@
+package log
+
+import (
+	"context"
+	"github.com/go-logr/logr"
+	"sigs.k8s.io/controller-runtime/pkg/log"
+)
+
+trusted func log.FromContext(ctx context.Context, keysAndValues ...any) logr.Logger
+trusted func log.IntoContext(ctx context.Context, l logr.Logger) (out context.Context)
+	ensures !ends(ctx) || ends(out)
+trusted func log.SetLogger(l logr.Logger)

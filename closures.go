@@ -371,12 +371,18 @@ func (c Ctx) callLocal(k *closure, e *Call, then func(Ctx, []Value) Term) Term {
 // ---- 2. Called while a call runs
 
 // callsOf finds calls(f) in a contract, for a parameter.
-func callsOf(d *Decl, name string) *Call {
+func callsOf(d *Decl, name string) *Call { return saysOf(d, "calls", name) }
+
+// keepsOf finds keeps(f, func(x T) bool { ... }). It says that f is kept and may be called at
+// any time by anybody, as without it, but only with arguments for which that holds.
+func keepsOf(d *Decl, name string) *Call { return saysOf(d, "keeps", name) }
+
+func saysOf(d *Decl, what, name string) *Call {
 	for _, e := range conjuncts(d.Requires) {
 		if call, ok := e.(*Call); ok && !call.Bracket && len(call.Args) > 0 {
 			f, ok1 := call.Fn.(*Ident)
 			x, ok2 := call.Args[0].(*Ident)
-			if ok1 && ok2 && f.Name == "calls" && x.Name == name {
+			if ok1 && ok2 && f.Name == what && x.Name == name {
 				return call
 			}
 		}
@@ -657,15 +663,23 @@ func (c Ctx) argFrame(g *Global, args []argument) Ctx {
 			try(func() {
 				in := c
 				in.Named = true
-				t := Term(nil)
+				t, ty := Term(nil), Value(nil)
 				if args[i].term != nil {
-					t = args[i].term
+					t, ty = args[i].term, args[i].typ
 				} else if args[i].bracket {
 					t = in.check(args[i].Expr, pi.Dom)
 				} else {
-					t, _ = in.peek(args[i].Expr)
+					t, ty = in.peek(args[i].Expr)
 				}
 				v = eval(c.Env, t)
+				if ty != nil && isIface(pi.Dom) && !isIface(ty) {
+					if tag, ok := in.tag(ty); ok {
+						if !slices.ContainsFunc(c.InIfaces, func(x Value) bool { return sameType(c.Checker, x, ty) }) {
+							c.Checker.InIfaces = append(c.InIfaces, ty)
+						}
+						v = prim("boxed", VLit{tag}, v)
+					}
+				}
 			})
 		}
 		params, vals = append(params, Local{Name: pi.Name, Type: pi.Dom}), append(vals, v)
@@ -765,8 +779,11 @@ func (c Ctx) putAway(lit *FuncLit, want Value, then func(Ctx, Term, Value) Term)
 	in.Literal = c.level()
 	in.Assigned = maps.Clone(c.Assigned)
 	in.note(lit.Body.List, lit.Type.Params)
-	in.Memory = Memory{Owner: true, Shared: c.Shared, InFunc: true}
+	in.Memory = Memory{Owner: true, Shared: c.Shared, InFunc: true, Gave: c.newList()}
 	for _, m := range c.Held {
+		if m.Frozen { // it stays that way
+			in.Held = append(in.Held, m)
+		}
 		if c.isState(m) {
 			in.Gone = append(in.Gone, gone{ptr: m.Ptr, at: at})
 		}
@@ -795,6 +812,9 @@ func (c Ctx) putAway(lit *FuncLit, want Value, then func(Ctx, Term, Value) Term)
 		in = in.hidden(p.Name, k.params[i])
 		in.Locals[in.level()-1] = Local{Name: p.Name, Type: k.params[i], ID: in.level() - 1, At: p.Type.Pos(), Impure: isFunc(k.params[i])}
 	}
+	if says := c.Promised[lit]; says != nil {
+		in = in.mayRelyOn(says, k)
+	}
 	in, named := in.namedResults(k)
 	in.funcBody(k, named, func(c Ctx, out []Value) Term {
 		c.settled(lit.Body.End, nil)
@@ -811,6 +831,7 @@ func (c Ctx) putAway(lit *FuncLit, want Value, then func(Ctx, Term, Value) Term)
 	})
 	c = c.hidden("the func"+c.onLine(at), ty)
 	p := c.Env[c.level()-1]
+	c = c.assume(prim("same", p, nilFunc(ty)), false)
 	if len(own) > 0 {
 		c = c.hold(cell{Ptr: p, Val: VLit{true}, Type: funcState})
 	}
@@ -818,6 +839,24 @@ func (c Ctx) putAway(lit *FuncLit, want Value, then func(Ctx, Term, Value) Term)
 		c.hasImpure(at)
 	}
 	return then(c, c.quote(p), ty)
+}
+
+// mayRelyOn gives a kept func what keeps(f, says) promises about its arguments, which are the
+// last variables of c.
+func (c Ctx) mayRelyOn(says *FuncLit, k *closure) Ctx {
+	if len(says.Type.Params) != len(k.params) {
+		fail(says.Pos(), "this needs the same parameters as the func that it's about")
+	}
+	ret, ok := says.Body.List[0].(*Return)
+	if !ok || len(says.Body.List) != 1 || ret.X == nil {
+		fail(says.Pos(), "keeps needs a func with nothing but a return")
+	}
+	var params []Local
+	for i, p := range says.Type.Params {
+		params = append(params, Local{Name: p.Name, Type: k.params[i]})
+	}
+	f := c.frame(params, c.Env[len(c.Env)-len(k.params):])
+	return f.give([]Expr{ret.X}, "").unframe(c)
 }
 
 // changedBy lists the variables around a func literal that it assigns to, or changes the
@@ -900,8 +939,11 @@ func (c Ctx) valueCall(e Expr) (*Call, Value, Value) {
 			return nil, nil, nil
 		}
 	case *Sel:
-		if c.qualified(f) != nil {
-			return nil, nil, nil
+		if q := c.qualified(f); q != nil {
+			if g := c.Globals[q.Name]; g.Decl.Sort != "var" || !isFunc(g.Type) {
+				return nil, nil, nil
+			}
+			break
 		}
 		_, field := c.fieldOf(f)
 		if !field {

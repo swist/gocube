@@ -1,0 +1,31 @@
+//go:build ignore
+
+package main
+
+import (
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	listerscorev1 "k8s.io/client-go/listers/core/v1"
+)
+
+pure type Counter struct {
+	pods listerscorev1.PodLister
+} requires pods != nil
+
+checked func (c *Counter) running(namespace, app string) (int, error)
+	requires reads(c)
+{
+	pods, err := c.pods.Pods(namespace).List(labels.SelectorFromSet(labels.Set{"app": app}))
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, pod := range pods {
+		if pod.DeletionTimestamp == nil && pod.Status.Phase == corev1.PodRunning {
+			n++
+		}
+	}
+	return n, nil
+}
+
+checked func main() {}

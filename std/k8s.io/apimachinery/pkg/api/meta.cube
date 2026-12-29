@@ -1,0 +1,16 @@
+package meta
+
+import (
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+trusted func meta.SetStatusCondition(conditions *[]metav1.Condition, newCondition metav1.Condition) (changed bool)
+	preserves owns(conditions)
+	ensures len(*conditions) >= 1
+trusted func meta.RemoveStatusCondition(conditions *[]metav1.Condition, conditionType string) (removed bool)
+	preserves owns(conditions)
+trusted func meta.IsStatusConditionTrue(conditions []metav1.Condition, conditionType string) bool
+	requires reads(conditions)
+trusted func meta.IsStatusConditionFalse(conditions []metav1.Condition, conditionType string) bool
+	requires reads(conditions)

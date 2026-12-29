@@ -1,0 +1,80 @@
+// Lesson 25: optional fields, fields above a mutex, and flags. The controllers are in
+// controllers/patterns, because they need modules from Kubernetes.
+package main
+
+import (
+	"flag"
+	"fmt"
+	"sync"
+)
+
+// Replicas may be missing. Nobody ever writes to what it points to.
+pure type Spec struct {
+	Image    string
+	Replicas *int32
+} requires Replicas == nil || frozen(Replicas)
+
+pure type Site struct {
+	Name string
+	Spec Spec
+}
+
+checked func replicas(s *Site) int32
+	requires reads(s)
+{
+	if s.Spec.Replicas == nil {
+		return 1
+	}
+	return *s.Spec.Replicas
+}
+
+// To change it, the field gets a new pointer.
+checked func scale(s *Site, n int32)
+	preserves owns(s)
+	ensures s.Spec.Replicas != nil && *s.Spec.Replicas == n && s.Name == old(s.Name)
+{
+	s.Spec.Replicas = &n
+}
+
+// Nobody writes to limit once others can see the struct, so it can be read without mu.
+pure type Counter struct {
+	limit int
+
+	mu    sync.Mutex
+	count int
+} requires count <= limit
+
+checked func (c *Counter) Add() bool
+	requires shared(c)
+{
+	if c.limit == 0 {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.count == c.limit {
+		return false
+	}
+	c.count++
+	return true
+}
+
+checked func main() {
+	var name string
+	flag.StringVar(&name, "name", "web", "which site")
+	flag.Parse()
+
+	a := &Site{Name: name}
+	scale(a, 3)
+	b := &Site{Name: "copy", Spec: a.Spec} // both have the same pointer
+	scale(a, 5)
+	fmt.Println(replicas(a), replicas(b))
+	assert *a.Spec.Replicas == 5 && *b.Spec.Replicas == 3
+
+	c := &Counter{limit: 2}
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() { c.Add() })
+	}
+	wg.Wait()
+}

@@ -1,0 +1,32 @@
+//go:build ignore
+
+package main
+
+import (
+	"context"
+	"fmt"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+checked func replicas(ctx context.Context, c client.Client, key client.ObjectKey) (int64, error)
+	requires c != nil
+{
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(schema.GroupVersionKind{Group: "example.com", Version: "v1", Kind: "Website"})
+	if err := c.Get(ctx, key, u); err != nil {
+		return 0, err
+	}
+	n, found, err := unstructured.NestedInt64(u.Object, "spec", "replicas")
+	if err != nil {
+		return 0, err
+	}
+	if !found {
+		return 0, fmt.Errorf("%s has no replicas", u.GetName())
+	}
+	return n, nil
+}
+
+checked func main() {}

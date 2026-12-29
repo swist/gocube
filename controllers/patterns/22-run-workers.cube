@@ -1,0 +1,48 @@
+//go:build ignore
+
+package main
+
+import (
+	"context"
+	"fmt"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/tools/cache"
+	"k8s.io/client-go/util/workqueue"
+	"time"
+)
+
+pure type Controller struct {
+	queue  workqueue.TypedRateLimitingInterface[string]
+	synced cache.InformerSynced
+} requires queue != nil
+
+checked func (c *Controller) Run(ctx context.Context, workers int) error
+	requires frozen(c) && ends(ctx)
+{
+	defer utilruntime.HandleCrash()
+	defer c.queue.ShutDown()
+	if ok := cache.WaitForCacheSync(ctx.Done(), c.synced); !ok {
+		return fmt.Errorf("failed to wait for caches to sync")
+	}
+	for i := 0; i < workers; i++ {
+		go wait.UntilWithContext(ctx, c.runWorker, time.Second)
+	}
+	<-ctx.Done()
+	return nil
+}
+
+checked func (c *Controller) runWorker(ctx context.Context)
+	requires reads(c)
+{
+	for until ended(c.queue) {
+		key, shutdown := c.queue.Get()
+		if shutdown {
+			return
+		}
+		fmt.Println(key)
+		c.queue.Done(key)
+	}
+}
+
+checked func main() {}

@@ -1,0 +1,27 @@
+package v1
+
+// Written by controllers/gen.
+
+import (
+	discoveryv1 "k8s.io/api/discovery/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	v1 "k8s.io/client-go/listers/discovery/v1"
+)
+
+// What a lister gives is in the cache, and others read it at the same time.
+trusted type v1.EndpointSliceLister interface {
+	EndpointSlices(namespace string) v1.EndpointSliceNamespaceLister
+		ensures result != nil
+	List(selector labels.Selector) (ret []*discoveryv1.EndpointSlice, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *discoveryv1.EndpointSlice) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.EndpointSliceNamespaceLister interface {
+	Get(name string) (*discoveryv1.EndpointSlice, error)
+		ensures err != nil || frozen(result)
+	List(selector labels.Selector) (ret []*discoveryv1.EndpointSlice, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *discoveryv1.EndpointSlice) bool { return x != nil && frozen(x) })
+	...
+}

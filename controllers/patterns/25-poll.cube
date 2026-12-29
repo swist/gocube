@@ -1,0 +1,32 @@
+//go:build ignore
+
+package main
+
+import (
+	"context"
+	appsv1 "k8s.io/api/apps/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"time"
+)
+
+pure type Reconciler struct {
+	client.Client
+	Scheme *runtime.Scheme
+} requires Client != nil && Scheme != nil
+
+checked func (r *Reconciler) waitReady(ctx context.Context, key types.NamespacedName) error
+	requires reads(r)
+{
+	return wait.PollUntilContextTimeout(ctx, time.Second, time.Minute, true, func(ctx context.Context) (bool, error) {
+		var d appsv1.Deployment
+		if err := r.Get(ctx, key, &d); err != nil {
+			return false, client.IgnoreNotFound(err)
+		}
+		return d.Status.ReadyReplicas > 0, nil
+	})
+}
+
+checked func main() {}

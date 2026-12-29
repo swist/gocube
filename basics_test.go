@@ -157,7 +157,8 @@ func TestLibrary(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := fs.WalkDir(library, "std", func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || strings.Contains(path, "golang.org") { // that would have to be downloaded
+		first, _, _ := strings.Cut(strings.TrimPrefix(path, "std/"), "/")
+		if err != nil || d.IsDir() || strings.Contains(first, ".") { // it would have to be downloaded, see TestControllers
 			return err
 		}
 		src, err := library.ReadFile(path)

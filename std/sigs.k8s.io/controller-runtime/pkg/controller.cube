@@ -1,0 +1,17 @@
+package controller
+
+import (
+	"k8s.io/client-go/util/workqueue"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"time"
+)
+
+trusted type controller.Options struct {
+	MaxConcurrentReconciles int
+	CacheSyncTimeout        time.Duration
+	RecoverPanic            *bool
+	NeedLeaderElection      *bool
+	RateLimiter             workqueue.TypedRateLimiter[reconcile.Request]
+	Reconciler              reconcile.Reconciler
+} requires (RecoverPanic == nil || frozen(RecoverPanic)) && (NeedLeaderElection == nil || frozen(NeedLeaderElection))

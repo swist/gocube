@@ -1,0 +1,284 @@
+package v1
+
+// Written by controllers/gen.
+
+import (
+	v1 "k8s.io/client-go/informers/core/v1"
+	listerscorev1 "k8s.io/client-go/listers/core/v1"
+	"k8s.io/client-go/tools/cache"
+)
+
+trusted type v1.ComponentStatusInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listerscorev1.ComponentStatusLister
+		ensures result != nil
+}
+
+trusted type v1.ConfigMapInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listerscorev1.ConfigMapLister
+		ensures result != nil
+}
+
+trusted type v1.EndpointsInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listerscorev1.EndpointsLister
+		ensures result != nil
+}
+
+trusted type v1.EventInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listerscorev1.EventLister
+		ensures result != nil
+}
+
+trusted type v1.LimitRangeInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listerscorev1.LimitRangeLister
+		ensures result != nil
+}
+
+trusted type v1.NamespaceInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listerscorev1.NamespaceLister
+		ensures result != nil
+}
+
+trusted type v1.NodeInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listerscorev1.NodeLister
+		ensures result != nil
+}
+
+trusted type v1.PersistentVolumeClaimInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listerscorev1.PersistentVolumeClaimLister
+		ensures result != nil
+}
+
+trusted type v1.PersistentVolumeInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listerscorev1.PersistentVolumeLister
+		ensures result != nil
+}
+
+trusted type v1.PodInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listerscorev1.PodLister
+		ensures result != nil
+}
+
+trusted type v1.PodTemplateInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listerscorev1.PodTemplateLister
+		ensures result != nil
+}
+
+trusted type v1.ReplicationControllerInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listerscorev1.ReplicationControllerLister
+		ensures result != nil
+}
+
+trusted type v1.ResourceQuotaInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listerscorev1.ResourceQuotaLister
+		ensures result != nil
+}
+
+trusted type v1.SecretInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listerscorev1.SecretLister
+		ensures result != nil
+}
+
+trusted type v1.ServiceAccountInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listerscorev1.ServiceAccountLister
+		ensures result != nil
+}
+
+trusted type v1.ServiceInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listerscorev1.ServiceLister
+		ensures result != nil
+}
+
+trusted type v1.TypedComponentStatusInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listerscorev1.ComponentStatusLister
+		ensures result != nil
+	...
+}
+
+trusted type v1.TypedConfigMapInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listerscorev1.ConfigMapLister
+		ensures result != nil
+	...
+}
+
+trusted type v1.TypedEndpointsInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listerscorev1.EndpointsLister
+		ensures result != nil
+	...
+}
+
+trusted type v1.TypedEventInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listerscorev1.EventLister
+		ensures result != nil
+	...
+}
+
+trusted type v1.TypedLimitRangeInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listerscorev1.LimitRangeLister
+		ensures result != nil
+	...
+}
+
+trusted type v1.TypedNamespaceInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listerscorev1.NamespaceLister
+		ensures result != nil
+	...
+}
+
+trusted type v1.TypedNodeInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listerscorev1.NodeLister
+		ensures result != nil
+	...
+}
+
+trusted type v1.TypedPersistentVolumeClaimInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listerscorev1.PersistentVolumeClaimLister
+		ensures result != nil
+	...
+}
+
+trusted type v1.TypedPersistentVolumeInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listerscorev1.PersistentVolumeLister
+		ensures result != nil
+	...
+}
+
+trusted type v1.TypedPodInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listerscorev1.PodLister
+		ensures result != nil
+	...
+}
+
+trusted type v1.TypedPodTemplateInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listerscorev1.PodTemplateLister
+		ensures result != nil
+	...
+}
+
+trusted type v1.TypedReplicationControllerInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listerscorev1.ReplicationControllerLister
+		ensures result != nil
+	...
+}
+
+trusted type v1.TypedResourceQuotaInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listerscorev1.ResourceQuotaLister
+		ensures result != nil
+	...
+}
+
+trusted type v1.TypedSecretInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listerscorev1.SecretLister
+		ensures result != nil
+	...
+}
+
+trusted type v1.TypedServiceAccountInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listerscorev1.ServiceAccountLister
+		ensures result != nil
+	...
+}
+
+trusted type v1.TypedServiceInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listerscorev1.ServiceLister
+		ensures result != nil
+	...
+}
+
+trusted type v1.Interface interface {
+	ComponentStatuses() v1.TypedComponentStatusInformer
+		ensures result != nil
+	ConfigMaps() v1.TypedConfigMapInformer
+		ensures result != nil
+	Endpoints() v1.TypedEndpointsInformer
+		ensures result != nil
+	Events() v1.TypedEventInformer
+		ensures result != nil
+	LimitRanges() v1.TypedLimitRangeInformer
+		ensures result != nil
+	Namespaces() v1.TypedNamespaceInformer
+		ensures result != nil
+	Nodes() v1.TypedNodeInformer
+		ensures result != nil
+	PersistentVolumeClaims() v1.TypedPersistentVolumeClaimInformer
+		ensures result != nil
+	PersistentVolumes() v1.TypedPersistentVolumeInformer
+		ensures result != nil
+	PodTemplates() v1.TypedPodTemplateInformer
+		ensures result != nil
+	Pods() v1.TypedPodInformer
+		ensures result != nil
+	ReplicationControllers() v1.TypedReplicationControllerInformer
+		ensures result != nil
+	ResourceQuotas() v1.TypedResourceQuotaInformer
+		ensures result != nil
+	Secrets() v1.TypedSecretInformer
+		ensures result != nil
+	ServiceAccounts() v1.TypedServiceAccountInformer
+		ensures result != nil
+	Services() v1.TypedServiceInformer
+		ensures result != nil
+}

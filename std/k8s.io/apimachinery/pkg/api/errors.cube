@@ -1,0 +1,16 @@
+package errors
+
+import "k8s.io/apimachinery/pkg/api/errors"
+
+trusted pure func errors.IsNotFound(err error) bool
+	ensures err != nil || !result
+trusted pure func errors.IsAlreadyExists(err error) bool
+	ensures err != nil || !result
+trusted pure func errors.IsConflict(err error) bool
+	ensures err != nil || !result
+trusted pure func errors.IsInvalid(err error) bool
+	ensures err != nil || !result
+trusted pure func errors.IsForbidden(err error) bool
+	ensures err != nil || !result
+trusted pure func errors.IsTimeout(err error) bool
+	ensures err != nil || !result

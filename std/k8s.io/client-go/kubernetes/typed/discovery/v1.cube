@@ -1,0 +1,43 @@
+package v1
+
+// Written by controllers/gen.
+
+import (
+	"context"
+	discoveryv1 "k8s.io/api/discovery/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/watch"
+	v1 "k8s.io/client-go/kubernetes/typed/discovery/v1"
+)
+
+trusted type v1.EndpointSliceInterface interface {
+	Create(ctx context.Context, endpointSlice *discoveryv1.EndpointSlice, opts metav1.CreateOptions) (*discoveryv1.EndpointSlice, error)
+		requires reads(endpointSlice)
+		ensures err != nil || owns(result)
+	Delete(ctx context.Context, name string, opts metav1.DeleteOptions) error
+	DeleteCollection(ctx context.Context, opts metav1.DeleteOptions, listOpts metav1.ListOptions) error
+	Get(ctx context.Context, name string, opts metav1.GetOptions) (*discoveryv1.EndpointSlice, error)
+		ensures err != nil || owns(result)
+	List(ctx context.Context, opts metav1.ListOptions) (*discoveryv1.EndpointSliceList, error)
+		ensures err != nil || owns(result)
+	Patch(ctx context.Context, name string, pt types.PatchType, data []byte, opts metav1.PatchOptions, subresources ...string) (result *discoveryv1.EndpointSlice, err error)
+		requires reads(data)
+		ensures err != nil || owns(result)
+	Update(ctx context.Context, endpointSlice *discoveryv1.EndpointSlice, opts metav1.UpdateOptions) (*discoveryv1.EndpointSlice, error)
+		requires reads(endpointSlice)
+		ensures err != nil || owns(result)
+	Watch(ctx context.Context, opts metav1.ListOptions) (watch.Interface, error)
+		ensures err != nil || result != nil
+	...
+}
+
+trusted type v1.EndpointSlicesGetter interface {
+	EndpointSlices(namespace string) v1.EndpointSliceInterface
+		ensures result != nil
+}
+
+trusted type v1.DiscoveryV1Interface interface {
+	v1.EndpointSlicesGetter
+	...
+}

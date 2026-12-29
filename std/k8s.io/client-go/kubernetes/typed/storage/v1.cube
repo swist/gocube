@@ -1,0 +1,184 @@
+package v1
+
+// Written by controllers/gen.
+
+import (
+	"context"
+	storagev1 "k8s.io/api/storage/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/watch"
+	v1 "k8s.io/client-go/kubernetes/typed/storage/v1"
+)
+
+trusted type v1.CSIDriverInterface interface {
+	Create(ctx context.Context, cSIDriver *storagev1.CSIDriver, opts metav1.CreateOptions) (*storagev1.CSIDriver, error)
+		requires reads(cSIDriver)
+		ensures err != nil || owns(result)
+	Delete(ctx context.Context, name string, opts metav1.DeleteOptions) error
+	DeleteCollection(ctx context.Context, opts metav1.DeleteOptions, listOpts metav1.ListOptions) error
+	Get(ctx context.Context, name string, opts metav1.GetOptions) (*storagev1.CSIDriver, error)
+		ensures err != nil || owns(result)
+	List(ctx context.Context, opts metav1.ListOptions) (*storagev1.CSIDriverList, error)
+		ensures err != nil || owns(result)
+	Patch(ctx context.Context, name string, pt types.PatchType, data []byte, opts metav1.PatchOptions, subresources ...string) (result *storagev1.CSIDriver, err error)
+		requires reads(data)
+		ensures err != nil || owns(result)
+	Update(ctx context.Context, cSIDriver *storagev1.CSIDriver, opts metav1.UpdateOptions) (*storagev1.CSIDriver, error)
+		requires reads(cSIDriver)
+		ensures err != nil || owns(result)
+	Watch(ctx context.Context, opts metav1.ListOptions) (watch.Interface, error)
+		ensures err != nil || result != nil
+	...
+}
+
+trusted type v1.CSIDriversGetter interface {
+	CSIDrivers() v1.CSIDriverInterface
+		ensures result != nil
+}
+
+trusted type v1.CSINodeInterface interface {
+	Create(ctx context.Context, cSINode *storagev1.CSINode, opts metav1.CreateOptions) (*storagev1.CSINode, error)
+		requires reads(cSINode)
+		ensures err != nil || owns(result)
+	Delete(ctx context.Context, name string, opts metav1.DeleteOptions) error
+	DeleteCollection(ctx context.Context, opts metav1.DeleteOptions, listOpts metav1.ListOptions) error
+	Get(ctx context.Context, name string, opts metav1.GetOptions) (*storagev1.CSINode, error)
+		ensures err != nil || owns(result)
+	List(ctx context.Context, opts metav1.ListOptions) (*storagev1.CSINodeList, error)
+		ensures err != nil || owns(result)
+	Patch(ctx context.Context, name string, pt types.PatchType, data []byte, opts metav1.PatchOptions, subresources ...string) (result *storagev1.CSINode, err error)
+		requires reads(data)
+		ensures err != nil || owns(result)
+	Update(ctx context.Context, cSINode *storagev1.CSINode, opts metav1.UpdateOptions) (*storagev1.CSINode, error)
+		requires reads(cSINode)
+		ensures err != nil || owns(result)
+	UpdateStatus(ctx context.Context, cSINode *storagev1.CSINode, opts metav1.UpdateOptions) (*storagev1.CSINode, error)
+		requires reads(cSINode)
+		ensures err != nil || owns(result)
+	Watch(ctx context.Context, opts metav1.ListOptions) (watch.Interface, error)
+		ensures err != nil || result != nil
+	...
+}
+
+trusted type v1.CSINodesGetter interface {
+	CSINodes() v1.CSINodeInterface
+		ensures result != nil
+}
+
+trusted type v1.CSIStorageCapacitiesGetter interface {
+	CSIStorageCapacities(namespace string) v1.CSIStorageCapacityInterface
+		ensures result != nil
+}
+
+trusted type v1.CSIStorageCapacityInterface interface {
+	Create(ctx context.Context, cSIStorageCapacity *storagev1.CSIStorageCapacity, opts metav1.CreateOptions) (*storagev1.CSIStorageCapacity, error)
+		requires reads(cSIStorageCapacity)
+		ensures err != nil || owns(result)
+	Delete(ctx context.Context, name string, opts metav1.DeleteOptions) error
+	DeleteCollection(ctx context.Context, opts metav1.DeleteOptions, listOpts metav1.ListOptions) error
+	Get(ctx context.Context, name string, opts metav1.GetOptions) (*storagev1.CSIStorageCapacity, error)
+		ensures err != nil || owns(result)
+	List(ctx context.Context, opts metav1.ListOptions) (*storagev1.CSIStorageCapacityList, error)
+		ensures err != nil || owns(result)
+	Patch(ctx context.Context, name string, pt types.PatchType, data []byte, opts metav1.PatchOptions, subresources ...string) (result *storagev1.CSIStorageCapacity, err error)
+		requires reads(data)
+		ensures err != nil || owns(result)
+	Update(ctx context.Context, cSIStorageCapacity *storagev1.CSIStorageCapacity, opts metav1.UpdateOptions) (*storagev1.CSIStorageCapacity, error)
+		requires reads(cSIStorageCapacity)
+		ensures err != nil || owns(result)
+	Watch(ctx context.Context, opts metav1.ListOptions) (watch.Interface, error)
+		ensures err != nil || result != nil
+	...
+}
+
+trusted type v1.StorageClassInterface interface {
+	Create(ctx context.Context, storageClass *storagev1.StorageClass, opts metav1.CreateOptions) (*storagev1.StorageClass, error)
+		requires reads(storageClass)
+		ensures err != nil || owns(result)
+	Delete(ctx context.Context, name string, opts metav1.DeleteOptions) error
+	DeleteCollection(ctx context.Context, opts metav1.DeleteOptions, listOpts metav1.ListOptions) error
+	Get(ctx context.Context, name string, opts metav1.GetOptions) (*storagev1.StorageClass, error)
+		ensures err != nil || owns(result)
+	List(ctx context.Context, opts metav1.ListOptions) (*storagev1.StorageClassList, error)
+		ensures err != nil || owns(result)
+	Patch(ctx context.Context, name string, pt types.PatchType, data []byte, opts metav1.PatchOptions, subresources ...string) (result *storagev1.StorageClass, err error)
+		requires reads(data)
+		ensures err != nil || owns(result)
+	Update(ctx context.Context, storageClass *storagev1.StorageClass, opts metav1.UpdateOptions) (*storagev1.StorageClass, error)
+		requires reads(storageClass)
+		ensures err != nil || owns(result)
+	Watch(ctx context.Context, opts metav1.ListOptions) (watch.Interface, error)
+		ensures err != nil || result != nil
+	...
+}
+
+trusted type v1.StorageClassesGetter interface {
+	StorageClasses() v1.StorageClassInterface
+		ensures result != nil
+}
+
+trusted type v1.VolumeAttachmentInterface interface {
+	Create(ctx context.Context, volumeAttachment *storagev1.VolumeAttachment, opts metav1.CreateOptions) (*storagev1.VolumeAttachment, error)
+		requires reads(volumeAttachment)
+		ensures err != nil || owns(result)
+	Delete(ctx context.Context, name string, opts metav1.DeleteOptions) error
+	DeleteCollection(ctx context.Context, opts metav1.DeleteOptions, listOpts metav1.ListOptions) error
+	Get(ctx context.Context, name string, opts metav1.GetOptions) (*storagev1.VolumeAttachment, error)
+		ensures err != nil || owns(result)
+	List(ctx context.Context, opts metav1.ListOptions) (*storagev1.VolumeAttachmentList, error)
+		ensures err != nil || owns(result)
+	Patch(ctx context.Context, name string, pt types.PatchType, data []byte, opts metav1.PatchOptions, subresources ...string) (result *storagev1.VolumeAttachment, err error)
+		requires reads(data)
+		ensures err != nil || owns(result)
+	Update(ctx context.Context, volumeAttachment *storagev1.VolumeAttachment, opts metav1.UpdateOptions) (*storagev1.VolumeAttachment, error)
+		requires reads(volumeAttachment)
+		ensures err != nil || owns(result)
+	UpdateStatus(ctx context.Context, volumeAttachment *storagev1.VolumeAttachment, opts metav1.UpdateOptions) (*storagev1.VolumeAttachment, error)
+		requires reads(volumeAttachment)
+		ensures err != nil || owns(result)
+	Watch(ctx context.Context, opts metav1.ListOptions) (watch.Interface, error)
+		ensures err != nil || result != nil
+	...
+}
+
+trusted type v1.VolumeAttachmentsGetter interface {
+	VolumeAttachments() v1.VolumeAttachmentInterface
+		ensures result != nil
+}
+
+trusted type v1.VolumeAttributesClassInterface interface {
+	Create(ctx context.Context, volumeAttributesClass *storagev1.VolumeAttributesClass, opts metav1.CreateOptions) (*storagev1.VolumeAttributesClass, error)
+		requires reads(volumeAttributesClass)
+		ensures err != nil || owns(result)
+	Delete(ctx context.Context, name string, opts metav1.DeleteOptions) error
+	DeleteCollection(ctx context.Context, opts metav1.DeleteOptions, listOpts metav1.ListOptions) error
+	Get(ctx context.Context, name string, opts metav1.GetOptions) (*storagev1.VolumeAttributesClass, error)
+		ensures err != nil || owns(result)
+	List(ctx context.Context, opts metav1.ListOptions) (*storagev1.VolumeAttributesClassList, error)
+		ensures err != nil || owns(result)
+	Patch(ctx context.Context, name string, pt types.PatchType, data []byte, opts metav1.PatchOptions, subresources ...string) (result *storagev1.VolumeAttributesClass, err error)
+		requires reads(data)
+		ensures err != nil || owns(result)
+	Update(ctx context.Context, volumeAttributesClass *storagev1.VolumeAttributesClass, opts metav1.UpdateOptions) (*storagev1.VolumeAttributesClass, error)
+		requires reads(volumeAttributesClass)
+		ensures err != nil || owns(result)
+	Watch(ctx context.Context, opts metav1.ListOptions) (watch.Interface, error)
+		ensures err != nil || result != nil
+	...
+}
+
+trusted type v1.VolumeAttributesClassesGetter interface {
+	VolumeAttributesClasses() v1.VolumeAttributesClassInterface
+		ensures result != nil
+}
+
+trusted type v1.StorageV1Interface interface {
+	v1.CSIDriversGetter
+	v1.CSINodesGetter
+	v1.CSIStorageCapacitiesGetter
+	v1.StorageClassesGetter
+	v1.VolumeAttachmentsGetter
+	v1.VolumeAttributesClassesGetter
+	...
+}

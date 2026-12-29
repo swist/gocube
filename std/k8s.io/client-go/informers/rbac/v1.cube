@@ -1,0 +1,80 @@
+package v1
+
+// Written by controllers/gen.
+
+import (
+	v1 "k8s.io/client-go/informers/rbac/v1"
+	listersrbacv1 "k8s.io/client-go/listers/rbac/v1"
+	"k8s.io/client-go/tools/cache"
+)
+
+trusted type v1.ClusterRoleBindingInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersrbacv1.ClusterRoleBindingLister
+		ensures result != nil
+}
+
+trusted type v1.ClusterRoleInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersrbacv1.ClusterRoleLister
+		ensures result != nil
+}
+
+trusted type v1.RoleBindingInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersrbacv1.RoleBindingLister
+		ensures result != nil
+}
+
+trusted type v1.RoleInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersrbacv1.RoleLister
+		ensures result != nil
+}
+
+trusted type v1.TypedClusterRoleBindingInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersrbacv1.ClusterRoleBindingLister
+		ensures result != nil
+	...
+}
+
+trusted type v1.TypedClusterRoleInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersrbacv1.ClusterRoleLister
+		ensures result != nil
+	...
+}
+
+trusted type v1.TypedRoleBindingInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersrbacv1.RoleBindingLister
+		ensures result != nil
+	...
+}
+
+trusted type v1.TypedRoleInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersrbacv1.RoleLister
+		ensures result != nil
+	...
+}
+
+trusted type v1.Interface interface {
+	ClusterRoleBindings() v1.TypedClusterRoleBindingInformer
+		ensures result != nil
+	ClusterRoles() v1.TypedClusterRoleInformer
+		ensures result != nil
+	RoleBindings() v1.TypedRoleBindingInformer
+		ensures result != nil
+	Roles() v1.TypedRoleInformer
+		ensures result != nil
+}

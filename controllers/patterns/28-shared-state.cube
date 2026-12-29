@@ -1,0 +1,39 @@
+//go:build ignore
+
+package main
+
+import (
+	"context"
+	"github.com/swist/gocube/controllers/api"
+	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sync"
+)
+
+pure type Reconciler struct {
+	client.Client
+	mu   sync.Mutex
+	seen map[types.NamespacedName]int64
+} requires Client != nil
+
+checked func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error)
+	requires shared(r)
+{
+	var site api.Website
+	if err := r.Get(ctx, req.NamespacedName, &site); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.seen == nil {
+		r.seen = map[types.NamespacedName]int64{}
+	}
+	if r.seen[req.NamespacedName] == site.Generation {
+		return ctrl.Result{}, nil
+	}
+	r.seen[req.NamespacedName] = site.Generation
+	return ctrl.Result{}, nil
+}
+
+checked func main() {}

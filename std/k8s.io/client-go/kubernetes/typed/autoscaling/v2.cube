@@ -1,0 +1,46 @@
+package v2
+
+// Written by controllers/gen.
+
+import (
+	"context"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/watch"
+	v2 "k8s.io/client-go/kubernetes/typed/autoscaling/v2"
+)
+
+trusted type v2.HorizontalPodAutoscalerInterface interface {
+	Create(ctx context.Context, horizontalPodAutoscaler *autoscalingv2.HorizontalPodAutoscaler, opts metav1.CreateOptions) (*autoscalingv2.HorizontalPodAutoscaler, error)
+		requires reads(horizontalPodAutoscaler)
+		ensures err != nil || owns(result)
+	Delete(ctx context.Context, name string, opts metav1.DeleteOptions) error
+	DeleteCollection(ctx context.Context, opts metav1.DeleteOptions, listOpts metav1.ListOptions) error
+	Get(ctx context.Context, name string, opts metav1.GetOptions) (*autoscalingv2.HorizontalPodAutoscaler, error)
+		ensures err != nil || owns(result)
+	List(ctx context.Context, opts metav1.ListOptions) (*autoscalingv2.HorizontalPodAutoscalerList, error)
+		ensures err != nil || owns(result)
+	Patch(ctx context.Context, name string, pt types.PatchType, data []byte, opts metav1.PatchOptions, subresources ...string) (result *autoscalingv2.HorizontalPodAutoscaler, err error)
+		requires reads(data)
+		ensures err != nil || owns(result)
+	Update(ctx context.Context, horizontalPodAutoscaler *autoscalingv2.HorizontalPodAutoscaler, opts metav1.UpdateOptions) (*autoscalingv2.HorizontalPodAutoscaler, error)
+		requires reads(horizontalPodAutoscaler)
+		ensures err != nil || owns(result)
+	UpdateStatus(ctx context.Context, horizontalPodAutoscaler *autoscalingv2.HorizontalPodAutoscaler, opts metav1.UpdateOptions) (*autoscalingv2.HorizontalPodAutoscaler, error)
+		requires reads(horizontalPodAutoscaler)
+		ensures err != nil || owns(result)
+	Watch(ctx context.Context, opts metav1.ListOptions) (watch.Interface, error)
+		ensures err != nil || result != nil
+	...
+}
+
+trusted type v2.HorizontalPodAutoscalersGetter interface {
+	HorizontalPodAutoscalers(namespace string) v2.HorizontalPodAutoscalerInterface
+		ensures result != nil
+}
+
+trusted type v2.AutoscalingV2Interface interface {
+	v2.HorizontalPodAutoscalersGetter
+	...
+}

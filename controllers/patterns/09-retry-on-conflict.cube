@@ -1,0 +1,32 @@
+//go:build ignore
+
+package main
+
+import (
+	"context"
+	"github.com/swist/gocube/controllers/api"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+pure type Reconciler struct {
+	client.Client
+	Scheme *runtime.Scheme
+} requires Client != nil && Scheme != nil
+
+checked func (r *Reconciler) setPhase(ctx context.Context, key types.NamespacedName, phase string) error
+	requires reads(r)
+{
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		var site api.Website
+		if err := r.Get(ctx, key, &site); err != nil {
+			return err
+		}
+		site.Status.Phase = phase
+		return r.Status().Update(ctx, &site)
+	})
+}
+
+checked func main() {}

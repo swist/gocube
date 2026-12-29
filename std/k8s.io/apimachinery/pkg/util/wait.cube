@@ -1,0 +1,21 @@
+package wait
+
+import (
+	"context"
+	"k8s.io/apimachinery/pkg/util/wait"
+	"time"
+)
+
+// These call f until ctx ends, and wait for it.
+trusted func wait.UntilWithContext(ctx context.Context, f func(context.Context), period time.Duration)
+	requires calls(f) && ends(ctx)
+trusted func wait.Until(f func(), period time.Duration, stopCh <-chan struct{})
+	requires calls(f) && ends(stopCh)
+
+// These call condition until it says true or gives an error, or until the time is over.
+trusted func wait.PollUntilContextTimeout(ctx context.Context, interval, timeout time.Duration, immediate bool, condition wait.ConditionWithContextFunc) error
+	requires calls(condition)
+trusted func wait.PollUntilContextCancel(ctx context.Context, interval time.Duration, immediate bool, condition wait.ConditionWithContextFunc) error
+	requires calls(condition) && ends(ctx)
+trusted func wait.ExponentialBackoff(backoff wait.Backoff, condition wait.ConditionFunc) error
+	requires calls(condition)

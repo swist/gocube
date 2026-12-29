@@ -4,6 +4,7 @@ package main
 //
 //	trusted type time.Time
 //	trusted type time.Month int    also says what it is
+//	trusted type ctrl.Request = reconcile.Request
 //	trusted var context.Canceled error
 //		ensures context.Canceled != nil
 //	trusted pure func errors.Is(err, target error) bool
@@ -55,21 +56,48 @@ func (p *parser) trusted(d *Decl, from int) {
 		d.Sort = "type"
 		d.Name = p.qualifiedName()
 		d.NameTok = p.i - 1
+		x, open := d.Name, "func _("
+		if at := p.i; p.isTemplate(at) {
+			p.next()
+			d.TParams = p.params(token.RBRACK)
+			d.Template = true
+			var names []string
+			for _, t := range d.TParams {
+				names = append(names, t.Name)
+			}
+			x += "[" + strings.Join(names, ", ") + "]"
+			open = "func _" + p.between(at) + "("
+			if p.generic == nil {
+				p.generic = map[string]string{}
+			}
+			p.generic[d.Name] = p.between(at)
+		}
 		check = "var _ " + d.Name
+		if d.Template {
+			check = open + "x " + x + ") { }"
+		}
 		if p.got(token.STRUCT) {
 			// Go has to agree about the fields that are written down. It may have more.
 			erased := len(p.erase)
 			p.bundle(d)
 			p.erase = p.erase[:erased]
 			d.Kind, d.Sort = "trusted", "struct"
-			check = "func _(x " + d.Name + ") { "
+			check = open + "x " + x + ") { "
 			for _, f := range d.Fields {
 				check += "var _ *" + f.Text + " = &x." + f.Name + "; "
 			}
 			p.erase = append(p.erase, span{from, p.endOf(d.Last), check + "}; "})
 			return
 		}
-		if t := p.peek(); t.kind != token.SEMICOLON && t.kind != token.EOF { // Go has to agree that it's that
+		if t := p.peek(); t.kind == token.IDENT && t.lit == "shared" && p.toks[p.i+1].kind == token.SEMICOLON {
+			p.next()
+			d.Shared = true
+		}
+		if p.got(token.ASSIGN) { // the same type under another name
+			at := p.i
+			d.Result, d.Alias = p.typ(), true
+			check = "var _ = (*" + d.Name + ")((*" + p.between(at) + ")(nil))"
+		} else if t := p.peek(); t.kind != token.SEMICOLON && t.kind != token.EOF { // Go has to agree that it's that
 			at := p.i
 			d.Result = p.typ()
 			check = "var _ = (*" + p.between(at) + ")((*" + d.Name + ")(nil))"
@@ -112,6 +140,9 @@ func (p *parser) trusted(d *Decl, from int) {
 			d.TParams = p.params(token.RBRACK)
 		}
 		brackets := p.between(tparams)
+		if d.Method && len(d.TParams) > 0 {
+			brackets = p.generic[strings.TrimSuffix(d.Name, "."+shortName(d.Name))]
+		}
 		p.want(token.LPAREN)
 		d.Params = append(d.Params, p.params(token.RPAREN)...)
 		written := d.Params
@@ -156,7 +187,11 @@ func (p *parser) trusted(d *Decl, from int) {
 				if len(outs) > 0 {
 					give = "return "
 				}
-				check = "func _" + brackets + "(" + strings.Join(ins, ", ") + ") (" + strings.Join(outs, ", ") + ") { " + give + short + "(" + args + ") }"
+				of := ""
+				if !infers(d.TParams, written) {
+					of = "[" + namesOf(d.TParams) + "]"
+				}
+				check = "func _" + brackets + "(" + strings.Join(ins, ", ") + ") (" + strings.Join(outs, ", ") + ") { " + give + short + of + "(" + args + ") }"
 			}
 		}
 		c := p.contract("requires", "ensures", "preserves")
@@ -176,6 +211,16 @@ func (p *parser) trusted(d *Decl, from int) {
 	to := p.lastEnd()
 	p.erase = append(p.erase, span{from, to, strings.ReplaceAll(check, "\n", " ") + " "})
 	p.endDecl()
+}
+
+// infers reports whether Go can work out the type arguments of a call.
+func infers(types, params []Param) bool {
+	for _, t := range types {
+		if !slices.ContainsFunc(params, func(p Param) bool { return mentionsIdent(p.Type, t.Name) }) {
+			return false
+		}
+	}
+	return true
 }
 
 // between gives the source from token i up to here, on one line.
@@ -287,13 +332,17 @@ func resultNames(d *Decl) []string {
 func (ck *Checker) trust(d *Decl) {
 	if d.Sort == "struct" {
 		ck.structure(d)
-		ck.Globals[d.Name].Data.Partial = true
+		ck.Globals[d.Name].Data.Partial = !d.Whole
 		return
 	}
 	c := ck.newCtx(d)
 	if d.Sort == "type" && d.Result != nil {
 		t, l := c.typ(d.Result)
-		ck.Globals[d.Name] = &Global{Type: VUniv{Level: l}, Val: withName(eval(nil, t), d.Name), Decl: d}
+		v := eval(nil, t)
+		if !d.Alias {
+			v = withName(v, d.Name)
+		}
+		ck.Globals[d.Name] = &Global{Type: VUniv{Level: l}, Val: v, Decl: d}
 		return
 	}
 	if d.Iface != nil {
@@ -305,6 +354,9 @@ func (ck *Checker) trust(d *Decl) {
 		return
 	}
 	if d.Sort == "type" {
+		if d.Shared {
+			ck.ForAll[d.Name] = true
+		}
 		ck.Globals[d.Name] = &Global{Type: VUniv{Level: 0}, Val: VPrim{Op: opaque + d.Name}, Decl: d}
 		return
 	}
@@ -333,7 +385,7 @@ func isNilable(ty Value) bool {
 		return true
 	}
 	p, ok := ty.(VPrim)
-	return ok && (p.Op == "*" || isChan(ty) || isIface(p) || strings.HasPrefix(p.Op, opaque))
+	return ok && (isPointer(ty) || isChan(ty) || isIface(p) || strings.HasPrefix(p.Op, opaque))
 }
 
 // qualified recognises errors.Is and time.Time, if they are declared as trusted.
@@ -352,7 +404,7 @@ func (c Ctx) qualified(e *Sel) *Ident {
 
 // typeName is the name that methods of a type go by.
 func typeName(ty Value) string {
-	if p, ok := ty.(VPrim); ok && p.Op == "*" {
+	if p, ok := ty.(VPrim); ok && isPointer(p) {
 		ty = p.Args[0]
 	}
 	switch t := ty.(type) {
@@ -377,6 +429,11 @@ func typeName(ty Value) string {
 func (ck *Checker) hasMethod(name string) bool {
 	for _, g := range ck.Globals {
 		if g.Decl != nil && g.Decl.Method && strings.HasSuffix(g.Decl.Name, "."+name) {
+			return true
+		}
+	}
+	for _, t := range ck.Templates { // of one that wasn't needed yet
+		if slices.ContainsFunc(t.methods, func(d *Decl) bool { return shortName(d.Name) == name }) {
 			return true
 		}
 	}
@@ -431,6 +488,9 @@ func (c Ctx) pack(e *Call) *Call {
 
 // resolve says which func a call is about.
 func (c Ctx) resolve(e *Call) *Call {
+	if id := c.funcInstance(e); id != nil {
+		return &Call{Fn: id, Args: e.Args, End: e.End, Spread: e.Spread}
+	}
 	if f, ok := e.Fn.(*Call); ok && f.Bracket && !e.Bracket { // pkg.F[T](x)
 		if sel, ok := f.Fn.(*Sel); ok {
 			if q := c.qualified(sel); q != nil {
@@ -446,6 +506,7 @@ func (c Ctx) resolve(e *Call) *Call {
 		return &Call{Fn: q, Args: e.Args, End: e.End, Spread: e.Spread}
 	}
 	if sel.Name != "Error" && !c.hasMethod(sel.Name) {
+		c.noContract(sel)
 		return e
 	}
 	c.promote(sel)
@@ -457,6 +518,7 @@ func (c Ctx) resolve(e *Call) *Call {
 	x, ty := quiet.peek(sel.X)
 	g := c.ownMethod(ty, sel.Name)
 	if g == nil {
+		c.noContract(sel)
 		return e
 	}
 	name := g.Decl.Name
@@ -475,6 +537,24 @@ func (c Ctx) resolve(e *Call) *Call {
 		recv = &Deref{sel.X.Pos(), sel.X}
 	}
 	return &Call{Fn: &Ident{At: sel.At, Name: name}, Args: append([]Expr{recv}, e.Args...), End: e.End, Spread: e.Spread}
+}
+
+// noContract stops at x.M, if Go knows that method, but nobody said what it does.
+func (c Ctx) noContract(sel *Sel) {
+	if id, ok := sel.X.(*Ident); ok && c.lookup(id.Name) < 0 && c.Globals[id.Name] == nil && !c.Vars[id.Name] {
+		return
+	}
+	quiet := c
+	quiet.Uses, quiet.Need = nil, nil
+	var ty Value
+	if try(func() { _, ty = quiet.peek(sel.X) }) != nil {
+		return
+	}
+	text, _ := (Ctx{Checker: c.Checker}).typeText(ty)
+	text = strings.TrimPrefix(text, "*")
+	if pkg, own, ok := strings.Cut(text, "."); ok && (c.goHas(text, sel.Name) || c.goHas("*"+text, sel.Name)) {
+		fail(sel.At, "nobody said what %s of %s does. Go knows this much:  %s", sel.Name, text, c.hint(pkg, own+"."+sel.Name))
+	}
 }
 
 // errorMethod is the one method that every error has.

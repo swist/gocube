@@ -1,0 +1,23 @@
+package event
+
+import (
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+)
+
+// The objects come from the cache, which others read too.
+trusted type event.CreateEvent struct {
+	Object          client.Object
+	IsInInitialList bool
+} requires Object != nil && frozen(Object)
+trusted type event.UpdateEvent struct {
+	ObjectOld client.Object
+	ObjectNew client.Object
+} requires ObjectOld != nil && frozen(ObjectOld) && ObjectNew != nil && frozen(ObjectNew)
+trusted type event.DeleteEvent struct {
+	Object             client.Object
+	DeleteStateUnknown bool
+} requires Object != nil && frozen(Object)
+trusted type event.GenericEvent struct {
+	Object client.Object
+} requires Object != nil && frozen(Object)

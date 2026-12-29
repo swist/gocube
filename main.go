@@ -15,6 +15,7 @@ import (
 	"go/token"
 	"os"
 	"runtime/debug"
+	"strings"
 )
 
 // posError is an error at a place in a file.
@@ -57,7 +58,7 @@ func pass(name string, src []byte, taken map[string]bool, again bool) (decls []*
 			if !ok {
 				panic(r)
 			}
-			err = &posError{fset.Position(e.Pos), note + e.Msg}
+			err = &posError{fset.Position(e.Pos), note + fromInstance.Replace(e.Msg)}
 		}
 	}()
 	decls, p := parseFile(file, src, map[string]*Con{})
@@ -151,6 +152,8 @@ func usedFirst(decls []*Decl, consts map[string]*constDecl) (out []*Decl) {
 				}
 				if after := toks[max(i-1, 0)].kind == token.PERIOD; after && !u.Method && u.Kind != "trusted" {
 					continue // a field
+				} else if !after && strings.Contains(u.Name, ".") {
+					continue // a field in its declaration, or a parameter, that has the name of something else
 				}
 				if u.Kind == "checked" && !variable {
 					continue // only bodies can use it, and those come last
@@ -165,6 +168,13 @@ func usedFirst(decls []*Decl, consts map[string]*constDecl) (out []*Decl) {
 			old := variable
 			variable = d.Kind == "var" || d.Kind == "value"
 			look(d.toks, d.First, d.Last)
+			for _, name := range d.Iface.embeds() {
+				for _, u := range names[shortName(name)] {
+					if u.Name == name {
+						add(u)
+					}
+				}
+			}
 			variable = old
 			out = append(out, d)
 		}

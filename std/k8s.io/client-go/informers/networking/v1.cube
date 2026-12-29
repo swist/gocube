@@ -1,0 +1,97 @@
+package v1
+
+// Written by controllers/gen.
+
+import (
+	v1 "k8s.io/client-go/informers/networking/v1"
+	listersnetworkingv1 "k8s.io/client-go/listers/networking/v1"
+	"k8s.io/client-go/tools/cache"
+)
+
+trusted type v1.IPAddressInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersnetworkingv1.IPAddressLister
+		ensures result != nil
+}
+
+trusted type v1.IngressClassInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersnetworkingv1.IngressClassLister
+		ensures result != nil
+}
+
+trusted type v1.IngressInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersnetworkingv1.IngressLister
+		ensures result != nil
+}
+
+trusted type v1.NetworkPolicyInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersnetworkingv1.NetworkPolicyLister
+		ensures result != nil
+}
+
+trusted type v1.ServiceCIDRInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersnetworkingv1.ServiceCIDRLister
+		ensures result != nil
+}
+
+trusted type v1.TypedIPAddressInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersnetworkingv1.IPAddressLister
+		ensures result != nil
+	...
+}
+
+trusted type v1.TypedIngressClassInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersnetworkingv1.IngressClassLister
+		ensures result != nil
+	...
+}
+
+trusted type v1.TypedIngressInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersnetworkingv1.IngressLister
+		ensures result != nil
+	...
+}
+
+trusted type v1.TypedNetworkPolicyInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersnetworkingv1.NetworkPolicyLister
+		ensures result != nil
+	...
+}
+
+trusted type v1.TypedServiceCIDRInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersnetworkingv1.ServiceCIDRLister
+		ensures result != nil
+	...
+}
+
+trusted type v1.Interface interface {
+	IPAddresses() v1.TypedIPAddressInformer
+		ensures result != nil
+	IngressClasses() v1.TypedIngressClassInformer
+		ensures result != nil
+	Ingresses() v1.TypedIngressInformer
+		ensures result != nil
+	NetworkPolicies() v1.TypedNetworkPolicyInformer
+		ensures result != nil
+	ServiceCIDRs() v1.TypedServiceCIDRInformer
+		ensures result != nil
+}

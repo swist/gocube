@@ -1,0 +1,14 @@
+package core
+
+// Written by controllers/gen.
+
+import (
+	"k8s.io/client-go/informers/core"
+	"k8s.io/client-go/informers/core/v1"
+)
+
+trusted type core.Interface interface {
+	V1() v1.Interface
+		ensures result != nil
+	...
+}

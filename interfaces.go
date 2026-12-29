@@ -30,6 +30,7 @@ package main
 //     pointer in one gives it away for good. I call these free.
 
 import (
+	"cmp"
 	"go/token"
 	"slices"
 	"strings"
@@ -40,6 +41,8 @@ type Iface struct {
 	Name    string
 	Methods []string // declared here
 	Embeds  []Expr
+	decls   []*Decl // of the methods
+	Open    bool    // it has more methods, which nobody wrote down
 	free    *bool
 }
 
@@ -82,6 +85,14 @@ func (p *parser) isInterface() bool {
 	if i += 2; p.toks[i].kind == token.PERIOD {
 		i += 2
 	}
+	if p.isTemplate(i) {
+		for i++; p.toks[i].kind != token.RBRACK; i++ {
+			if p.toks[i].kind == token.EOF {
+				return false
+			}
+		}
+		i++
+	}
 	return p.toks[i].kind == token.INTERFACE && p.toks[i+1].kind == token.LBRACE
 }
 
@@ -94,11 +105,30 @@ func (p *parser) interfaceDecl(d *Decl) []*Decl {
 	d.Last = p.i
 	d.Kind, d.Sort, d.Iface = "trusted", "type", &Iface{Name: d.Name}
 	d.Open, d.Close = p.i, p.i
+	if p.isTemplate(p.i) {
+		if d.Kind = "trusted"; !strings.Contains(d.Name, ".") {
+			fail(p.peek().pos, "an interface with parameters of its own only works for a trusted one, from another package")
+		}
+		p.next()
+		p.anyIsValue(false)
+		d.TParams = p.params(token.RBRACK)
+		p.anyIsValue(true)
+		d.Template = true
+	}
 	p.want(token.INTERFACE)
 	p.want(token.LBRACE)
 	out := []*Decl{d}
 	for p.peek().kind != token.RBRACE {
 		first := p.i
+		if t := p.peek(); t.kind == token.ELLIPSIS {
+			if !strings.Contains(d.Name, ".") {
+				fail(t.pos, "... says that there are more methods, which only makes sense for an interface from another package")
+			}
+			p.next()
+			d.Iface.Open = true
+			p.got(token.SEMICOLON)
+			break
+		}
 		m := &Decl{Kind: "trusted", Sort: "func", Method: true, At: p.peek().pos, First: p.i}
 		if t := p.peek(); t.kind == token.IDENT && t.lit == "pure" && p.toks[p.i+1].kind == token.IDENT {
 			p.next()
@@ -143,23 +173,40 @@ func (p *parser) interfaceDecl(d *Decl) []*Decl {
 		if m.Last == first {
 			break
 		}
-		out = append(out, m)
+		out, d.Iface.decls = append(out, m), append(d.Iface.decls, m)
 		if !p.got(token.SEMICOLON) {
 			break
 		}
 	}
 	p.want(token.RBRACE)
+	d.Stop = p.i
 	p.endDecl()
 	return out
 }
 
 // checkInterface replaces the declaration of pkg.Name, which starts at offset from, by Go that
 // compares it with the real one.
-func (p *parser) checkInterface(from, first int) {
+func (p *parser) checkInterface(from, first int, open bool) {
 	text, to := "", p.lastEnd()
-	for _, t := range p.toks[first+4 : p.i] { // after type pkg.Name
+	own, tparams := "", ""
+	begin := first + 4 // after type pkg.Name
+	if p.isTemplate(begin) {
+		var names []string
+		for ; p.toks[begin].kind != token.INTERFACE; begin++ {
+			t := p.toks[begin]
+			if k := p.toks[begin-1].kind; k == token.LBRACK || k == token.COMMA {
+				names = append(names, t.lit)
+			}
+			tparams += cmp.Or(t.lit, t.kind.String()) + " "
+		}
+		own = "[" + strings.Join(names, ", ") + "]"
+	}
+	for _, t := range p.toks[begin:p.i] {
 		at := p.file.Offset(t.pos)
 		if at >= to || slices.ContainsFunc(p.erase, func(s span) bool { return s.from <= at && at < s.to }) {
+			continue
+		}
+		if t.kind == token.ELLIPSIS && open && at >= p.file.Offset(p.toks[p.i-3].pos) {
 			continue
 		}
 		if t.kind == token.SEMICOLON {
@@ -171,7 +218,7 @@ func (p *parser) checkInterface(from, first int) {
 		}
 	}
 	text = strings.TrimSuffix(text, "; ")
-	p.erase = append(p.erase, span{from, to, "func _(a " + p.toks[first+1].lit + "." + p.toks[first+3].lit + ", b " + text + ") { b = a; a = b } "})
+	p.erase = append(p.erase, span{from, to, "func _" + tparams + "(a " + p.toks[first+1].lit + "." + p.toks[first+3].lit + own + ", b " + text + ") { b = a" + map[bool]string{false: "; a = b"}[open] + " } "})
 }
 
 // interfaceContract is contract, for a method without a body.
@@ -358,6 +405,26 @@ func (ck *Checker) embedded(i *Iface) (out []Value) {
 	return out
 }
 
+// embeds gives the names of the interfaces that are embedded in one.
+func (i *Iface) embeds() (out []string) {
+	if i == nil {
+		return nil
+	}
+	for _, e := range i.Embeds {
+		visit(e, func(n any) {
+			switch n := n.(type) {
+			case *Sel:
+				if pkg, ok := n.X.(*Ident); ok {
+					out = append(out, pkg.Name+"."+n.Name)
+				}
+			case *Ident:
+				out = append(out, n.Name)
+			}
+		})
+	}
+	return out
+}
+
 // methodsOf lists the methods of an interface.
 func (ck *Checker) methodsOf(name string) (out []*Global) {
 	if name == "error" {
@@ -387,7 +454,10 @@ func (ck *Checker) isFree(name string) bool {
 		return true // any, and error
 	}
 	if i.free == nil {
-		free := !slices.ContainsFunc(ck.methodsOf(name), func(g *Global) bool { return claimsOf(g.Decl.Requires, "self") })
+		free := !slices.ContainsFunc(i.decls, func(d *Decl) bool { return claimsOf(d.Requires, "self") })
+		for _, e := range ck.embedded(i) {
+			free = free && ck.isFree(ifaceName(e))
+		}
 		i.free = &free
 	}
 	return *i.free
@@ -417,10 +487,16 @@ type given struct {
 	ptr  Value
 	elem Value // what it points to, or inside
 	name string
+
+	where string // if it's not an interface
+	fixed bool   // it was frozen before, and is only read here
 }
 
 // fitTo is fits, but where an interface is needed, it puts the value in one.
 func (c Ctx) fitTo(e Expr, t Term, got, want Value) Term {
+	if isFixed(got) || isFixed(want) {
+		got, want = c.fixedTo(e, eval(c.Env, t), got, want)
+	}
 	if isIface(want) && !isIface(got) {
 		return c.toIface(e, t, got, want)
 	}
@@ -428,7 +504,7 @@ func (c Ctx) fitTo(e Expr, t Term, got, want Value) Term {
 		c.fulfils(e.Pos(), got, want)
 		if v := eval(c.Env, t); !c.Lending && c.isFree(ifaceName(want)) && !c.Spec && c.Owner {
 			if slices.ContainsFunc(c.Unfree, func(x Value) bool { return equal(c.level(), x, v) }) || !c.isFree(ifaceName(got)) {
-				c.givesAway(given{e.Pos(), v, inside, ifaceName(want)})
+				c.givesAway(given{at: e.Pos(), ptr: v, elem: inside, name: ifaceName(want)})
 			}
 		}
 		return t
@@ -466,7 +542,7 @@ func (c Ctx) toIface(e Expr, t Term, got, want Value) Term {
 			c.mustProve(e.Pos(), "that this pointer isn't nil. In an interface, it wouldn't be equal to nil any more, which is a common mistake", negate(prim("same", v, null(got))))
 		}
 		if c.isFree(name) && !c.Lending {
-			c.givesAway(given{e.Pos(), v, got.(VPrim).Args[0], name})
+			c.givesAway(given{at: e.Pos(), ptr: v, elem: got.(VPrim).Args[0], name: name})
 		}
 	} else if d, ok := got.(VData); ok && len(d.D.Guards) > 0 && !c.Spec {
 		fail(e.Pos(), "%s says something about memory in its requires, so only a pointer to one can be put in an interface for now", d.D.Name)
@@ -513,13 +589,20 @@ func (c Ctx) settleGiven() Ctx {
 	list := *c.Gave
 	c.Gave = c.newList() // each branch has its own from here
 	for _, g := range list {
-		c = c.freeze(g.at, g.ptr, g.elem, "an interface ("+g.name+") that everybody may use")
+		if g.fixed {
+			c = c.holdFixed(g.ptr, g.elem)
+			continue
+		}
+		c = c.freeze(g.at, g.ptr, g.elem, cmp.Or(g.where, "an interface ("+g.name+") that everybody may use"))
 	}
 	return c
 }
 
 func (c Ctx) freeze(at token.Pos, ptr, elem Value, where string) Ctx {
 	if c.proves(prim("same", ptr, prim("nil", elem))) || c.proves(VLit{false}) {
+		return c
+	}
+	if c.forEverybody(elem) {
 		return c
 	}
 	if hasMutex(elem) {
@@ -565,6 +648,15 @@ func (c Ctx) freeze(at token.Pos, ptr, elem Value, where string) Ctx {
 		return c
 	}
 	c.Held[i].Read, c.Held[i].Frozen, c.Held[i].FrozenAt = true, true, at
+	c.Held[i].InField = strings.HasPrefix(where, "a field")
+	if m.Unless == nil { // what a contract says about it later is about frozenValue
+		try(func() {
+			is := c.fieldwise(m.Type, c.quote(frozenValue(ptr)), c.quote(m.Val))
+			if is != nil {
+				c = c.assume(eval(c.Env, is), true)
+			}
+		})
+	}
 	return c
 }
 
@@ -652,6 +744,9 @@ func (c Ctx) asks(at token.Pos, w Value) {
 
 // whyFrozen says since when m can't be written to.
 func (c Ctx) whyFrozen(m cell) string {
+	if m.InField {
+		return "it's in a field that says frozen(...)" + c.sinceLine(m.FrozenAt) + ", and whoever has a copy of that may look at it at any time. Give the field a new pointer instead"
+	}
 	if m.FrozenAt.IsValid() {
 		return "it was put in an interface" + c.onLine(m.FrozenAt) + ", and whoever has that may look at it at any time"
 	}
@@ -660,8 +755,8 @@ func (c Ctx) whyFrozen(m cell) string {
 
 // claimIface handles owns(r) and the like, where r is an interface.
 func (c Ctx) claimIface(id *Ident, x Expr, v, ty Value) claim {
-	if id.Name != "owns" && id.Name != "reads" {
-		fail(id.At, "%s doesn't work for an interface. Say owns or reads, or nothing if everybody may use it", id.Name)
+	if id.Name != "owns" && id.Name != "reads" && id.Name != "frozen" {
+		fail(id.At, "%s doesn't work for an interface. Say owns, reads or frozen, or nothing if everybody may use it", id.Name)
 	}
 	if b, ok := v.(VPrim); ok && b.Op == "boxed" { // it's known what is in it
 		for _, t := range c.InIfaces {
@@ -682,6 +777,9 @@ func (c Ctx) claimIface(id *Ident, x Expr, v, ty Value) claim {
 func (ck *Checker) forEverybody(ty Value) bool {
 	if p, ok := ty.(VPrim); !ok || !strings.HasPrefix(p.Op, opaque) {
 		return false
+	}
+	if ck.ForAll[typeName(ty)] {
+		return true
 	}
 	some := false
 	for _, g := range ck.Globals {
@@ -789,6 +887,9 @@ func (c Ctx) foundIn(p, elem, unless Value) Ctx {
 			return c
 		}
 	}
+	if r := inRange(elem, frozenValue(p)); r != nil {
+		c = c.assume(either(unless, r), true)
+	}
 	return c.hold(cell{Ptr: p, Val: frozenValue(p), Type: elem, Read: true, Frozen: true, Unless: unless})
 }
 
@@ -853,9 +954,12 @@ func (c Ctx) fulfils(at token.Pos, got, want Value) {
 	for _, m := range list {
 		short := shortName(m.Decl.Name)
 		path, g := ck.promoted(at, got, short)
+		if g == nil && ck.goHas(text, short) {
+			continue // believed, as all that the contracts of a library say
+		}
 		if g == nil {
 			why := ""
-			if p, ok := got.(VPrim); ok && (strings.HasPrefix(p.Op, opaque) || p.Op == "*") && strings.Contains(text, ".") {
+			if p, ok := got.(VPrim); ok && (strings.HasPrefix(p.Op, opaque) || isPointer(p)) && strings.Contains(text, ".") {
 				why = ", as far as gocube knows. If it does, say so: trusted func (x " + text + ") " + short + "(...)"
 			}
 			fail(at, "%s has no method %s, so it can't be used as %s%s", text, short, name, why)
@@ -871,6 +975,7 @@ func (c Ctx) fulfils(at token.Pos, got, want Value) {
 		}
 		funcs = append(funcs, func() { ck.throughIface(at, got, want, text, m) })
 	}
+	ck.fulfilsMore(at, got, text, name)
 	ck.Fulfilled[key] = true
 	ck.Bodies = append(ck.Bodies, funcs...)
 }
@@ -986,6 +1091,9 @@ func (c Ctx) typeAssert(e *TypeAssert) (out Ctx, v, ok, ty Value) {
 		if g != nil {
 			_, ptr = g.Decl.Params[0].Type.(*Deref)
 		}
+		if text, _ := (Ctx{Checker: c.Checker}).typeText(ty); g == nil && c.goHas(text, short) {
+			continue
+		}
 		if g == nil || ptr && !isPointer(ty) && len(path) == 0 {
 			fail(e.Type.Pos(), "a %s is never in a %s, because it has no method %s", c.show(ty), c.show(from), short)
 		}
@@ -1008,6 +1116,9 @@ func (c Ctx) typeAssert(e *TypeAssert) (out Ctx, v, ok, ty Value) {
 	}
 	if i := c.find(x); i >= 0 && equal(c.level(), c.Held[i].Type, inside) {
 		m := c.Held[i]
+		if m.Frozen {
+			return c.foundIn(v, elem, either(m.Unless, negate(ok))), v, ok, ty
+		}
 		if guarded(elem) {
 			fail(e.At, "%s has a requires about memory that belongs to it, and that isn't known here", c.show(elem))
 		}
@@ -1017,7 +1128,7 @@ func (c Ctx) typeAssert(e *TypeAssert) (out Ctx, v, ok, ty Value) {
 		c = c.hold(cell{Ptr: v, Val: c.Env[c.level()-1], Type: elem, Read: m.Read, Unless: either(m.Unless, negate(ok)), Parent: m.Parent})
 		return c.assume(either(negate(ok), negate(prim("same", v, null(ty)))), true), v, ok, ty
 	}
-	if c.isFree(ifaceName(from)) && !slices.ContainsFunc(c.Unfree, func(u Value) bool { return equal(c.level(), u, x) }) {
+	if (isFixed(from) || c.isFree(ifaceName(from))) && !slices.ContainsFunc(c.Unfree, func(u Value) bool { return equal(c.level(), u, x) }) {
 		return c.foundIn(v, elem, negate(ok)), v, ok, ty
 	}
 	return c, v, ok, ty

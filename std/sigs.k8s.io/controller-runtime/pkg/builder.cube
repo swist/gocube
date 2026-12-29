@@ -1,0 +1,70 @@
+package builder
+
+import (
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
+)
+
+// Each method returns the Builder that it was called on. The object only says which type it's
+// about.
+trusted type builder.Builder
+trusted func builder.ControllerManagedBy(m manager.Manager) *builder.Builder
+	requires m != nil
+	ensures owns(result)
+trusted func (b *builder.Builder) For(object client.Object, opts ...builder.ForOption) *builder.Builder
+	requires object != nil && reads(object)
+	preserves owns(b)
+	ensures result == b
+trusted func (b *builder.Builder) Owns(object client.Object, opts ...builder.OwnsOption) *builder.Builder
+	requires object != nil && reads(object)
+	preserves owns(b)
+	ensures result == b
+trusted func (b *builder.Builder) Watches(object client.Object, eventHandler handler.EventHandler, opts ...builder.WatchesOption) *builder.Builder
+	requires object != nil && reads(object) && eventHandler != nil
+	preserves owns(b)
+	ensures result == b
+trusted func (b *builder.Builder) Named(name string) *builder.Builder
+	preserves owns(b)
+	ensures result == b
+trusted func (b *builder.Builder) WithOptions(options controller.Options) *builder.Builder
+	preserves owns(b)
+	ensures result == b
+trusted func (b *builder.Builder) WithEventFilter(p predicate.Predicate) *builder.Builder
+	requires p != nil
+	preserves owns(b)
+	ensures result == b
+// The controller starts src and receives from it.
+trusted func (b *builder.Builder) WatchesRawSource(src source.Source) *builder.Builder
+	requires src != nil
+	preserves owns(b)
+	ensures result == b
+trusted func (b *builder.Builder) Complete(r reconcile.Reconciler) error
+	requires r != nil
+	preserves owns(b)
+trusted func builder.WithPredicates(predicates ...predicate.Predicate) builder.Predicates
+
+trusted type builder.WebhookBuilder[T runtime.Object]
+trusted func builder.WebhookManagedBy[T runtime.Object](m manager.Manager, object T) *builder.WebhookBuilder[T]
+	requires m != nil && object != nil && reads(object)
+	ensures owns(result)
+trusted func (b *builder.WebhookBuilder[T]) WithDefaulter(defaulter admission.Defaulter[T], opts ...admission.DefaulterOption) *builder.WebhookBuilder[T]
+	requires defaulter != nil
+	preserves owns(b)
+	ensures result == b
+trusted func (b *builder.WebhookBuilder[T]) WithValidator(validator admission.Validator[T]) *builder.WebhookBuilder[T]
+	requires validator != nil
+	preserves owns(b)
+	ensures result == b
+trusted func (b *builder.WebhookBuilder[T]) RecoverPanic(recoverPanic bool) *builder.WebhookBuilder[T]
+	preserves owns(b)
+	ensures result == b
+trusted func (b *builder.WebhookBuilder[T]) Complete() error
+	preserves owns(b)

@@ -46,13 +46,18 @@ func (c Ctx) mayEnd(ty Value) bool {
 	if !ok || len(p.Args) > 0 {
 		return false
 	}
+	if i := c.Ifaces[ifaceName(ty)]; i != nil {
+		return c.Enders[i.Name] || slices.ContainsFunc(c.embedded(i), c.mayEnd)
+	}
 	name, ok := strings.CutPrefix(p.Op, opaque)
 	return ok && c.Enders[name]
 }
 
 // ending lists the types that some contract uses with ends or ended.
 func (ck *Checker) ending(decls []*Decl) {
-	ck.Enders = map[string]bool{}
+	if ck.Enders == nil {
+		ck.Enders = map[string]bool{}
+	}
 	for _, d := range decls {
 		types := map[string]Expr{}
 		for _, p := range d.Params {
@@ -66,6 +71,8 @@ func (ck *Checker) ending(decls []*Decl) {
 				if x := aboutEnd(n); x != nil {
 					if t := typeText(types[x.Name]); t != "" {
 						ck.Enders[t] = true
+					} else if k, ok := types[x.Name].(*Known); ok { // self
+						ck.Enders[ifaceName(k.V)] = true
 					}
 				}
 			})
@@ -230,6 +237,9 @@ func (c Ctx) cancelFunc(e Expr) (x Value, ty Value) {
 		}
 	default:
 		return nil, nil
+	}
+	if sel, ok := call.Fn.(*Sel); ok && c.effectful(sel.X) {
+		return nil, nil // it's given a name first
 	}
 	if m := c.method(call); m != call {
 		return nil, nil

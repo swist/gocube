@@ -160,7 +160,7 @@ func (c Ctx) unify(us unknownTypes, pattern, v Value) {
 			}
 		}
 	case VPrim:
-		if v, ok := v.(VPrim); ok && (v.Op == p.Op || isChan(p) && v.Op == "chan") {
+		if v, ok := v.(VPrim); ok && (v.Op == p.Op || isChan(p) && v.Op == "chan" || isPointer(p) && isPointer(v)) {
 			all(p.Args, v.Args)
 		}
 	case VData:
@@ -492,7 +492,7 @@ func (c Ctx) typeText(v Value) (string, bool) {
 			s, ok2 := c.typeText(v.Args[1])
 			return "map[" + k + "]" + s, ok1 && ok2
 		}
-		if v.Op == "*" {
+		if isPointer(v) {
 			s, ok := c.typeText(v.Args[0])
 			return "*" + s, ok
 		}

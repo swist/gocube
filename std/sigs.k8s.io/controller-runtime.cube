@@ -1,0 +1,39 @@
+package controllerruntime
+
+import (
+	"context"
+	"github.com/go-logr/logr"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/rest"
+	controllerruntime "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
+)
+
+// It ends by itself, when the program is told to stop.
+trusted func controllerruntime.SetupSignalHandler() context.Context
+	ensures ends(result)
+trusted func controllerruntime.GetConfigOrDie() *rest.Config
+	ensures result != nil
+trusted func controllerruntime.GetConfig() (*rest.Config, error)
+	ensures err != nil || result != nil
+trusted func controllerruntime.NewManager(config *rest.Config, options manager.Options) (manager.Manager, error)
+	requires config != nil
+	ensures err != nil || result != nil
+trusted func controllerruntime.NewControllerManagedBy(m manager.Manager) *builder.Builder
+	requires m != nil
+	ensures owns(result)
+trusted func controllerruntime.NewWebhookManagedBy[T runtime.Object](mgr manager.Manager, obj T) *builder.WebhookBuilder[T]
+	requires mgr != nil && obj != nil && reads(obj)
+	ensures owns(result)
+trusted func controllerruntime.SetControllerReference(owner, controlled metav1.Object, scheme *runtime.Scheme, opts ...controllerutil.OwnerReferenceOption) error
+	requires owner != nil && controlled != nil && scheme != nil
+	requires reads(owner)
+	preserves owns(controlled)
+trusted func controllerruntime.SetLogger(l logr.Logger)
+trusted var controllerruntime.Log logr.Logger
+trusted func controllerruntime.LoggerFrom(ctx context.Context, keysAndValues ...any) logr.Logger
+trusted func controllerruntime.LoggerInto(ctx context.Context, log logr.Logger) (out context.Context)
+	ensures !ends(ctx) || ends(out)

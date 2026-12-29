@@ -1,0 +1,11 @@
+package logr
+
+import "github.com/go-logr/logr"
+
+trusted type logr.Logger
+trusted func (l logr.Logger) Info(msg string, keysAndValues ...any)
+trusted func (l logr.Logger) Error(err error, msg string, keysAndValues ...any)
+trusted func (l logr.Logger) V(level int) logr.Logger
+trusted func (l logr.Logger) WithValues(keysAndValues ...any) logr.Logger
+trusted func (l logr.Logger) WithName(name string) logr.Logger
+trusted func (l logr.Logger) Enabled() bool

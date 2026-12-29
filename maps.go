@@ -572,6 +572,12 @@ func (ck *Checker) replacing(decls []*Decl) {
 			continue
 		}
 		visit(d.Body, func(n any) {
+			switch n := n.(type) {
+			case *Store:
+				ck.touches(n.Place)
+			case *AddressOf:
+				ck.touches(n.X)
+			}
 			if s, ok := n.(*Store); ok {
 				switch p := s.Place.(type) {
 				case *Sel:
@@ -582,6 +588,20 @@ func (ck *Checker) replacing(decls []*Decl) {
 			}
 		})
 	}
+}
+
+func (ck *Checker) touches(place Expr) {
+	if ck.Touched == nil {
+		ck.Touched = map[string]bool{}
+	}
+	if d, ok := place.(*Deref); ok {
+		place = d.X
+	}
+	visit(place, func(n any) {
+		if s, ok := n.(*Sel); ok {
+			ck.Touched[s.Name] = true
+		}
+	})
 }
 
 // ---- In contracts

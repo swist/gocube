@@ -1,0 +1,52 @@
+package v1
+
+// Written by controllers/gen.
+
+import (
+	"context"
+	policyv1 "k8s.io/api/policy/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/watch"
+	v1 "k8s.io/client-go/kubernetes/typed/policy/v1"
+)
+
+trusted type v1.EvictionsGetter interface {
+	Evictions(namespace string) v1.EvictionInterface
+		ensures result != nil
+}
+
+trusted type v1.PodDisruptionBudgetInterface interface {
+	Create(ctx context.Context, podDisruptionBudget *policyv1.PodDisruptionBudget, opts metav1.CreateOptions) (*policyv1.PodDisruptionBudget, error)
+		requires reads(podDisruptionBudget)
+		ensures err != nil || owns(result)
+	Delete(ctx context.Context, name string, opts metav1.DeleteOptions) error
+	DeleteCollection(ctx context.Context, opts metav1.DeleteOptions, listOpts metav1.ListOptions) error
+	Get(ctx context.Context, name string, opts metav1.GetOptions) (*policyv1.PodDisruptionBudget, error)
+		ensures err != nil || owns(result)
+	List(ctx context.Context, opts metav1.ListOptions) (*policyv1.PodDisruptionBudgetList, error)
+		ensures err != nil || owns(result)
+	Patch(ctx context.Context, name string, pt types.PatchType, data []byte, opts metav1.PatchOptions, subresources ...string) (result *policyv1.PodDisruptionBudget, err error)
+		requires reads(data)
+		ensures err != nil || owns(result)
+	Update(ctx context.Context, podDisruptionBudget *policyv1.PodDisruptionBudget, opts metav1.UpdateOptions) (*policyv1.PodDisruptionBudget, error)
+		requires reads(podDisruptionBudget)
+		ensures err != nil || owns(result)
+	UpdateStatus(ctx context.Context, podDisruptionBudget *policyv1.PodDisruptionBudget, opts metav1.UpdateOptions) (*policyv1.PodDisruptionBudget, error)
+		requires reads(podDisruptionBudget)
+		ensures err != nil || owns(result)
+	Watch(ctx context.Context, opts metav1.ListOptions) (watch.Interface, error)
+		ensures err != nil || result != nil
+	...
+}
+
+trusted type v1.PodDisruptionBudgetsGetter interface {
+	PodDisruptionBudgets(namespace string) v1.PodDisruptionBudgetInterface
+		ensures result != nil
+}
+
+trusted type v1.PolicyV1Interface interface {
+	v1.EvictionsGetter
+	v1.PodDisruptionBudgetsGetter
+	...
+}

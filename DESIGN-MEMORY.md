@@ -42,7 +42,7 @@ How checked code deals with memory that changes. Lessons 10 to 17 work today. **
 
 ## Choices made for mutexes
 
-- **A mutex guards all other fields of its struct**, and the struct's `requires` is what they promise. So it needs no new syntax. The price is that fields can't be left out.
+- **A mutex guards all other fields of its struct**, and the struct's `requires` is what they promise. So it needs no new syntax. Since lesson 25, fields above the mutex that nobody writes to are left out.
 - **`shared(p)` is a fact, `owns(p)` means locked.** A new struct with a mutex is shared at once, so nobody has to say when sharing begins.
 - **`shared(p)` in a `requires` also means "not locked by the caller".** That catches a func that locks what its caller has locked. It refuses some calls that would be fine.
 - **An unlock can't be forgotten**, although other memory can.
@@ -132,13 +132,27 @@ How checked code deals with memory that changes. Lessons 10 to 17 work today. **
 - **A timer is a channel with a trusted contract**, and nothing in the checker knows about time.
 - **A goroutine waits only for the group of the code right around it.** Deeper down, it could be waiting for itself.
 
+## Choices made for controllers
+
+- **Types are read from compiled packages, and contracts aren't guessed.** What Go has compiled can't be wrong about a type. What a func does to memory can only be believed, so somebody has to write that down. The one exception is `DeepCopy`, which is generated from the type.
+- **An optional pointer is a value.** The other way would be to own it, and then no struct with a `*int32` could be copied. So the checker gives up writing through it, which hardly any controller does.
+- **A fixed pointer in a contract is told apart from its contents.** `a == b` for two pointers is about the address, also in a deep copy.
+- **What's in a cache is frozen**, with the same word that an `error` uses. A right that ends when the cache changes would be more exact, but Kubernetes itself never changes such an object. It puts a new one there.
+- **A generic type that is only trusted is copied for each use**, as text. Then all that works for ordinary trusted types works for these.
+- **`errgroup` is turned into a `WaitGroup` and a `cancel`** before the check, as with `wg.Add`. The hang check then needs nothing new. A limit is taken as waiting for all of the group, which is more than needed.
+- **A type can say that it's `shared`.** Before, the checker worked that out from its methods, and a type without any was refused.
+- **Reading a flag gives something unknown each time**, instead of a rule about when `Parse` runs.
+- **Which fields of a mutex's struct are steady is worked out**, from all writes in the package. It could be a word on the field, but there's nothing to choose.
+
 ## Later
 
 **What a channel says about all its values.** The count is there now. The next step is which values they are, for example all of `nums`, in any order. Also a `done` channel that gives memory back when it is closed.
 
 **A `WaitGroup` that is passed on**, and one goroutine per element. The first needs a contract for what a group still owes, and the second needs to split a slice.
 
-**More about mutexes.** Letting a struct say which fields its mutex guards, for example `mu guards n, items`. Then `owns` has to work per field. Also how a shared value changes over time, such as a counter that only goes up.
+**More about controllers.** That each item from a queue gets its `Done`, that a finalizer stays until the cleanup worked, and that a second reconcile changes nothing.
+
+**More about mutexes.** Two locks of the same type at once need an order. Also how a shared value changes over time, such as a counter that only goes up.
 
 **A part of a slice for each goroutine.** `xs[:k]` and `xs[k:]` would have to split `owns(xs)`, and be joined again after `Wait`.
 

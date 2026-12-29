@@ -1,0 +1,43 @@
+package manager
+
+import (
+	"context"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/record"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/healthz"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
+)
+
+// The manager calls Start in a goroutine of its own, and waits for it after ctx has ended.
+trusted type manager.Runnable interface {
+	Start(ctx context.Context) error
+		requires ends(ctx)
+}
+trusted type manager.Manager interface {
+	Add(r manager.Runnable) error
+		requires r != nil
+	Start(ctx context.Context) error
+		requires ends(ctx)
+	GetClient() client.Client
+		ensures result != nil
+	GetAPIReader() client.Reader
+		ensures result != nil
+	GetScheme() *runtime.Scheme
+		ensures result != nil
+	GetConfig() *rest.Config
+		ensures result != nil
+	GetFieldIndexer() client.FieldIndexer
+		ensures result != nil
+	GetEventRecorderFor(name string) record.EventRecorder
+		ensures result != nil
+	AddHealthzCheck(name string, check healthz.Checker) error
+		requires check != nil
+	AddReadyzCheck(name string, check healthz.Checker) error
+		requires check != nil
+	...
+}
+trusted func manager.New(config *rest.Config, options manager.Options) (manager.Manager, error)
+	requires config != nil
+	ensures err != nil || result != nil

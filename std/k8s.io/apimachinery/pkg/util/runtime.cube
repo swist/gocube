@@ -1,0 +1,10 @@
+package runtime
+
+import "k8s.io/apimachinery/pkg/util/runtime"
+
+trusted func runtime.HandleError(err error)
+// After a panic, it writes a line to the log and panics again.
+trusted func runtime.HandleCrash(additionalHandlers ...func(any))
+// It panics if err isn't nil.
+trusted func runtime.Must(err error)
+	ensures err == nil

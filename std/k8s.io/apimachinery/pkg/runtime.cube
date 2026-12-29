@@ -1,0 +1,18 @@
+package runtime
+
+import "k8s.io/apimachinery/pkg/runtime"
+
+// What is in one is an object of its own, such as a *corev1.Pod, so a call needs owns or
+// reads for it, the same as for the pointer.
+trusted type runtime.Object interface {
+	DeepCopyObject() runtime.Object
+		requires reads(self)
+		ensures result != nil && owns(result)
+	...
+}
+
+// A Scheme is filled once, when the program starts. That nobody adds a type to it while
+// others use it isn't checked.
+trusted type runtime.Scheme shared
+trusted func runtime.NewScheme() *runtime.Scheme
+	ensures result != nil

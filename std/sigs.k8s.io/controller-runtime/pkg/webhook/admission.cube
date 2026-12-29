@@ -1,0 +1,23 @@
+package admission
+
+import (
+	"context"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
+)
+
+// Each request gets an object of its own. Requests come at the same time, so these methods
+// can't write to what belongs to the Defaulter or the Validator without a mutex.
+trusted type admission.Warnings []string
+trusted type admission.Defaulter[T runtime.Object] interface {
+	Default(ctx context.Context, obj T) error
+		preserves owns(obj)
+}
+trusted type admission.Validator[T runtime.Object] interface {
+	ValidateCreate(ctx context.Context, obj T) (warnings admission.Warnings, err error)
+		requires reads(obj)
+	ValidateUpdate(ctx context.Context, oldObj, newObj T) (warnings admission.Warnings, err error)
+		requires reads(oldObj) && reads(newObj)
+	ValidateDelete(ctx context.Context, obj T) (warnings admission.Warnings, err error)
+		requires reads(obj)
+}

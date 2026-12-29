@@ -1,0 +1,55 @@
+//go:build ignore
+
+package main
+
+import (
+	"context"
+	"fmt"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/client-go/tools/cache"
+	"k8s.io/client-go/util/workqueue"
+)
+
+pure type Controller struct {
+	queue workqueue.TypedRateLimitingInterface[string]
+} requires queue != nil
+
+checked func (c *Controller) runWorker(ctx context.Context)
+	requires reads(c)
+{
+	for c.processNextWorkItem(ctx) until ended(c.queue) {
+	}
+}
+
+checked func (c *Controller) processNextWorkItem(ctx context.Context) bool
+	requires reads(c)
+	ensures !result || !ended(c.queue)
+{
+	key, shutdown := c.queue.Get()
+	if shutdown {
+		return false
+	}
+	defer c.queue.Done(key)
+	if err := c.sync(ctx, key); err != nil {
+		if c.queue.NumRequeues(key) < 5 {
+			c.queue.AddRateLimited(key)
+			return true
+		}
+		utilruntime.HandleError(fmt.Errorf("giving up on %q: %w", key, err))
+	}
+	c.queue.Forget(key)
+	return true
+}
+
+checked func (c *Controller) sync(ctx context.Context, key string) error
+	requires reads(c)
+{
+	namespace, name, err := cache.SplitMetaNamespaceKey(key)
+	if err != nil {
+		return err
+	}
+	fmt.Println(namespace, name)
+	return nil
+}
+
+checked func main() {}

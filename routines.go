@@ -63,7 +63,7 @@ func (c Ctx) group(s *Var, next func(Ctx) Term) Term {
 	if ok {
 		id, _ = sel.X.(*Ident)
 	}
-	if id == nil || id.Name != "sync" || sel.Name != "WaitGroup" || c.lookup("sync") >= 0 {
+	if id == nil || id.Name != "sync" || sel.Name != "WaitGroup" || c.lookup("sync") >= 0 && !s.ErrGroup {
 		if id != nil && id.Name == "sync" && c.lookup("sync") >= 0 {
 			fail(s.At, "sync is a variable here, so this isn't a sync.WaitGroup")
 		}
@@ -75,7 +75,7 @@ func (c Ctx) group(s *Var, next func(Ctx) Term) Term {
 	if s.Name.Name == "_" {
 		fail(s.Name.At, "a WaitGroup needs a name")
 	}
-	c.Sync = true
+	c.Sync = c.Sync || !s.ErrGroup
 	v := c.target(s.Name, true)
 	c.Cells++
 	v.Type, v.ID, v.Group = groupType, c.level(), c.Cells
@@ -157,6 +157,19 @@ func (c Ctx) groupCall(e Expr, next func(Ctx) Term) Term {
 		}
 		c.waitsFor(sel.At, option{point: point{forGroup, c.groupName(i)}})
 		return c.wait(sel.At, group, next)
+	case "·full":
+		c.waitsFor(sel.At, option{point: point{forGroup, c.groupName(i)}})
+		return next(c)
+	case "SetLimit":
+		if len(call.Args) != 1 {
+			fail(sel.At, "SetLimit needs one number")
+		}
+		if slices.ContainsFunc(c.Started, func(r *routine) bool { return r.group == group }) {
+			fail(sel.At, "SetLimit panics if a goroutine of %s is still running, so it has to come before %s.Go", id.Name, id.Name)
+		}
+		n := eval(c.Env, c.check(call.Args[0], vInt))
+		c.mustProve(call.Args[0].Pos(), "that this limit isn't 0. Then Go would wait for ever", negate(prim("==", n, VLit{int64(0)})))
+		return next(c)
 	case "Add", "Done":
 		fail(sel.At, "%s only works if it's clear that the numbers agree: %s.Add(1) with go func() { defer %s.Done(); ... }() after it, or %s.Add(n) before a loop with n rounds that starts one in each. %s.Go(func() { ... }) does the counting for you", sel.Name, id.Name, id.Name, id.Name, id.Name)
 	}
@@ -285,6 +298,9 @@ func (c Ctx) start(at token.Pos, body *Block, literal, waited bool, group string
 			rest = append(rest, m)
 			continue
 		}
+		if m.Volatile {
+			fail(at, "possible race: a goroutine can't use %s, because %s", c.show(m.Ptr), whyVolatile)
+		}
 		c.used(m, more)
 		if equal(c.level(), m.Type, funcLent) && !waited && group == "" {
 			fail(at, "the caller only lent %s until this func returns, and nobody waits for a goroutine started with go. Use wg.Go and wg.Wait", c.show(m.Ptr))
@@ -295,7 +311,7 @@ func (c Ctx) start(at token.Pos, body *Block, literal, waited bool, group string
 			c.Gone = append(c.Gone[:len(c.Gone):len(c.Gone)], gone{ptr: m.Ptr, at: at})
 		} else {
 			mine.Read = true
-			if !slices.Contains(m.Readers, at) { // it's there if this is one of many
+			if !m.Frozen && !slices.Contains(m.Readers, at) { // it's there if this is one of many
 				m.Readers = append(m.Readers[:len(m.Readers):len(m.Readers)], at)
 			}
 			rest = append(rest, m)

@@ -370,7 +370,7 @@ func (c Ctx) zero(ty Value) Value {
 			return VPrim{Op: "build", Args: []Value{t.Args[1], VLam{"i", func(Value) Value { return elem }}}}
 		case "[]":
 			return VPrim{Op: "build", Args: []Value{VLit{int64(0)}, VLam{"i", func(Value) Value { return prim("zero", t.Args[0]) }}}}
-		case "*", "error", "chan", "<-chan", "chan<-":
+		case "*", fixedPtr, "error", "chan", "<-chan", "chan<-":
 			return null(ty)
 		case "sync.Mutex", "sync.RWMutex":
 			return VPrim{Op: "unlocked"}
@@ -730,7 +730,8 @@ func (c Ctx) borrows(fn Expr, k int) string {
 		case *Deref, *ChanType: // that is about memory, and not about a variable
 			return ""
 		case *Ident, *Sel:
-			if c.Enders[typeText(g.Decl.Params[k].Type)] { // owns(cancel) is a duty
+			t := typeText(g.Decl.Params[k].Type)
+			if g := c.Globals[t]; c.Enders[t] || g != nil && isIface(g.Val) { // owns(cancel) is a duty
 				return ""
 			}
 		}

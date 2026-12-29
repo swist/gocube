@@ -1,0 +1,235 @@
+package v1
+
+// Written by controllers/gen.
+
+import (
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	v1 "k8s.io/client-go/listers/core/v1"
+)
+
+// What a lister gives is in the cache, and others read it at the same time.
+trusted type v1.ComponentStatusLister interface {
+	Get(name string) (*corev1.ComponentStatus, error)
+		ensures err != nil || frozen(result)
+	List(selector labels.Selector) (ret []*corev1.ComponentStatus, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *corev1.ComponentStatus) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.ConfigMapLister interface {
+	ConfigMaps(namespace string) v1.ConfigMapNamespaceLister
+		ensures result != nil
+	List(selector labels.Selector) (ret []*corev1.ConfigMap, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *corev1.ConfigMap) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.ConfigMapNamespaceLister interface {
+	Get(name string) (*corev1.ConfigMap, error)
+		ensures err != nil || frozen(result)
+	List(selector labels.Selector) (ret []*corev1.ConfigMap, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *corev1.ConfigMap) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.EndpointsLister interface {
+	Endpoints(namespace string) v1.EndpointsNamespaceLister
+		ensures result != nil
+	List(selector labels.Selector) (ret []*corev1.Endpoints, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *corev1.Endpoints) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.EndpointsNamespaceLister interface {
+	Get(name string) (*corev1.Endpoints, error)
+		ensures err != nil || frozen(result)
+	List(selector labels.Selector) (ret []*corev1.Endpoints, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *corev1.Endpoints) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.EventLister interface {
+	Events(namespace string) v1.EventNamespaceLister
+		ensures result != nil
+	List(selector labels.Selector) (ret []*corev1.Event, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *corev1.Event) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.EventNamespaceLister interface {
+	Get(name string) (*corev1.Event, error)
+		ensures err != nil || frozen(result)
+	List(selector labels.Selector) (ret []*corev1.Event, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *corev1.Event) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.LimitRangeLister interface {
+	LimitRanges(namespace string) v1.LimitRangeNamespaceLister
+		ensures result != nil
+	List(selector labels.Selector) (ret []*corev1.LimitRange, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *corev1.LimitRange) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.LimitRangeNamespaceLister interface {
+	Get(name string) (*corev1.LimitRange, error)
+		ensures err != nil || frozen(result)
+	List(selector labels.Selector) (ret []*corev1.LimitRange, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *corev1.LimitRange) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.NamespaceLister interface {
+	Get(name string) (*corev1.Namespace, error)
+		ensures err != nil || frozen(result)
+	List(selector labels.Selector) (ret []*corev1.Namespace, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *corev1.Namespace) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.NodeLister interface {
+	Get(name string) (*corev1.Node, error)
+		ensures err != nil || frozen(result)
+	List(selector labels.Selector) (ret []*corev1.Node, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *corev1.Node) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.PersistentVolumeClaimLister interface {
+	List(selector labels.Selector) (ret []*corev1.PersistentVolumeClaim, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *corev1.PersistentVolumeClaim) bool { return x != nil && frozen(x) })
+	PersistentVolumeClaims(namespace string) v1.PersistentVolumeClaimNamespaceLister
+		ensures result != nil
+	...
+}
+trusted type v1.PersistentVolumeClaimNamespaceLister interface {
+	Get(name string) (*corev1.PersistentVolumeClaim, error)
+		ensures err != nil || frozen(result)
+	List(selector labels.Selector) (ret []*corev1.PersistentVolumeClaim, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *corev1.PersistentVolumeClaim) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.PersistentVolumeLister interface {
+	Get(name string) (*corev1.PersistentVolume, error)
+		ensures err != nil || frozen(result)
+	List(selector labels.Selector) (ret []*corev1.PersistentVolume, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *corev1.PersistentVolume) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.PodLister interface {
+	List(selector labels.Selector) (ret []*corev1.Pod, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *corev1.Pod) bool { return x != nil && frozen(x) })
+	Pods(namespace string) v1.PodNamespaceLister
+		ensures result != nil
+	...
+}
+trusted type v1.PodNamespaceLister interface {
+	Get(name string) (*corev1.Pod, error)
+		ensures err != nil || frozen(result)
+	List(selector labels.Selector) (ret []*corev1.Pod, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *corev1.Pod) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.PodTemplateLister interface {
+	List(selector labels.Selector) (ret []*corev1.PodTemplate, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *corev1.PodTemplate) bool { return x != nil && frozen(x) })
+	PodTemplates(namespace string) v1.PodTemplateNamespaceLister
+		ensures result != nil
+	...
+}
+trusted type v1.PodTemplateNamespaceLister interface {
+	Get(name string) (*corev1.PodTemplate, error)
+		ensures err != nil || frozen(result)
+	List(selector labels.Selector) (ret []*corev1.PodTemplate, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *corev1.PodTemplate) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.ReplicationControllerLister interface {
+	List(selector labels.Selector) (ret []*corev1.ReplicationController, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *corev1.ReplicationController) bool { return x != nil && frozen(x) })
+	ReplicationControllers(namespace string) v1.ReplicationControllerNamespaceLister
+		ensures result != nil
+	...
+}
+trusted type v1.ReplicationControllerNamespaceLister interface {
+	Get(name string) (*corev1.ReplicationController, error)
+		ensures err != nil || frozen(result)
+	List(selector labels.Selector) (ret []*corev1.ReplicationController, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *corev1.ReplicationController) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.ResourceQuotaLister interface {
+	List(selector labels.Selector) (ret []*corev1.ResourceQuota, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *corev1.ResourceQuota) bool { return x != nil && frozen(x) })
+	ResourceQuotas(namespace string) v1.ResourceQuotaNamespaceLister
+		ensures result != nil
+	...
+}
+trusted type v1.ResourceQuotaNamespaceLister interface {
+	Get(name string) (*corev1.ResourceQuota, error)
+		ensures err != nil || frozen(result)
+	List(selector labels.Selector) (ret []*corev1.ResourceQuota, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *corev1.ResourceQuota) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.SecretLister interface {
+	List(selector labels.Selector) (ret []*corev1.Secret, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *corev1.Secret) bool { return x != nil && frozen(x) })
+	Secrets(namespace string) v1.SecretNamespaceLister
+		ensures result != nil
+	...
+}
+trusted type v1.SecretNamespaceLister interface {
+	Get(name string) (*corev1.Secret, error)
+		ensures err != nil || frozen(result)
+	List(selector labels.Selector) (ret []*corev1.Secret, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *corev1.Secret) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.ServiceAccountLister interface {
+	List(selector labels.Selector) (ret []*corev1.ServiceAccount, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *corev1.ServiceAccount) bool { return x != nil && frozen(x) })
+	ServiceAccounts(namespace string) v1.ServiceAccountNamespaceLister
+		ensures result != nil
+	...
+}
+trusted type v1.ServiceAccountNamespaceLister interface {
+	Get(name string) (*corev1.ServiceAccount, error)
+		ensures err != nil || frozen(result)
+	List(selector labels.Selector) (ret []*corev1.ServiceAccount, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *corev1.ServiceAccount) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.ServiceLister interface {
+	List(selector labels.Selector) (ret []*corev1.Service, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *corev1.Service) bool { return x != nil && frozen(x) })
+	Services(namespace string) v1.ServiceNamespaceLister
+		ensures result != nil
+	...
+}
+trusted type v1.ServiceNamespaceLister interface {
+	Get(name string) (*corev1.Service, error)
+		ensures err != nil || frozen(result)
+	List(selector labels.Selector) (ret []*corev1.Service, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *corev1.Service) bool { return x != nil && frozen(x) })
+	...
+}

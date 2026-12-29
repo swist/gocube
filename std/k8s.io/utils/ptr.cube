@@ -1,0 +1,10 @@
+package ptr
+
+import "k8s.io/utils/ptr"
+
+trusted func ptr.To[T any](v T) *T
+	ensures owns(result) && *result == v
+trusted func ptr.Deref[T any](p *T, def T) T
+	requires p == nil || reads(p)
+	ensures p != nil || result == def
+	ensures p == nil || result == *p

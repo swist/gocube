@@ -1,0 +1,39 @@
+//go:build ignore
+
+package main
+
+import (
+	"context"
+	"github.com/swist/gocube/controllers/api"
+	"fmt"
+	"k8s.io/apimachinery/pkg/runtime"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+pure type Reconciler struct {
+	client.Client
+	Scheme *runtime.Scheme
+} requires Client != nil && Scheme != nil
+
+checked func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error)
+	requires reads(r)
+{
+	var site api.Website
+	if err := r.Get(ctx, req.NamespacedName, &site); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if site.Labels == nil {
+		site.Labels = map[string]string{}
+	}
+	if site.Labels["managed-by"] == "website" {
+		return ctrl.Result{}, nil
+	}
+	site.Labels["managed-by"] = "website"
+	if err := r.Update(ctx, &site); err != nil {
+		return ctrl.Result{}, fmt.Errorf("could not update %s: %w", req.NamespacedName, err)
+	}
+	return ctrl.Result{}, nil
+}
+
+checked func main() {}

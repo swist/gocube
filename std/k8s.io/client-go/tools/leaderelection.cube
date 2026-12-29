@@ -1,0 +1,30 @@
+package leaderelection
+
+import (
+	"context"
+	"k8s.io/client-go/tools/leaderelection"
+	"k8s.io/client-go/tools/leaderelection/resourcelock"
+	"time"
+)
+
+trusted type leaderelection.LeaderCallbacks struct {
+	OnStartedLeading func(context.Context)
+	OnStoppedLeading func()
+	OnNewLeader      func(identity string)
+}
+trusted type leaderelection.LeaderElectionConfig struct {
+	Lock            resourcelock.Interface
+	LeaseDuration   time.Duration
+	RenewDeadline   time.Duration
+	RetryPeriod     time.Duration
+	Callbacks       leaderelection.LeaderCallbacks
+	ReleaseOnCancel bool
+	Name            string
+}
+
+// It panics if the numbers don't fit together. It comes back when ctx has ended, or when
+// somebody else leads.
+trusted func leaderelection.RunOrDie(ctx context.Context, lec leaderelection.LeaderElectionConfig)
+	requires lec.Lock != nil && lec.Callbacks.OnStartedLeading != nil && lec.Callbacks.OnStoppedLeading != nil
+	requires lec.LeaseDuration > lec.RenewDeadline && lec.RenewDeadline > lec.RetryPeriod * 6 / 5 && 0 < lec.RetryPeriod
+	requires ends(ctx)

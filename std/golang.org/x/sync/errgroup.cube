@@ -1,0 +1,13 @@
+package errgroup
+
+import (
+	"context"
+	"golang.org/x/sync/errgroup"
+)
+
+// g.Go, g.Wait and g.SetLimit are built in, see errgroup.go.
+trusted type errgroup.Group
+trusted func errgroup.WithContext(ctx context.Context) (*errgroup.Group, context.Context)
+trusted func (g *errgroup.Group) Wait() error
+trusted func (g *errgroup.Group) SetLimit(n int)
+trusted func (g *errgroup.Group) Go(f func() error)

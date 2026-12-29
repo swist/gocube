@@ -1,0 +1,43 @@
+package v1
+
+// Written by controllers/gen.
+
+import (
+	policyv1 "k8s.io/api/policy/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	v1 "k8s.io/client-go/listers/policy/v1"
+)
+
+// What a lister gives is in the cache, and others read it at the same time.
+trusted type v1.EvictionLister interface {
+	Evictions(namespace string) v1.EvictionNamespaceLister
+		ensures result != nil
+	List(selector labels.Selector) (ret []*policyv1.Eviction, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *policyv1.Eviction) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.EvictionNamespaceLister interface {
+	Get(name string) (*policyv1.Eviction, error)
+		ensures err != nil || frozen(result)
+	List(selector labels.Selector) (ret []*policyv1.Eviction, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *policyv1.Eviction) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.PodDisruptionBudgetLister interface {
+	List(selector labels.Selector) (ret []*policyv1.PodDisruptionBudget, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *policyv1.PodDisruptionBudget) bool { return x != nil && frozen(x) })
+	PodDisruptionBudgets(namespace string) v1.PodDisruptionBudgetNamespaceLister
+		ensures result != nil
+	...
+}
+trusted type v1.PodDisruptionBudgetNamespaceLister interface {
+	Get(name string) (*policyv1.PodDisruptionBudget, error)
+		ensures err != nil || frozen(result)
+	List(selector labels.Selector) (ret []*policyv1.PodDisruptionBudget, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *policyv1.PodDisruptionBudget) bool { return x != nil && frozen(x) })
+	...
+}

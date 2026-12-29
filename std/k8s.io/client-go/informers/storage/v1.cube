@@ -1,0 +1,114 @@
+package v1
+
+// Written by controllers/gen.
+
+import (
+	v1 "k8s.io/client-go/informers/storage/v1"
+	listersstoragev1 "k8s.io/client-go/listers/storage/v1"
+	"k8s.io/client-go/tools/cache"
+)
+
+trusted type v1.CSIDriverInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersstoragev1.CSIDriverLister
+		ensures result != nil
+}
+
+trusted type v1.CSINodeInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersstoragev1.CSINodeLister
+		ensures result != nil
+}
+
+trusted type v1.CSIStorageCapacityInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersstoragev1.CSIStorageCapacityLister
+		ensures result != nil
+}
+
+trusted type v1.StorageClassInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersstoragev1.StorageClassLister
+		ensures result != nil
+}
+
+trusted type v1.TypedCSIDriverInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersstoragev1.CSIDriverLister
+		ensures result != nil
+	...
+}
+
+trusted type v1.TypedCSINodeInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersstoragev1.CSINodeLister
+		ensures result != nil
+	...
+}
+
+trusted type v1.TypedCSIStorageCapacityInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersstoragev1.CSIStorageCapacityLister
+		ensures result != nil
+	...
+}
+
+trusted type v1.TypedStorageClassInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersstoragev1.StorageClassLister
+		ensures result != nil
+	...
+}
+
+trusted type v1.TypedVolumeAttachmentInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersstoragev1.VolumeAttachmentLister
+		ensures result != nil
+	...
+}
+
+trusted type v1.TypedVolumeAttributesClassInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersstoragev1.VolumeAttributesClassLister
+		ensures result != nil
+	...
+}
+
+trusted type v1.VolumeAttachmentInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersstoragev1.VolumeAttachmentLister
+		ensures result != nil
+}
+
+trusted type v1.VolumeAttributesClassInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersstoragev1.VolumeAttributesClassLister
+		ensures result != nil
+}
+
+trusted type v1.Interface interface {
+	CSIDrivers() v1.TypedCSIDriverInformer
+		ensures result != nil
+	CSINodes() v1.TypedCSINodeInformer
+		ensures result != nil
+	CSIStorageCapacities() v1.TypedCSIStorageCapacityInformer
+		ensures result != nil
+	StorageClasses() v1.TypedStorageClassInformer
+		ensures result != nil
+	VolumeAttachments() v1.TypedVolumeAttachmentInformer
+		ensures result != nil
+	VolumeAttributesClasses() v1.TypedVolumeAttributesClassInformer
+		ensures result != nil
+}

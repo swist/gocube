@@ -1,0 +1,46 @@
+package v1
+
+// Written by controllers/gen.
+
+import (
+	v1 "k8s.io/client-go/informers/batch/v1"
+	listersbatchv1 "k8s.io/client-go/listers/batch/v1"
+	"k8s.io/client-go/tools/cache"
+)
+
+trusted type v1.CronJobInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersbatchv1.CronJobLister
+		ensures result != nil
+}
+
+trusted type v1.JobInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersbatchv1.JobLister
+		ensures result != nil
+}
+
+trusted type v1.TypedCronJobInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersbatchv1.CronJobLister
+		ensures result != nil
+	...
+}
+
+trusted type v1.TypedJobInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersbatchv1.JobLister
+		ensures result != nil
+	...
+}
+
+trusted type v1.Interface interface {
+	CronJobs() v1.TypedCronJobInformer
+		ensures result != nil
+	Jobs() v1.TypedJobInformer
+		ensures result != nil
+}

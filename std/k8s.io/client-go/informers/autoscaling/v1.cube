@@ -1,0 +1,29 @@
+package v1
+
+// Written by controllers/gen.
+
+import (
+	v1 "k8s.io/client-go/informers/autoscaling/v1"
+	listersautoscalingv1 "k8s.io/client-go/listers/autoscaling/v1"
+	"k8s.io/client-go/tools/cache"
+)
+
+trusted type v1.HorizontalPodAutoscalerInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersautoscalingv1.HorizontalPodAutoscalerLister
+		ensures result != nil
+}
+
+trusted type v1.TypedHorizontalPodAutoscalerInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersautoscalingv1.HorizontalPodAutoscalerLister
+		ensures result != nil
+	...
+}
+
+trusted type v1.Interface interface {
+	HorizontalPodAutoscalers() v1.TypedHorizontalPodAutoscalerInformer
+		ensures result != nil
+}

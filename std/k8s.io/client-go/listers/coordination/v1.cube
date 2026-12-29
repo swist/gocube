@@ -1,0 +1,27 @@
+package v1
+
+// Written by controllers/gen.
+
+import (
+	coordinationv1 "k8s.io/api/coordination/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	v1 "k8s.io/client-go/listers/coordination/v1"
+)
+
+// What a lister gives is in the cache, and others read it at the same time.
+trusted type v1.LeaseLister interface {
+	Leases(namespace string) v1.LeaseNamespaceLister
+		ensures result != nil
+	List(selector labels.Selector) (ret []*coordinationv1.Lease, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *coordinationv1.Lease) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.LeaseNamespaceLister interface {
+	Get(name string) (*coordinationv1.Lease, error)
+		ensures err != nil || frozen(result)
+	List(selector labels.Selector) (ret []*coordinationv1.Lease, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *coordinationv1.Lease) bool { return x != nil && frozen(x) })
+	...
+}

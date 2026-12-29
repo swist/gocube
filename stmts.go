@@ -8,7 +8,10 @@ package main
 // both of its branches, so what follows is checked once per way of getting
 // there, each time knowing what that way implies.
 
-import "go/token"
+import (
+	"fmt"
+	"go/token"
+)
 
 // body checks the body of a function. ret checks what is returned.
 func (c Ctx) body(b *Block, want Value, ret func(Ctx, Expr) Term) Term {
@@ -223,7 +226,7 @@ func (c Ctx) stmt(list []Stmt, then func(Ctx) Term) Term {
 			return in.loop(s, func(c2 Ctx) Term { return next(c2.leave(c)) })
 		})
 	}
-	panic("stmts")
+	panic(fmt.Sprintf("stmts: %T", list[0]))
 }
 
 // label is a name for a loop, a switch or a select.

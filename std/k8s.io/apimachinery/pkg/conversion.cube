@@ -1,0 +1,7 @@
+package conversion
+
+import "k8s.io/apimachinery/pkg/conversion"
+
+trusted type conversion.Equalities
+trusted func (e conversion.Equalities) DeepEqual(a1, a2 any) bool
+trusted func (e conversion.Equalities) DeepDerivative(a1, a2 any) bool

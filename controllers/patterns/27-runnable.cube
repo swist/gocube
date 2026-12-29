@@ -1,0 +1,48 @@
+//go:build ignore
+
+package main
+
+import (
+	"context"
+	"github.com/swist/gocube/controllers/api"
+	"fmt"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
+	"time"
+)
+
+pure type Poller struct {
+	client.Client
+	Interval time.Duration
+} requires Client != nil && 0 < Interval
+
+checked func (p *Poller) Start(ctx context.Context) error
+	requires reads(p)
+{
+	ticker := time.NewTicker(p.Interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			var sites api.WebsiteList
+			if err := p.List(ctx, &sites); err != nil {
+				log.FromContext(ctx).Error(err, "listing")
+				continue
+			}
+			fmt.Println(len(sites.Items))
+		}
+	}
+}
+
+checked func (p *Poller) NeedLeaderElection() bool
+	requires reads(p)
+{ return true }
+
+checked func add(mgr ctrl.Manager) error requires mgr != nil {
+	return mgr.Add(&Poller{Client: mgr.GetClient(), Interval: time.Minute})
+}
+
+checked func main() {}

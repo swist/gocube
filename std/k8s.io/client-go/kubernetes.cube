@@ -1,0 +1,49 @@
+package kubernetes
+
+// Written by controllers/gen.
+
+import (
+	"k8s.io/client-go/kubernetes"
+	appsv1 "k8s.io/client-go/kubernetes/typed/apps/v1"
+	autoscalingv1 "k8s.io/client-go/kubernetes/typed/autoscaling/v1"
+	autoscalingv2 "k8s.io/client-go/kubernetes/typed/autoscaling/v2"
+	batchv1 "k8s.io/client-go/kubernetes/typed/batch/v1"
+	coordinationv1 "k8s.io/client-go/kubernetes/typed/coordination/v1"
+	corev1 "k8s.io/client-go/kubernetes/typed/core/v1"
+	discoveryv1 "k8s.io/client-go/kubernetes/typed/discovery/v1"
+	networkingv1 "k8s.io/client-go/kubernetes/typed/networking/v1"
+	policyv1 "k8s.io/client-go/kubernetes/typed/policy/v1"
+	rbacv1 "k8s.io/client-go/kubernetes/typed/rbac/v1"
+	storagev1 "k8s.io/client-go/kubernetes/typed/storage/v1"
+	"k8s.io/client-go/rest"
+)
+
+trusted type kubernetes.Interface interface {
+	AppsV1() appsv1.AppsV1Interface
+		ensures result != nil
+	AutoscalingV1() autoscalingv1.AutoscalingV1Interface
+		ensures result != nil
+	AutoscalingV2() autoscalingv2.AutoscalingV2Interface
+		ensures result != nil
+	BatchV1() batchv1.BatchV1Interface
+		ensures result != nil
+	CoordinationV1() coordinationv1.CoordinationV1Interface
+		ensures result != nil
+	CoreV1() corev1.CoreV1Interface
+		ensures result != nil
+	DiscoveryV1() discoveryv1.DiscoveryV1Interface
+		ensures result != nil
+	NetworkingV1() networkingv1.NetworkingV1Interface
+		ensures result != nil
+	PolicyV1() policyv1.PolicyV1Interface
+		ensures result != nil
+	RbacV1() rbacv1.RbacV1Interface
+		ensures result != nil
+	StorageV1() storagev1.StorageV1Interface
+		ensures result != nil
+	...
+}
+trusted type kubernetes.Clientset shared
+trusted func kubernetes.NewForConfig(c *rest.Config) (*kubernetes.Clientset, error)
+	requires c != nil
+	ensures err != nil || result != nil
