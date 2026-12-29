@@ -1702,7 +1702,9 @@ func (c Ctx) call(e *Call, g *Global, id *Ident, args []argument, need Value) (C
 		out = append(out, f.Env[f.level()-1])
 		f = f.add(Local{Name: names[i], Type: r, ID: f.level()}, out[i])
 	}
+	f = f.outside(id.At, g)
 	f = f.give(g.Decl.Ensures, id.Name).empty()
+	f = f.worksOutside(g, params, out, types)
 	// If the ensures says what a result is, use that.
 	for _, fact := range f.Facts[len(c.Facts):] {
 		if eq, ok := fact.V.(VPrim); ok && fact.Is && (eq.Op == "==" || eq.Op == "same") {
@@ -2306,6 +2308,7 @@ func (c Ctx) rounds(s *For, drop map[dropped]bool, after func(Ctx) Term) Term {
 		top = top.unknown(l).kept(s, l, c.Env[k]).rows(s, l, c.Env[k], drop)
 	}
 	siteStays, clusterStays := dropped{s, changesSite, 0}, dropped{s, changesCluster, 0}
+	top = top.outsideInLoop(s)
 	forgetful := c.World != nil && c.World.good && c.writesCluster(s, nil)
 	var goals []progress
 	var errs []int

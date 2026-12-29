@@ -178,17 +178,18 @@ func (c Ctx) gone(at token.Pos, out []Value) {
 	if c.proves(both(negate(c.stays(c.Site)), clean)) {
 		return
 	}
-	if c.Wrote || c.proves(c.again(out)) {
-		if !w.clean && c.proves(clean) {
+	if again := c.proves(c.again(out)); c.Wrote || again {
+		if !w.clean && (c.Woke || again) && c.proves(clean) {
 			w.flags["another run"] = true // then the next one has to do it
 			return
 		}
-		if c.oneMore() {
+		if c.oneMore(out) {
 			w.flags["closer while deleting"] = true
 			return
 		}
-	} else if c.proves(clean) {
-		fail(at, "a good run can end here with the finalizer still on the %s that is being deleted, and nothing calls Reconcile again: this run may have written nothing, and it returns no RequeueAfter", w.site.D.Name)
+	}
+	if c.proves(clean) {
+		fail(at, "a good run can end here with the finalizer still on the %s that is being deleted, and nothing calls Reconcile again: this run may have changed nothing that this controller watches, and it returns no RequeueAfter", w.site.D.Name)
 	}
 	note := "this is about a good run for a " + w.site.D.Name + " that is being deleted. It has to end like that, or closer to it"
 	c.reach(at, clean, "that "+w.match.Decl.Name+" holds at the end", note)
@@ -198,21 +199,27 @@ func (c Ctx) gone(at token.Pos, out []Value) {
 // ---- Several runs, without having to say how many are left
 //
 // The match is about some things: an object for each item, or every object that is there. Those that
-// aren't right yet are finitely many. If a run makes one of them right and breaks none, then there are
-// fewer, and that can't go on for ever.
+// aren't right yet are finitely many. No write of any run breaks one that is right, which staysRight
+// makes sure of. If each run also makes one of them right, then there are fewer every time, and that
+// can't go on for ever.
 //
-//	(∀ x, right x before → right x after) ∧ (∃ x, ¬ right x before ∧ right x after)
+//	every write:  ∀ x, right x before → right x after
+//	some write:   ∃ x, ¬ right x before ∧ right x after
 
-// oneMore reports whether this good run did that. The finalizer counts as well: once it's on, it stays.
-func (c Ctx) oneMore() bool {
+// gain is a write of a good run, for looking at later.
+type gain struct {
+	before Ctx
+	after  Value // the cluster
+	field  int
+	key    Value
+}
+
+// oneMore reports whether this good run made something right. The finalizer counts as well: once it's
+// on, it stays.
+func (c Ctx) oneMore(out []Value) bool {
 	w := c.World
 	if c.Start == nil {
 		return false
-	}
-	for _, t := range w.pieces.terms {
-		if !c.proves(implies(c.piece(t, c.Start.Site, c.Start.Now), c.piece(t, c.Site, c.Now))) {
-			return false
-		}
 	}
 	if w.phase == alive && w.fin != nil {
 		if was := c.stays(c.Start.Site); !c.proves(implies(was, c.stays(c.Site))) {
@@ -222,18 +229,28 @@ func (c Ctx) oneMore() bool {
 			return true
 		}
 	}
-	for _, u := range c.Asked {
-		if u.field < 0 || u.key == nil {
+	again := c.proves(c.again(out))
+	for _, g := range c.Gains {
+		b := g.before
+		if !again && !b.noticed(g.field, g.key, b.Now) && !b.noticed(g.field, g.key, g.after) {
 			continue
 		}
 		for _, t := range w.pieces.terms {
-			at := func(site, all Value) Value { return c.pieceAt(t, u.key, site, all) }
-			if c.proves(both(negate(at(c.Start.Site, c.Start.Now)), at(c.Site, c.Now))) {
+			if b.proves(both(negate(b.pieceAt(t, g.key, b.Site, b.Now)), b.pieceAt(t, g.key, b.Site, g.after))) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// noticed reports whether a change of this object wakes the controller. Owns only looks at the owner,
+// of the object before the change and after it.
+func (c Ctx) noticed(field int, key, all Value) bool {
+	w := c.World
+	m, elem := c.table(all, field)
+	owns, watched := w.owned[elem.(VData).D.Name]
+	return watched && (!owns || c.proves(both(prim("has", m, key, w.keyType), c.isControlled(prim("get", m, key, w.keyType), elem))))
 }
 
 // pieceAt is piece for one key, in place of the one that stands for any other.
@@ -259,6 +276,166 @@ func (c Ctx) staysRight(w change, old Ctx, site, all, site2, all2 Value, note st
 			in.reach(w.at, in.piece(t, site2, all2), "that "+verbs[w.what]+" this "+w.ty.D.Name+" breaks nothing that was right already", note)
 		}
 	}
+}
+
+// ---- Things outside of the cluster
+//
+//	trusted pure func bucketGone(name string) bool
+//	trusted func (b *Buckets) Create(ctx context.Context, name string) error ensures err != nil || !bucketGone(name)
+//	trusted func (b *Buckets) Delete(ctx context.Context, name string) error ensures err != nil || bucketGone(name)
+//
+// For the checker, bucketGone(x) is a fact that doesn't change. So after a func that says that it's
+// false, whatever was known about it before is forgotten.
+
+// outsideFacts gives the trusted pure funcs that g's ensures are about, and whether it says that one of
+// them is false.
+func (ck *Checker) outsideFacts(g *Global) (names []string, makes bool) {
+	about := func(e Expr) bool {
+		call, ok := e.(*Call)
+		if !ok {
+			return false
+		}
+		id, ok := call.Fn.(*Ident)
+		if !ok {
+			return false
+		}
+		f := ck.Globals[id.Name]
+		if f == nil || f.Decl == nil || f.Decl.Std || !f.Decl.Pure || f.Decl.Kind != "trusted" {
+			return false
+		}
+		names = append(names, id.Name)
+		return true
+	}
+	for _, e := range g.Decl.Ensures {
+		visit(e, func(n any) {
+			switch n := n.(type) {
+			case *Not:
+				makes = about(n.X) || makes
+			case *Call:
+				about(n)
+			}
+		})
+	}
+	return names, makes
+}
+
+// outside is for a call of g, before what it ensures is known.
+func (c Ctx) outside(at token.Pos, g *Global) Ctx {
+	if c.World == nil || g.Decl == nil || g.Decl.Std {
+		return c
+	}
+	names, makes := c.outsideFacts(g)
+	if makes {
+		if c.careful() && !c.proves(c.stays(c.Site)) {
+			fail(at, "%s may make something that has to be cleaned up, and the finalizer may not be on here. If somebody deletes the %s now, then nobody cleans up. Add the finalizer first, with an Update that works before this", g.Decl.Name, c.World.site.D.Name)
+		}
+		c.Undone = true
+	}
+	if !c.Undone {
+		return c
+	}
+	return c.forgetOutside(names)
+}
+
+// outsideInLoop is outside for a loop, where a round comes after others.
+func (c Ctx) outsideInLoop(s *For) Ctx {
+	if c.World == nil {
+		return c
+	}
+	var all []string
+	visit(s, func(n any) {
+		call, ok := n.(*Call)
+		if !ok {
+			return
+		}
+		name := ""
+		switch f := call.Fn.(type) {
+		case *Ident:
+			name = f.Name
+		case *Sel:
+			name = f.Name
+		}
+		name = name[strings.LastIndex(name, ".")+1:]
+		for full, g := range c.Globals {
+			if g.Decl == nil || g.Decl.Std || full != name && !strings.HasSuffix(full, "."+name) {
+				continue
+			}
+			if names, makes := c.outsideFacts(g); makes || g.Decl.Body != nil && c.writesCluster(g.Decl.Body, nil) {
+				all = append(all, names...)
+				c.Undone = true
+				if !makes { // it may be anything
+					all = c.allOutside()
+				}
+			}
+		}
+	})
+	return c.forgetOutside(all)
+}
+
+// allOutside gives every trusted pure func of the package.
+func (ck *Checker) allOutside() (names []string) {
+	for name, g := range ck.Globals {
+		if g.Decl != nil && !g.Decl.Std && g.Decl.Pure && g.Decl.Kind == "trusted" {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+func (c Ctx) forgetOutside(names []string) Ctx {
+	if len(names) == 0 {
+		return c
+	}
+	facts := c.Facts
+	c.Facts = nil
+	for _, f := range facts {
+		if slices.ContainsFunc(names, func(n string) bool { return opInside(f.V, opaque+n) }) {
+			f = Fact{V: VLit{true}, Is: true}
+		}
+		c.Facts = append(c.Facts, f)
+	}
+	return c
+}
+
+// opInside is mentions, also inside of funcs and of what an operation is about.
+func opInside(v Value, op string) bool {
+	any := func(vs ...Value) bool {
+		return slices.ContainsFunc(vs, func(v Value) bool { return opInside(v, op) })
+	}
+	switch v := v.(type) {
+	case VPrim:
+		return v.Op == op || any(v.Args...)
+	case VIf:
+		return any(v.Cond, v.Then, v.Else)
+	case VCon:
+		return any(v.Args...)
+	case VElim:
+		return any(v.X)
+	case VApp:
+		return any(v.Fn, v.Arg)
+	case VLam:
+		return any(v.Body(VVar{1 << 30, v.Name}))
+	case VLoop:
+		return any(v.Args...) || any(v.Step)
+	}
+	return false
+}
+
+// worksOutside says that nothing fails in a good run, and that goes for trusted funcs that take a
+// context as well.
+func (c Ctx) worksOutside(g *Global, params []Local, out, types []Value) Ctx {
+	w := c.World
+	if w == nil || !w.good || w.phase == careful || g.Decl == nil || g.Decl.Std || len(out) == 0 {
+		return c
+	}
+	if names, _ := c.outsideFacts(g); g.Decl.Kind != "trusted" && len(names) == 0 {
+		return c
+	}
+	n := len(out) - 1
+	if typeName(types[n]) != "error" || !slices.ContainsFunc(params, func(p Local) bool { return typeName(p.Type) == "context.Context" }) {
+		return c
+	}
+	return c.assume(prim("same", out[n], null(types[n])), true)
 }
 
 // ---- Careful runs
@@ -301,6 +478,7 @@ func (c Ctx) askCareful(w change, errType Value, then func(c Ctx, err, left Valu
 		m, _ := d.table(from.Now, w.field)
 		c2, v := d.unknownPart(prim("get", m, w.key, c.World.keyType), w.ty, "(deleted at)", "ObjectMeta", "DeletionTimestamp")
 		d = c2.assume(deleted(v, w.ty), true).hidden("(it has a finalizer)", vBool)
+		d.Lingers = append(slices.Clip(d.Lingers), linger{d.Env[d.level()-1], w.ty.D.Name})
 		stays := with(all, c.World.all, prim("put", m, w.key, v, c.World.keyType), c.World.all.D.Names[w.field])
 		all = d.eitherCluster(d.Env[d.level()-1], stays, all)
 	}
@@ -461,6 +639,12 @@ func (c Ctx) oneOf(cond, a, b, ty Value) Value {
 	return con
 }
 
+// linger is an object that Delete worked for. It may have a finalizer of its own, and then it's still there.
+type linger struct {
+	stays Value
+	kind  string
+}
+
 // staysSafe makes sure that everything is clean, unless the finalizer is on.
 func (c Ctx) staysSafe(w change) {
 	c = c.assume(c.stays(c.Site), false)
@@ -468,6 +652,16 @@ func (c Ctx) staysSafe(w change) {
 		return
 	}
 	name := c.World.match.Decl.Name
+	if goal := c.matches(c.Site, c.Now); len(c.Lingers) > 0 && !c.proves(goal) {
+		gone := c
+		for _, l := range c.Lingers {
+			gone = gone.assume(l.stays, false)
+		}
+		if kind := shortName(c.Lingers[len(c.Lingers)-1].kind); gone.proves(goal) {
+			fail(w.at, "%s may not hold yet when this takes the finalizer off. The %s that was deleted can have a finalizer of its own, and then it's still there, with a DeletionTimestamp. Either that's good enough, and then %s has to say so, as in  !ok || x.DeletionTimestamp != nil . Or wait: ask the server whether it's gone, with a Get from mgr.GetAPIReader(), and return a RequeueAfter if it isn't",
+				name, kind, name)
+		}
+	}
 	if w.field < 0 {
 		c.reach(w.at, c.matches(c.Site, c.Now), "that "+name+" holds when this takes the finalizer off",
 			"after this, the "+c.World.site.D.Name+" may be gone, and nobody cleans up. An object that Delete was called for can still be there, with a DeletionTimestamp, and Get and List read from a cache that may be behind")

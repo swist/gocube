@@ -15,6 +15,7 @@ package main
 //	∀ j, turn ≤ j ∨ ok j
 
 import (
+	"go/token"
 	"slices"
 	"strings"
 )
@@ -464,7 +465,7 @@ func (c Ctx) collected(s *For, top Ctx, drop map[dropped]bool) Value {
 //
 //	∀ i < len items, has (keys i) ∧ items i = get (keys i)
 //	has key ∧ asked key → where < len items ∧ keys where = key
-func (c Ctx) listed(before Ctx) Ctx {
+func (c Ctx) listed(pos token.Pos, before Ctx) Ctx {
 	w := c.World
 	_, ptr, ty := before.object(c.Args[2])
 	if !w.good {
@@ -501,7 +502,7 @@ func (c Ctx) listed(before Ctx) Ctx {
 		k := c.wholeKey(prim("at", keys, i))
 		return c.calledBy(prim("get", m, k, w.keyType), k, elem)
 	}
-	asked, all := c.askedFor(before, elem)
+	asked, all := c.askedFor(pos, before, elem)
 	each := VPrim{Op: "every", Args: []Value{keys, VLam{"i", func(Value) Value {
 		return VLam{"key", func(k Value) Value {
 			k = c.wholeKey(k)
@@ -534,7 +535,7 @@ func (c Ctx) listed(before Ctx) Ctx {
 
 // askedFor gives what the options of a List ask of an object. all is false if there are some that
 // aren't known here: then an object that isn't in the list may still be in the cluster.
-func (c Ctx) askedFor(before Ctx, elem VData) (func(v Value) Value, bool) {
+func (c Ctx) askedFor(at token.Pos, before Ctx, elem VData) (func(v Value) Value, bool) {
 	all := true
 	var tests []func(v Value) Value
 	opts := c.Args[3]
@@ -574,6 +575,7 @@ func (c Ctx) askedFor(before Ctx, elem VData) (func(v Value) Value, bool) {
 			all = false
 		}
 	}
+	c.onlyMine(at, opts, "what is asked for here")
 	return func(v Value) Value {
 		var vs []Value
 		for _, t := range tests {

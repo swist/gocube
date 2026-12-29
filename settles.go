@@ -62,6 +62,7 @@ type world struct {
 	pieces  *pieces                 // the match, see children.go
 	fixed   Value                   // in any run: the cluster after the last change by others, for what never changes after that
 	did     map[int]map[string]bool // what this controller does to each kind
+	alone   bool                    // the site is of a kind that has no namespaces
 	reads   map[string]token.Pos
 	phase   phase           // see finalizes.go
 	fin     Value           // the finalizer, if the contract has a finalizes
@@ -75,8 +76,12 @@ type Cluster struct {
 	World     *world
 	Now, Site Value    // only in a good run, or a careful one: what there is
 	Start     *Cluster // and what that was in the beginning
+	Lingers   []linger // what was deleted, but may still be there
+	Undone    bool     // it called a func that makes something outside of the cluster
 	TookOff   bool     // it may have taken the finalizer off
 	Wrote     bool     // and whether this one wrote something that wakes the controller again
+	Gains     []gain   // what it wrote, one by one
+	Woke      bool     // and made or deleted an object that certainly does
 	Kept      bool     // in a func that is called later
 	Seen      []seen   // in any run: what was read
 	Asked     []used   // which objects of others it looked at
@@ -179,6 +184,7 @@ func (ck *Checker) settles(d *Decl, c Ctx, names []string, want Value, types []V
 		}
 		w.fin = ck.finalizer(d.Finalizes.Pos())
 	}
+	w.alone = ck.markedAbove(w.site.D.Name, "scope=Cluster", "genclient:nonNamespaced")
 	ck.wakes(w, at)
 	logs := ck.Logs[d.Name]
 	defer func() { ck.Logs[d.Name] = logs }()
@@ -269,6 +275,9 @@ func (c Ctx) begin() Ctx {
 		w.desired = with(w.desired, w.site, null(ty), "ObjectMeta", "DeletionTimestamp")
 	}
 	c = c.hasVersion(w.desired, w.site)
+	if ns, t := part(w.desired, w.site, "ObjectMeta", "Namespace"); ns != nil {
+		c = c.assume(sameKey(t, ns, VLit{""}), w.alone)
+	}
 	c = c.pick()
 	if !w.good {
 		c = c.hidden("(the cluster)", w.all)
@@ -806,6 +815,12 @@ func (c Ctx) sendGood(w change, errType Value, then func(c Ctx, err, left Value)
 	if c.proves(VLit{false}) {
 		return out
 	}
+	if w.field >= 0 && (w.what == "Create" || w.what == "Delete") {
+		c.Woke = c.Woke || c.noticed(w.field, w.key, c.Now) || c.noticed(w.field, w.key, all)
+	}
+	if w.field >= 0 && w.key != nil {
+		c.Gains = append(slices.Clip(c.Gains), gain{c, all, w.field, w.key})
+	}
 	c.Site, c.Now, c.Wrote = site, all, true
 	return then(c, null(errType), left)
 }
@@ -1137,9 +1152,10 @@ func (c Ctx) arrived(at token.Pos, out []Value) {
 		return
 	}
 	goal := c.matches(c.Site, c.Now)
-	if w.less == nil && !c.proves(goal) && (c.Wrote || c.proves(c.again(out))) && c.oneMore() {
+	last := c.assume(c.again(out), false) // or there's another run anyway
+	if w.less == nil && !c.proves(goal) && (c.Wrote || c.proves(c.again(out))) && c.oneMore(out) {
 		w.flags["closer"] = true
-		c.wakesLater(at, false)
+		last.wakesLater(at, true)
 		return
 	}
 	note := "a run in which nothing fails can end here, and it can start from any state of the cluster"
@@ -1156,7 +1172,7 @@ func (c Ctx) arrived(at token.Pos, out []Value) {
 	} else {
 		c.reach(at, goal, "that "+w.match.Decl.Name+" holds at the end", note)
 	}
-	c.wakesLater(at, c.proves(goal))
+	last.wakesLater(at, c.proves(goal))
 }
 
 // wakesLater checks that if somebody breaks the match later, something calls Reconcile again. Owns
@@ -1309,7 +1325,7 @@ func (c Ctx) inCluster(e *Call, g *Global, id *Ident, args []argument, want []Va
 				if elem := before.elemOf(c.Args[2]); elem != nil {
 					c.World.reads[strings.TrimSuffix(elem.D.Name, "List")] = id.At
 				}
-				c = c.listed(before)
+				c = c.listed(id.At, before)
 				c.Live = false
 				return then(c.mayFail(id.At, *errAt(vals), staleErrors...), vals)
 			})
@@ -1588,6 +1604,9 @@ func (c Ctx) request(before Ctx, at token.Pos, what string, arg Value) (*change,
 			fail(at, "this %s has the same name for every %s. If there are two, then each one changes what the other one made. Use a name that has req.Name in it", ty.D.Name, c.World.site.D.Name)
 		}
 	}
+	if field >= 0 {
+		c.onlyMine(at, w.key, "the key of this "+ty.D.Name)
+	}
 	if field == -1 {
 		mine := c.isKey(w.key)
 		if what == "Create" || c.proves(negate(mine)) {
@@ -1607,7 +1626,7 @@ func (c Ctx) request(before Ctx, at token.Pos, what string, arg Value) (*change,
 	switch what {
 	case "Create", "Update", "Delete":
 	case "DeleteAllOf":
-		if asked, all := c.askedFor(before, *ty); all {
+		if asked, all := c.askedFor(at, before, *ty); all {
 			w.asked = asked
 		}
 	case "Status Update":
@@ -1632,6 +1651,22 @@ func (c Ctx) request(before Ctx, at token.Pos, what string, arg Value) (*change,
 		fail(at, "%s of a %s isn't supported with settles for now. Use Create, Update, CreateOrUpdate, or Patch with client.Apply or client.MergeFrom", what, ty.D.Name)
 	}
 	return w, ptr
+}
+
+// onlyMine makes sure that what is made from the name of the site is about its namespace as well.
+// "default/web" and "other/web" are two objects, and each one has a run of its own.
+func (c Ctx) onlyMine(at token.Pos, v Value, what string) {
+	if c.World.alone {
+		return
+	}
+	k := c.wholeKey(c.World.key).(VCon)
+	d := c.World.keyType.D
+	if !occursInside(c.level(), k.Args[d.field("Name")], v) || occursInside(c.level(), k.Args[d.field("Namespace")], v) {
+		return
+	}
+	kind := shortName(c.World.site.D.Name)
+	fail(at, "%s has the name of the %s in it, but not its namespace. Two of them can have the same name in different namespaces, and then each one changes what the other one made. Put req.Namespace in it as well, as in  req.Namespace + \"-\" + req.Name . If a %s has no namespace, then its type needs the comment  // +kubebuilder:resource:scope=Cluster",
+		what, kind, kind)
 }
 
 // formatted is fmt.Sprintf(format, args...) for %s with strings and %d with ints, because that's how
@@ -2012,6 +2047,10 @@ func (ck *Checker) writesCluster(n any, looked map[*Decl]bool) (found bool) {
 			if g.Decl != nil && g.Decl.Body != nil && !looked[g.Decl] && (full == name || strings.HasSuffix(full, "."+name)) {
 				looked[g.Decl] = true
 				found = found || ck.writesCluster(g.Decl.Body, looked)
+			}
+			if g.Decl != nil && g.Decl.Body == nil && (full == name || strings.HasSuffix(full, "."+name)) {
+				_, makes := ck.outsideFacts(g)
+				found = found || makes
 			}
 		}
 	})

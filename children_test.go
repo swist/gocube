@@ -152,10 +152,10 @@ func TestPrune(t *testing.T) {
 		{"all namespaces", changed(t, only, ", client.InNamespace(site.Namespace)", ""), ""},
 		{"only looks", changed(t, only, "if err := r.Delete(ctx, d); client.IgnoreNotFound(err) != nil { return ctrl.Result{}, err }", "_ = d"), "need  isWanted(website, some key.Name)"},
 		{"other namespace", changed(t, only, "client.InNamespace(site.Namespace)", `client.InNamespace("default")`), end},
-		{"by label", changed(t, only, "client.InNamespace(site.Namespace)", `client.MatchingLabels{"app": site.Name}`), end},
+		{"by label", changed(t, only, "client.InNamespace(site.Namespace)", `client.MatchingLabels{"app": site.Name}`), "but not its namespace"},
 		{"limit", changed(t, only, "client.InNamespace(site.Namespace)", "client.InNamespace(site.Namespace), client.Limit(10)"), end},
 		{"stops early", changed(t, only, "isWanted(site, d.Name) { continue }", "isWanted(site, d.Name) { break }"), end},
-		{"returns after one", changed(t, only, "client.IgnoreNotFound(err) != nil { return ctrl.Result{}, err }", "err == nil || client.IgnoreNotFound(err) != nil { return ctrl.Result{}, err }"), end},
+		{"returns after one", changed(t, only, "client.IgnoreNotFound(err) != nil { return ctrl.Result{}, err }", "err == nil || client.IgnoreNotFound(err) != nil { return ctrl.Result{}, err }"), ""},
 		{"copies", changed(t, only, "for i := range have.Items {\n\t\td := &have.Items[i]", "for _, x := range have.Items {\n\t\td := &x"), ""},
 	})
 }
@@ -181,5 +181,28 @@ func TestAllErrors(t *testing.T) {
 		{"keeps the last", changed(t, joined, "errs = append(errs, err)", "errs = []error{err}"), ""},
 		{"keeps none", changed(t, joined, "errs = append(errs, err)", "errs = append(errs, err)\n\t\t} else {\n\t\t\terrs = nil"), lost},
 		{"adds nil", changed(t, joined, "errs = append(errs, err)", "errs = append(errs, nil)"), lost},
+	})
+}
+
+// TestOnePerRun deletes one child, and leaves the others to the next runs.
+func TestOnePerRun(t *testing.T) {
+	needsKubernetes(t)
+	whole := func(settles, body string) string {
+		return settlesHead + perHost + pruned + strings.Replace(strings.Replace(settlesFunc, "upToDate", settles, 1), "BODY", body, 1) + settlesSetup
+	}
+	only := whole("onlyWanted", pruneLoop+"\n\treturn ctrl.Result{}, nil")
+	createLoop := strings.TrimSuffix(loopCreateOrUpdate, "\n\treturn ctrl.Result{}, nil")
+	const each = "proof exactly(site api.Website, c Cluster) bool { return allThere(site, c) && onlyWanted(site, c) }\n"
+	both := changed(t, whole("exactly", createLoop+pruneLoop+"\n\treturn ctrl.Result{}, nil"), "checked func (r *Reconciler) Reconcile", each+"checked func (r *Reconciler) Reconcile")
+	del := "if err := r.Delete(ctx, d); client.IgnoreNotFound(err) != nil { return ctrl.Result{}, err }"
+	runSettles(t, []settlesCase{
+		{"returns after one", changed(t, only, "client.IgnoreNotFound(err) != nil { return ctrl.Result{}, err }", "err == nil || client.IgnoreNotFound(err) != nil { return ctrl.Result{}, err }"), ""},
+		{"break", changed(t, only, del, del+"\n\t\tbreak"), ""},
+		{"return", changed(t, only, del, del+"\n\t\treturn ctrl.Result{}, nil"), ""},
+		{"requeue", changed(t, only, del, del+"\n\t\treturn ctrl.Result{Requeue: true}, nil"), ""},
+		{"direct", changed(t, only, del, "return ctrl.Result{}, client.IgnoreNotFound(r.Delete(ctx, d))"), ""},
+		{"both", changed(t, both, del, del+"\n\t\treturn ctrl.Result{}, nil"), ""},
+		{"wrong one", changed(t, only, "isWanted(site, d.Name) { continue }", "!isWanted(site, d.Name) { continue }", del, del+"\n\t\treturn ctrl.Result{}, nil"), "can't"},
+		{"none", changed(t, only, del, "return ctrl.Result{}, nil"), "can't"},
 	})
 }

@@ -546,7 +546,7 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 			if g.checked() {
 				c.misplaced(e)
 			}
-			if g.Proof && c.Pure {
+			if g.Proof && c.Pure && !c.Spec {
 				fail(e.At, "%s is a proof, and proofs are erased, so a pure func can't use it", e.Name)
 			}
 			if c.Pure && g.Con != nil && g.Con.Dims > 0 {

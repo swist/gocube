@@ -286,3 +286,13 @@ func TestBasicsRandom(t *testing.T) {
 		return stmt(2)
 	}, 7, 0}.run(t, 12)
 }
+
+// TestRangeOverNew has a loop over new objects, which the checker takes one by one.
+func TestRangeOverNew(t *testing.T) {
+	const text = "package main\npure type A struct{ N int }\nchecked func F() int ensures result == SUM {\n\ts := 0\n\tfor i, a := range []*A{&A{N: 1}, &A{N: 2}, &A{N: 3}} {\n\t\tif a.N == 2 { continue }\n\t\tfor j := 0; j < 3; j++ { if j == 1 { continue }; if j == 2 { break } }\n\t\tswitch { case a.N == 5: break; default: s += i }\n\t\tif a.N == 3 { break }\n\t\ts += a.N\n\t}\n\treturn s\n}\n"
+	for sum, ok := range map[string]bool{"3": true, "4": false} { // 0 + 1 + 2
+		if err := goCheck(strings.Replace(text, "SUM", sum, 1)); (err == nil) != ok {
+			t.Errorf("%s: %v", sum, err)
+		}
+	}
+}
