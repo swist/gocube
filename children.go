@@ -216,6 +216,7 @@ type progress struct {
 	term Term
 	from Value // for an object that nobody has changed yet: the cluster when the loop began
 	at   int   // and which of the keys it is
+	errs int   // or something failed, and an error is in this slice. It's 0 for none, or 1 more than the variable
 	list *listing
 }
 
@@ -229,12 +230,22 @@ type listing struct {
 // that was picked is as it was, or gone.
 //
 // What depends on a counter is only of use if it doesn't always hold.
-func (c Ctx) goals(s *For, counters []counter, drop map[dropped]bool) (all []progress) {
+func (c Ctx) goals(s *For, counters []counter, errs []int, drop map[dropped]bool) (all []progress) {
 	defer func() {
+		if c.careful() { // it goes on after something failed, and looks at that later
+			for _, g := range all {
+				for _, id := range errs {
+					g.errs = id + 1
+					all = append(all, g)
+				}
+			}
+		}
 		all = slices.DeleteFunc(all, func(g progress) bool {
 			always := g
 			always.kind = 0
-			return drop[g.dropped(s)] || g.kind > 0 && !drop[always.dropped(s)]
+			plain := g
+			plain.errs = 0
+			return drop[g.dropped(s)] || g.kind > 0 && !drop[always.dropped(s)] || g.errs > 0 && !drop[plain.dropped(s)]
 		})
 	}()
 	p := c.World.pieces
@@ -277,6 +288,11 @@ func (l *listing) waiting(c Ctx, turn Value) Value {
 }
 
 func (g progress) says(c Ctx, counters []counter) Value {
+	if g.errs > 0 {
+		failed := prim("<", VLit{int64(0)}, prim("len", c.Env[c.current(g.errs-1)]))
+		g.errs = 0
+		return either(failed, g.says(c, counters))
+	}
 	if g.list != nil {
 		return g.list.waiting(c, c.Env[c.current(counters[0].id)])
 	}
@@ -320,7 +336,10 @@ func (c Ctx) turns() []Value {
 // askedBefore is thrown if a round reads from the cluster: later ones may look at the same object.
 const askedBefore = -999
 
-func (g progress) dropped(s *For) dropped { return dropped{s, -1000 - g.id, g.kind} }
+// These say that a round changes the object, or something in the cluster.
+const changesSite, changesCluster = -996, -995
+
+func (g progress) dropped(s *For) dropped { return dropped{s, -1000 - g.id - 1000*g.errs, g.kind} }
 
 // passing gives the counters that go up by one from the start of a slice, so that a round is about
 // an item each.
@@ -342,6 +361,27 @@ func passing(all []counter) (up []counter) {
 // like any other after the loop: Reconcile has to return it.
 //
 //	failed = nil ∨ ∃ w, errs[w] ≠ nil
+
+// errorLists finds the slices of errors among these variables.
+func (c Ctx) errorLists(ids []int) (errs []int) {
+	for _, id := range ids {
+		if ty := c.Locals[c.current(id)].Type; isSlice(ty) {
+			if e, ok := ty.(VPrim).Args[0].(VPrim); ok && e.Op == "error" {
+				errs = append(errs, id)
+			}
+		}
+	}
+	return errs
+}
+
+// noErrors says that these slices are empty, for a loop in which nothing fails.
+func (c Ctx) noErrors(errs []int) Value {
+	var vs []Value
+	for _, id := range errs {
+		vs = append(vs, prim("==", prim("len", c.Env[c.current(id)]), VLit{int64(0)}))
+	}
+	return both(vs...)
+}
 
 // collecting marks in dropped that a slice of errors doesn't say what failed.
 const collecting = -998
@@ -426,10 +466,10 @@ func (c Ctx) collected(s *For, top Ctx, drop map[dropped]bool) Value {
 //	has key ∧ asked key → where < len items ∧ keys where = key
 func (c Ctx) listed(before Ctx) Ctx {
 	w := c.World
+	_, ptr, ty := before.object(c.Args[2])
 	if !w.good {
 		return c
 	}
-	_, ptr, ty := before.object(c.Args[2])
 	if ty == nil {
 		return c
 	}
@@ -447,7 +487,7 @@ func (c Ctx) listed(before Ctx) Ctx {
 		return c
 	}
 	field := c.kindOf(elem)
-	if field < 0 {
+	if field < 0 || w.phase == careful && !c.Live && !w.neverWrites(field) {
 		return c
 	}
 	n := prim("len", items)
@@ -469,6 +509,9 @@ func (c Ctx) listed(before Ctx) Ctx {
 		}}
 	}}, vInt, VLit{false}}}
 	c = c.assume(each, true)
+	// If there are any, then there is a first one.
+	first := c.wholeKey(prim("at", keys, VLit{int64(0)}))
+	c = c.assume(implies(prim("<", VLit{int64(0)}, n), both(prim("has", m, first, w.keyType), asked(c.calledBy(prim("get", m, first, w.keyType), first, elem)))), true)
 	// No object is in there twice.
 	c = c.assume(VPrim{Op: "every", Args: []Value{keys, VLam{"i", func(i Value) Value {
 		return VLam{"key", func(k Value) Value {

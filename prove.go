@@ -317,14 +317,27 @@ func refuteFrom(level, depth int, todo, atoms []Fact, bits uint, cases *int) (no
 			everies = append(everies, allOf{p, f.by})
 		}
 	}
+	// current is what v says after what the equations so far have changed in all others.
+	current := func(v Value, by uint64) Fact {
+		for _, e := range atoms {
+			if gone := tookPlace(level, e); gone != nil && occurs(level, gone, v) {
+				with := e.V.(VPrim).Args[0]
+				if equal(level, with, gone) {
+					with = e.V.(VPrim).Args[1]
+				}
+				v, by = exchange(level, v, gone, with), by|e.by
+			}
+		}
+		return Fact{v, true, by}
+	}
 	// use says what every, or two equal maps, say about a key.
 	use := func(e allOf, k asKey) {
 		switch {
 		case !equal(level, e.Args[2], k.ty):
 		case e.Op == "alike":
-			todo = append(todo, Fact{agree(e.VPrim, k.k), true, e.by})
+			todo = append(todo, current(agree(e.VPrim, k.k), e.by))
 		default:
-			todo = append(todo, Fact{instance(e.VPrim, k.k), true, e.by})
+			todo = append(todo, current(instance(e.VPrim, k.k), e.by))
 		}
 	}
 	add := func(f Fact) {

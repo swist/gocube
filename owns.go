@@ -2305,11 +2305,21 @@ func (c Ctx) rounds(s *For, drop map[dropped]bool, after func(Ctx) Term) Term {
 		}
 		top = top.unknown(l).kept(s, l, c.Env[k]).rows(s, l, c.Env[k], drop)
 	}
+	siteStays, clusterStays := dropped{s, changesSite, 0}, dropped{s, changesCluster, 0}
 	forgetful := c.World != nil && c.World.good && c.writesCluster(s, nil)
 	var goals []progress
+	var errs []int
+	if c.World != nil {
+		errs = c.errorLists(ids)
+	}
+	empty := dropped{s, collecting, 1}
+	calm := len(errs) > 0 && c.World.good && !drop[empty] && c.proves(c.noErrors(errs))
+	if calm {
+		top = top.assume(top.noErrors(errs), true)
+	}
 	if forgetful {
 		up := passing(c.counters(s, ids))
-		goals = c.goals(s, up, drop)
+		goals = c.goals(s, up, errs, drop)
 		var lost droppedAll
 		for _, g := range goals {
 			if !c.proves(g.says(c, up)) {
@@ -2319,13 +2329,14 @@ func (c Ctx) rounds(s *For, drop map[dropped]bool, after func(Ctx) Term) Term {
 		if lost != nil {
 			panic(lost)
 		}
-		top = top.forgetCluster()
+		top = top.forgetCluster(!drop[siteStays], !drop[clusterStays])
 		for _, g := range goals {
 			top = top.assume(g.says(top, up), true)
 		}
 	}
 	asks := dropped{s, askedBefore, 0}
-	if c.World != nil && drop[asks] && !forgetful {
+	reads := !forgetful || !drop[clusterStays]
+	if c.World != nil && drop[asks] && reads {
 		top.Asked = append(top.Asked[:len(top.Asked):len(top.Asked)], used{field: -1})
 	}
 	top = top.collects(c, s, ids, drop)
@@ -2413,8 +2424,17 @@ func (c Ctx) rounds(s *For, drop map[dropped]bool, after func(Ctx) Term) Term {
 		}
 		c3 := closing(c2, s.At, "what the next round of this loop needs", tops)
 		var changed droppedAll
-		if len(c2.Asked) > len(top.Asked) && !forgetful && !drop[asks] {
+		if len(c2.Asked) > len(top.Asked) && reads && !drop[asks] {
 			changed = append(changed, asks)
+		}
+		if calm && !c2.proves(c2.noErrors(errs)) {
+			changed = append(changed, empty)
+		}
+		if forgetful && !drop[siteStays] && !equal(c2.level(), c2.Site, top.Site) {
+			changed = append(changed, siteStays)
+		}
+		if forgetful && !drop[clusterStays] && !equal(c2.level(), c2.Now, top.Now) {
+			changed = append(changed, clusterStays)
 		}
 		for _, m := range watched {
 			if i := c3.find(m.Ptr); i >= 0 {
