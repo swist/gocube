@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -18,7 +19,11 @@ func TestTour(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := goCheck(string(src)); err != nil {
+			check := goCheck
+			if strings.Contains(string(src), "golang.org/") { // that isn't here to compile it with
+				check = func(s string) error { _, _, err := process("t.cube", []byte(s)); return err }
+			}
+			if err := check(string(src)); err != nil {
 				t.Error(err)
 			}
 		})

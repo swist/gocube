@@ -242,7 +242,9 @@ func (c Ctx) complete(e *Call, head Expr, ty Value, args []argument, need Value)
 		if !ok {
 			return args // the brackets are an index
 		}
-		args[i].term, args[i].typ = c.check(args[i].Expr, pi.Dom), pi.Dom
+		if args[i].term == nil {
+			args[i].term, args[i].typ = c.check(args[i].Expr, pi.Dom), pi.Dom
+		}
 		ty = pi.Cod(eval(c.Env, args[i].term))
 	}
 	if !generic(ty) {
@@ -281,13 +283,20 @@ func (c Ctx) complete(e *Call, head Expr, ty Value, args []argument, need Value)
 	// An error is kept, and not tried again until the type is known: that would
 	// take twice as long for each level of nesting.
 	errs := make([]*Error, len(rest))
+	checked := make([]bool, len(rest))
 	round := func() (progress bool) {
 		for i := range rest {
 			a := &rest[i]
 			pi, ok := after(i).(VPi)
+			if ok && a.term != nil && !checked[i] { // that was done before
+				checked[i], progress = true, true
+				vals[i] = eval(c.Env, a.term)
+				c.unify(us, pi.Dom, a.typ)
+			}
 			if !ok || a.term != nil {
 				continue
 			}
+			checked[i] = true
 			if inScope(c.quote(pi.Dom)) {
 				a.term, a.typ = c.check(a.Expr, pi.Dom), pi.Dom
 			} else {
@@ -405,6 +414,11 @@ func (c Ctx) writeOut(e, head Expr, us unknownTypes, given int) {
 	if !c.Pure || c.Spec || c.Again {
 		return // this isn't kept
 	}
+	if id, ok := head.(*Ident); ok && c.lookup(id.Name) < 0 && c.Globals[id.Name] != nil {
+		if d := c.Globals[id.Name].Decl; d != nil && d.Kind == "trusted" {
+			return // it may have no type parameters in Go, as sort.Slice
+		}
+	}
 	var texts []string
 	for _, u := range us {
 		s, ok := c.typeText(u.answer)
@@ -465,6 +479,10 @@ func (c Ctx) typeText(v Value) (string, bool) {
 	case VPrim:
 		if v.Name != "" {
 			return v.Name, c.lookup(v.Name) < 0
+		}
+		if v.Op == "array" {
+			s, ok := c.typeText(v.Args[0])
+			return "[" + c.show(v.Args[1]) + "]" + s, ok
 		}
 		if v.Op == "[]" {
 			s, ok := c.typeText(v.Args[0])

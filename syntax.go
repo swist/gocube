@@ -19,6 +19,7 @@ import (
 	"go/constant"
 	"go/scanner"
 	"go/token"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -94,9 +95,11 @@ type (
 		Lit string
 	}
 	SliceLit struct { // []T{x, y}
-		Type *Slice
-		Vals []Expr
-		Ty   Value // or its type, if that isn't written anywhere
+		Type  *Slice
+		Array *ArrayType // if it's an array
+		Keys  []Expr     // nil, or the index before each value, which may be nil
+		Vals  []Expr
+		Ty    Value // or its type, if that isn't written anywhere
 	}
 	Tuple struct { // in return x, y
 		List []Expr
@@ -109,6 +112,7 @@ type (
 		Type   Expr
 		Names  []*Ident // empty if the values are in order, without names
 		Values []Expr
+		Keys   []Expr // instead of Names, if they aren't all names
 		End    token.Pos
 	}
 )
@@ -156,6 +160,7 @@ type (
 		Names  []*Ident
 		Values []Expr
 		Type   Expr // for var x T = a
+		Box    bool // it changes what x points to, see box.go
 	}
 	Store struct { // p.X = v or *p = v
 		At    token.Pos
@@ -175,6 +180,7 @@ type (
 		At   token.Pos
 		Name *Ident
 		Type Expr
+		As   *Assign // see mutexVar
 	}
 	Assert struct { // assert x > 0, which is erased
 		At token.Pos
@@ -258,6 +264,7 @@ type Decl struct {
 	Any     bool    // for a trusted func: it takes any other arguments too, as with ...any
 	Rest    bool    // it ends with a parameter ...T
 	Body    *Block  // nil if it's trusted
+	Boxed   bool    // findBoxes was here
 
 	Requires, Ensures []Expr
 
@@ -266,6 +273,8 @@ type Decl struct {
 	toks []tok // of its file, which First and the like are about
 	Std  bool  // it's from std, see std.go
 	X    Expr  // the value of a variable, see vars.go
+
+	Changes bool // it's a variable that funcs write to, see globals.go
 }
 
 // span is a byte range to blank out when erasing. If put is set, that text is
@@ -295,8 +304,9 @@ type parser struct {
 
 	// In a header, such as that of an if, a { opens the body. As in Go, a struct
 	// literal there needs ( ) around it.
-	header bool
-	elem   bool // in the T of []T(x), which isn't T(x)
+	header  bool
+	unnamed map[string]*Decl // structs without a name
+	elem    bool             // in the T of []T(x), which isn't T(x)
 }
 
 type Error struct {
@@ -371,6 +381,9 @@ func parseWith(file *token.File, src []byte, cons map[string]*Con, rename func(s
 		for _, d := range decls {
 			d.toks = p.toks
 		}
+		for _, name := range slices.Sorted(maps.Keys(p.unnamed)) {
+			decls = append([]*Decl{p.unnamed[name]}, decls...)
+		}
 	}()
 	depth, start := 0, true
 	for p.peek().kind != token.EOF {
@@ -378,8 +391,9 @@ func parseWith(file *token.File, src []byte, cons map[string]*Con, rename func(s
 		if depth == 0 && start && t.kind == token.IDENT && (t.lit == "pure" || t.lit == "checked" || t.lit == "trusted" || t.lit == "proof" || t.lit == "data") && p.isDecl() {
 			p.next()
 			d := &Decl{At: t.pos, Kind: t.lit, Proof: t.lit == "proof", First: p.i}
-			if p.peek().kind == token.VAR && t.lit == "pure" {
-				if p.next(); !p.isValue() {
+			if p.peek().kind == token.VAR && (t.lit == "pure" || t.lit == "checked") {
+				d.Changes = t.lit == "checked"
+				if p.next(); d.Changes || !p.isValue() {
 					p.erase = append(p.erase, span{from: file.Offset(t.pos), to: file.Offset(t.pos) + len(t.lit)})
 					decls = append(decls, p.packageVars(*d)...)
 					continue
@@ -451,7 +465,9 @@ func (p *parser) decl(d *Decl) (end token.Pos) {
 	p.receiver(d)
 	d.NameTok = p.i
 	d.Name += p.want(token.IDENT).lit
-	if d.Open = p.i; p.got(token.LBRACK) {
+	// type Names []string and type Row [3]int have no type parameters.
+	list := d.Kind == "type" && (p.toks[p.i+1].kind != token.IDENT || p.toks[p.i+2].kind == token.RBRACK)
+	if d.Open = p.i; !list && p.got(token.LBRACK) {
 		d.TParams = p.params(token.RBRACK)
 		d.Close = p.i
 	} else {
@@ -815,7 +831,7 @@ func (p *parser) assertion() Stmt {
 		return nil
 	}
 	switch p.toks[p.i+1].kind {
-	case token.IDENT, token.INT, token.NOT, token.FLOAT, token.CHAR, token.STRING:
+	case token.IDENT, token.INT, token.NOT, token.FLOAT, token.CHAR, token.STRING, token.MUL, token.SUB:
 	default:
 		return nil
 	}
@@ -1007,12 +1023,9 @@ func placeable(x Expr) {
 			continue
 		case *Ident:
 		case *Call:
-			if v.Bracket && y == x && len(v.Args) == 1 {
-				y = v.Fn // for m[k] = x, m can be a field
+			if v.Bracket && len(v.Args) == 1 {
+				y = v.Fn
 				continue
-			}
-			if v.Bracket {
-				fail(v.Pos(), "only the elements of a variable can be assigned to for now, as in xs[i] = x")
 			}
 			fail(v.Pos(), "give this call a line of its own first")
 		default:
@@ -1240,27 +1253,69 @@ func (p *parser) params(end token.Token) []Param {
 		if es[i].typ != nil {
 			typ, written = es[i].typ, es[i].text
 		}
-		if c, ok := es[i].first.(*Call); ok && c.Bracket && typ != nil {
+		if c, ok := es[i].first.(*Call); ok && c.Bracket && typ != nil && blanks(c.Args) {
 			// F[_] any is a type constructor: a func(any) any.
 			if id, ok := c.Fn.(*Ident); ok {
 				kind := &FuncType{At: id.At, Result: typ}
 				for _, a := range c.Args {
-					if u, ok := a.(*Ident); !ok || u.Name != "_" {
-						fail(a.Pos(), "write %s[_] for a parameter that is itself generic", id.Name)
-					}
 					kind.Params = append(kind.Params, Param{Name: "_", Type: &Ident{At: a.Pos(), Name: "any"}})
 				}
 				out[i] = Param{id.Name, kind, written}
 				continue
 			}
 		}
-		id, ok := es[i].first.(*Ident)
+		first := es[i].first
+		if typ != nil && es[i].typ != nil {
+			for { // xs [2][3]int looks like xs[2][3], and then a type
+				c, ok := first.(*Call)
+				if !ok || !c.Bracket || len(c.Args) != 1 {
+					break
+				}
+				typ, first = &ArrayType{At: c.Args[0].Pos() - 1, Len: c.Args[0], Elem: typ}, c.Fn
+			}
+			if es[i].first != first {
+				at := p.file.Offset(first.Pos()) + len(first.(*Ident).Name)
+				written = string(p.src[at:p.file.Offset(es[i].typ.Pos())]) + written
+			}
+		}
+		id, ok := first.(*Ident)
 		if !ok || typ == nil {
 			fail(es[i].first.Pos(), "mixed named and unnamed parameters")
 		}
 		out[i] = Param{id.Name, typ, written}
 	}
 	return out
+}
+
+// funcResult parses what comes after the parameters of a func type.
+func (p *parser) funcResult(open token.Pos) Expr {
+	switch t := p.peek(); t.kind {
+	case token.LPAREN: // one or several, or the start of a longer expression
+		start := p.i
+		p.next()
+		var list []Param
+		if try(func() { list = p.params(token.RPAREN) }) == nil && p.peek().kind.Precedence() == 0 && p.peek().kind != token.PERIOD {
+			if len(list) == 1 && list[0].Name == "_" {
+				return list[0].Type
+			}
+			return &Results{At: open, List: list}
+		}
+		p.i = start
+	case token.LBRACE, token.SEMICOLON, token.COMMA, token.RPAREN, token.RBRACK, token.RBRACE, token.ASSIGN, token.STRING, token.EOF:
+		return &Results{At: open}
+	case token.IDENT:
+		if !p.hasResult() {
+			return &Results{At: open}
+		}
+	}
+	return p.typ()
+}
+
+func blanks(es []Expr) bool {
+	return !slices.ContainsFunc(es, func(e Expr) bool {
+		id, ok := e.(*Ident)
+		return !ok || id.Name != "_"
+	})
 }
 
 // typ parses a type written directly before a body. As in Go, the { after
@@ -1317,8 +1372,24 @@ func (p *parser) parse(isType bool) Expr {
 	case token.FLOAT, token.CHAR, token.IMAG:
 		return &Lit{t.pos, constant.MakeFromLiteral(t.lit, t.kind, 0), t.kind}
 	case token.LBRACK:
-		p.want(token.RBRACK)
-		s := &Slice{t.pos, p.elemType()}
+		s := &Slice{At: t.pos}
+		var array *ArrayType
+		if !p.got(token.RBRACK) {
+			array = &ArrayType{At: t.pos}
+			if !p.got(token.ELLIPSIS) {
+				back := p.inside(false)
+				array.Len = p.expr()
+				back()
+			}
+			p.want(token.RBRACK)
+			array.Elem = p.elemType()
+			if isType || p.header || p.peek().kind != token.LBRACE {
+				return array
+			}
+			lit := p.elements(p.next().pos)
+			return &SliceLit{Type: s, Array: array, Keys: lit.Keys, Vals: lit.Vals}
+		}
+		s.Elem = p.elemType()
 		if !isType && p.peek().kind == token.LPAREN { // []byte(s)
 			e = s
 			break
@@ -1326,17 +1397,8 @@ func (p *parser) parse(isType bool) Expr {
 		if isType || p.header || p.peek().kind != token.LBRACE {
 			return s
 		}
-		defer p.inside(false)()
-		p.next()
-		lit := &SliceLit{Type: s}
-		for p.peek().kind != token.RBRACE {
-			lit.Vals = append(lit.Vals, p.expr())
-			if !p.got(token.COMMA) {
-				break
-			}
-		}
-		p.want(token.RBRACE)
-		return lit
+		lit := p.elements(p.next().pos)
+		return &SliceLit{Type: s, Keys: lit.Keys, Vals: lit.Vals}
 	case token.MAP:
 		p.want(token.LBRACK)
 		back := p.inside(false)
@@ -1347,19 +1409,11 @@ func (p *parser) parse(isType bool) Expr {
 		if isType || p.header || p.peek().kind != token.LBRACE {
 			return m
 		}
-		defer p.inside(false)()
-		p.next()
-		lit := &MapLit{Type: m}
-		for p.peek().kind != token.RBRACE {
-			lit.Keys = append(lit.Keys, p.expr())
-			p.want(token.COLON)
-			lit.Vals = append(lit.Vals, p.expr())
-			if !p.got(token.COMMA) {
-				break
-			}
+		lit := p.elements(p.next().pos)
+		if len(lit.Keys) != len(lit.Vals) || slices.Contains(lit.Keys, nil) {
+			fail(lit.At, "a map needs a key before each value")
 		}
-		p.want(token.RBRACE)
-		return lit
+		return &MapLit{Type: m, Keys: lit.Keys, Vals: lit.Vals}
 	case token.CHAN:
 		return p.chanType(t)
 	case token.ARROW:
@@ -1368,6 +1422,10 @@ func (p *parser) parse(isType bool) Expr {
 		}
 		return &Recv{At: t.pos, X: p.parse(false)}
 	case token.STRUCT:
+		if p.toks[p.i+1].kind != token.RBRACE {
+			e = p.structType(t)
+			break
+		}
 		p.want(token.LBRACE)
 		p.want(token.RBRACE)
 		if !isType && !p.header && p.got(token.LBRACE) {
@@ -1394,16 +1452,13 @@ func (p *parser) parse(isType bool) Expr {
 			ft.Params = p.params(token.RBRACK)
 		}
 		open := p.want(token.LPAREN).pos
-		if len(ft.Params) == 0 && p.toks[p.i].kind == token.RPAREN && p.toks[p.i+1].kind == token.LBRACE {
+		if len(ft.Params) == 0 && !isType && p.toks[p.i].kind == token.RPAREN && p.toks[p.i+1].kind == token.LBRACE {
 			p.next()
 			e = &Routine{t.pos, p.block()}
 			break
 		}
 		ft.Params = append(ft.Params, p.params(token.RPAREN)...)
-		if len(ft.Params) == 0 {
-			fail(open, "checked functions need at least one parameter")
-		}
-		ft.Result = p.typ()
+		ft.Result = p.funcResult(open)
 		if isType || p.peek().kind != token.LBRACE {
 			return ft
 		}
@@ -1501,23 +1556,18 @@ func (p *parser) literal() bool {
 }
 
 func (p *parser) structLit(typ Expr) Expr {
-	defer p.inside(false)()
 	open := p.want(token.LBRACE).pos
-	s := &StructLit{Type: typ}
-	for p.peek().kind != token.RBRACE {
-		if t := p.peek(); t.kind == token.IDENT && p.toks[p.i+1].kind == token.COLON {
-			s.Names = append(s.Names, &Ident{At: t.pos, Name: t.lit})
-			p.next()
-			p.next()
-		}
-		s.Values = append(s.Values, p.expr())
-		if !p.got(token.COMMA) {
+	lit := p.elements(open)
+	s := &StructLit{Type: typ, Values: lit.Vals, End: lit.End}
+	for _, k := range lit.Keys {
+		id, ok := k.(*Ident)
+		if k == nil {
+			fail(open, "name all of the fields here, or none")
+		} else if !ok {
+			s.Names, s.Keys = nil, lit.Keys
 			break
 		}
-	}
-	s.End = p.want(token.RBRACE).pos
-	if len(s.Names) > 0 && len(s.Names) != len(s.Values) {
-		fail(open, "name all of the fields here, or none")
+		s.Names = append(s.Names, id)
 	}
 	return s
 }
@@ -1554,7 +1604,7 @@ func (p *parser) vars(at token.Pos) (out []Stmt) {
 		}
 		if !p.got(token.ASSIGN) {
 			for _, id := range ids {
-				out = append(out, &Var{at, id, typ})
+				out = append(out, &Var{at, id, typ, nil})
 			}
 			return
 		}

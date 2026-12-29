@@ -130,6 +130,10 @@ func goCheck(src string) error {
 	if err != nil {
 		return err
 	}
+	return typeCheck(out)
+}
+
+func typeCheck(out []byte) error {
 	fset := token.NewFileSet()
 	f, err := goparser.ParseFile(fset, "out.go", out, 0)
 	if err != nil {

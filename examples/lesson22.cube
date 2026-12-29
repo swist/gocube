@@ -1,0 +1,143 @@
+//go:build ignore
+
+package main
+
+import (
+	"fmt"
+	"sort"
+	"sync"
+)
+
+// ---- 1. A pointer to anything
+
+checked func Swap(a, b *int)
+	preserves owns(a) && owns(b)
+	ensures *a == old(*b) && *b == old(*a)
+{
+	*a, *b = *b, *a
+}
+
+checked func Pointers() {
+	x, y := 1, 2
+	Swap(&x, &y)
+	assert x == 2 && y == 1
+
+	xs := []int{1, 2, 3}
+	Swap(&xs[0], &xs[2])
+	assert xs[0] == 3 && xs[1] == 2
+
+	p := &xs[1]
+	xs[1] = 7
+	assert *p == 7
+	fmt.Println(x, y, *p)
+}
+
+// ---- 2. Parts of a slice share its memory
+
+checked func Zero(xs []int)
+	preserves owns(xs)
+	ensures every(xs, func(i, x int) bool { return x == 0 })
+{
+	for i := range xs
+		invariant every(xs, func(j, x int) bool { return i <= j || x == 0 })
+	{
+		xs[i] = 0
+	}
+}
+
+checked func Parts() {
+	xs := []int{1, 2, 3, 4}
+	Zero(xs[1:3])
+	assert xs[0] == 1 && xs[1] == 0 && xs[3] == 4
+}
+
+// ---- 3. Arrays are copied
+
+checked func Arrays() {
+	a := [3]int{1, 2, 3}
+	b := a
+	b[0] = 9
+	assert a[0] == 1
+	fmt.Println(a, b)
+}
+
+// ---- 4. Slices of slices
+
+checked func Grid(w, h int) [][]uint8
+	requires 0 <= w && 0 <= h
+{
+	rows := make([][]uint8, h)
+	for y := range rows {
+		rows[y] = make([]uint8, w)
+		for x := range rows[y] {
+			rows[y][x] = uint8(x ^ y)
+		}
+	}
+	return rows
+}
+
+// ---- 5. Funcs that remember something
+
+checked func Adder() func(int) int
+	ensures owns(result)
+{
+	sum := 0
+	return func(x int) int {
+		sum += x
+		return sum
+	}
+}
+
+checked func Each(n int, f func(int))
+	requires calls(f)
+{
+	for i := 0; i < n; i++ {
+		f(i)
+	}
+}
+
+checked func Closures() {
+	a := Adder()
+	Each(3, func(i int) { a(i) })
+	fmt.Println(a(10))
+
+	xs := []int{3, 1, 2}
+	sort.Slice(xs, func(i, j int) bool { return xs[i] < xs[j] })
+	fmt.Println(xs)
+}
+
+// ---- 6. Package variables that change
+
+pure type counter struct {
+	mu sync.Mutex
+	n  int
+}
+
+checked var hits counter
+checked var verbose bool
+
+checked func Hit() {
+	hits.mu.Lock()
+	defer hits.mu.Unlock()
+	hits.n++
+}
+
+checked func Log(s string)
+	requires reads(&verbose)
+{
+	if verbose {
+		fmt.Println(s)
+	}
+}
+
+checked func main() {
+	verbose = true
+	Log("starting")
+	go Hit()
+	Hit()
+	Pointers()
+	Parts()
+	Arrays()
+	Closures()
+	fmt.Println(Grid(3, 2))
+}

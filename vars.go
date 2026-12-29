@@ -125,10 +125,22 @@ func (ck *Checker) variable(d *Decl) {
 	g := &Global{Decl: d}
 	var want Value
 	if d.Result != nil {
-		t, _ := c.typ(d.Result)
+		var t Term
+		if d.Changes { // it may have a mutex
+			t, _ = c.infer(d.Result)
+		} else {
+			t, _ = c.typ(d.Result)
+		}
 		want = eval(nil, t)
 	}
 	set := func(v, ty Value) {
+		if d.Changes {
+			if lends(ty) && d.X != nil && !isNew(d.X) {
+				fail(d.X.Pos(), "funcs may write to %s, so it needs a value of its own: make(...), or a literal", d.Name)
+			}
+			ck.changing(d, v, ty)
+			return
+		}
 		if hasMutex(ty) || isGroup(ty) {
 			fail(d.At, "something with a mutex changes, so it can't be a pure var")
 		}
@@ -143,6 +155,14 @@ func (ck *Checker) variable(d *Decl) {
 		}
 		set(z, want)
 		return
+	}
+	if lit, ok := d.X.(*StructLit); ok && d.Changes && want == nil {
+		if lit, ok := c.fill(lit).(*StructLit); ok {
+			if t, ty := c.structLit(lit); hasMutex(ty) {
+				set(eval(nil, t), ty)
+				return
+			}
+		}
 	}
 	c.hoist(d.X, true, func(c Ctx, x Expr) Term {
 		return c.effect(x, want, func(c2 Ctx, t Term, ty Value) Term {

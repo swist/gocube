@@ -1,0 +1,6 @@
+package wc
+
+import "golang.org/x/tour/wc"
+
+trusted func wc.Test(f func(s string) map[string]int)
+	requires calls(f)

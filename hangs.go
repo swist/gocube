@@ -322,6 +322,9 @@ func (c Ctx) owes(w *wait) (out []owe) {
 			return isOpen(m.Type) && !m.Read && !c.Outer[m.ID] && len(m.Readers) == 0 && equal(c.level(), m.Ptr, ch)
 		})
 	}
+	if c.InFunc && !slices.ContainsFunc(w.on, func(o option) bool { return o.point == anyFunc }) {
+		add(owe{point: anyFunc, whole: true, loan: true})
+	}
 	for _, m := range c.Held {
 		o := owe{cell: m.ID, outer: c.Outer[m.ID]}
 		switch {
@@ -1410,6 +1413,9 @@ func (g *graph) duty(p point) string {
 	case forRoom, forDrain:
 		return "has to receive from " + g.display(p.of)
 	case forLock:
+		if p == anyFunc {
+			return "may run when a func value is called"
+		}
 		return "has a " + p.of + " locked"
 	}
 	return "has to end"
@@ -1425,6 +1431,9 @@ func (g *graph) waiting(p point) string {
 	case forRoom, forDrain:
 		return "for somebody to receive from " + g.display(p.of)
 	case forLock:
+		if p == anyFunc {
+			return "for a func value that it calls"
+		}
 		return "to lock a " + p.of
 	}
 	return "for goroutines to end"
@@ -1435,6 +1444,9 @@ func (g *graph) advice(circle []step) string {
 	for _, s := range circle {
 		if s.from.kind != forLock || s.to.kind != forLock {
 			return ""
+		}
+		if s.from == anyFunc {
+			return "\n    unlock it before calling the func"
 		}
 		locks[s.from.of] = true
 	}

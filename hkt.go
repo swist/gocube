@@ -171,6 +171,9 @@ func (p *parser) emit(name string, decls []*Decl, ck *Checker) []byte {
 	out.Write(p.src[:e.off(0)]) // comments above the package clause
 	at := 0                     // token
 	for _, d := range decls {
+		if strings.HasPrefix(d.Name, "struct{") {
+			continue // it's inside something else
+		}
 		if d.Kind != "data" && globals[d.Name].template() {
 			from, to := e.off(d.First), e.off(d.Last)
 			out.WriteString(e.text(at, d.First, nil))

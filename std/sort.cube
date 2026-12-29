@@ -1,0 +1,15 @@
+package sort
+
+import "sort"
+
+trusted func sort.Slice[T any](x []T, less func(i, j int) bool)
+	requires owns(x) && calls(less, owns(x) && func(i, j int) bool { return 0 <= i && i < len(x) && 0 <= j && j < len(x) })
+trusted func sort.SliceStable[T any](x []T, less func(i, j int) bool)
+	requires owns(x) && calls(less, owns(x) && func(i, j int) bool { return 0 <= i && i < len(x) && 0 <= j && j < len(x) })
+trusted func sort.Ints(x []int)
+	requires owns(x)
+trusted func sort.Strings(x []string)
+	requires owns(x)
+trusted func sort.Search(n int, f func(i int) bool) int
+	requires 0 <= n && calls(f, func(i int) bool { return 0 <= i && i < n })
+	ensures 0 <= result && result <= n

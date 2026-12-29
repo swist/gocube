@@ -38,7 +38,7 @@ type Bundle struct {
 
 func newChecker() *Checker {
 	wide = false
-	return &Checker{Vars: map[string]bool{}, Globals: map[string]*Global{"error.Error": errorMethod}, Bundles: map[string]*Bundle{}, Missing: map[token.Pos]string{}, Grows: map[string]bool{}, Replaced: map[string]bool{}, Answers: map[asked][]Fact{}}
+	return &Checker{Vars: map[string]bool{}, Globals: map[string]*Global{"error.Error": errorMethod}, Bundles: map[string]*Bundle{}, Missing: map[token.Pos]string{}, Grows: map[string]bool{}, Viewed: map[Expr]bool{}, InBrackets: map[string]bool{}, Deep: map[string]bool{}, LooksAt: map[param]bool{}, Given: map[token.Pos]token.Pos{}, Replaced: map[string]bool{}, Answers: map[asked][]Fact{}}
 }
 
 // ---- Parsing

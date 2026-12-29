@@ -74,6 +74,7 @@ func pass(name string, src []byte, taken map[string]bool, again bool) (decls []*
 	for _, body := range ck.Bodies {
 		body()
 	}
+	ck.mixed()
 	for _, e := range ck.noHangs() {
 		panic(e)
 	}

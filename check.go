@@ -23,13 +23,16 @@ type Local struct {
 	Kind kind
 
 	// For slices that change, see slices.go.
-	At     token.Pos // where it was declared
-	New    bool      // it was made here
-	Borrow string    // reads or owns, if a contract says so
-	Entry  Value     // its value at first, for old
-	Group  int       // the number of a WaitGroup
-	Result bool      // a result with a name, which a plain return gives to the caller
-	Const  *known    // what it is, if it's a constant
+	At      token.Pos // where it was declared
+	New     bool      // it was made here
+	Borrow  string    // reads or owns, if a contract says so
+	Entry   Value     // its value at first, for old
+	Group   int       // the number of a WaitGroup
+	Result  bool      // a result with a name, which a plain return gives to the caller
+	Const   *known    // what it is, if it's a constant
+	Closure *closure  // it's a name for a few lines, see closures.go
+	Impure  bool      // it's a func that may give another answer each time
+	View    *alias    // it's another name for a part of something, see views.go
 }
 
 type Global struct {
@@ -54,26 +57,37 @@ var builtin = map[string]bool{
 }
 
 type Checker struct {
-	File     *token.File // for messages that mention another line
-	Globals  map[string]*Global
-	Bundles  map[string]*Bundle
-	Build    bool                 // Build is used in code that is kept
-	Missing  map[token.Pos]string // type arguments that were left out, see infer.go
-	Taken    map[string]bool      // names that other files of the package declare
-	Sync     bool                 // sync.WaitGroup is used
-	In       token.Pos            // the func whose body is checked
-	Copied   int                  // how many variables were copied for its calls, which grows with the cases
-	Cells    int                  // to number the memory that funcs hold
-	Axioms   []Fact               // what is trusted about variables, see trusted.go
-	Grows    map[string]bool      // the names of fields that are appended to, or that hold a map that is written to
-	Replaced map[string]bool      // the names of fields that are assigned to
-	Answers  map[asked][]Fact     // what was proved or not before
-	Logs     map[string]*funcLog  // who waits for what, see hangs.go
-	Enders   map[string]bool      // the trusted types whose values may end, see cancel.go
-	Bodies   []func()             // the bodies of checked funcs, which may use each other
-	Consts   map[string]*constDecl
-	Vars     map[string]bool // the variables that never change, see vars.go
-	Frozen   []cell          // and what they point to
+	File           *token.File // for messages that mention another line
+	Globals        map[string]*Global
+	Bundles        map[string]*Bundle
+	Build          bool                    // Build is used in code that is kept
+	Missing        map[token.Pos]string    // type arguments that were left out, see infer.go
+	Boxes          map[*Ident]*boxVar      // variables that may need a box, see box.go
+	PointerMethods map[string]bool         // the names of all methods that want a pointer
+	Given          map[token.Pos]token.Pos // where a slice in a variable went to a struct, by declaration
+	Impure         token.Pos               // where a func that isn't pure, but could look like it, was put away
+	PureCall       token.Pos               // where a pure func or a contract calls a func in a field
+	InBrackets     map[string]bool         // types of parameters in [ ]
+	Deep           map[string]bool         // fields with slices of which something writes to the inner ones
+	LooksAt        map[param]bool          // see looksAt
+	Viewed         map[Expr]bool           // where a view is made, which gives nobody a value
+	Taken          map[string]bool         // names that other files of the package declare
+	Sync           bool                    // sync.WaitGroup is used
+	In             token.Pos               // the func whose body is checked
+	Copied         int                     // how many variables were copied for its calls, which grows with the cases
+	Cells          int                     // to number the memory that funcs hold
+	Axioms         []Fact                  // what is trusted about variables, see trusted.go
+	Grows          map[string]bool         // the names of fields that are appended to, or that hold a map that is written to
+	Replaced       map[string]bool         // the names of fields that are assigned to
+	Answers        map[asked][]Fact        // what was proved or not before
+	Logs           map[string]*funcLog     // who waits for what, see hangs.go
+	Enders         map[string]bool         // the trusted types whose values may end, see cancel.go
+	Bodies         []func()                // the bodies of checked funcs, which may use each other
+	Consts         map[string]*constDecl
+	Vars           map[string]bool // the variables that never change, see vars.go
+	Frozen         []cell          // and what they point to
+	Changing       []global        // the variables that do change, see globals.go
+	Everybody      []share         // and those that everybody may lock
 }
 
 type Ctx struct {
@@ -346,6 +360,9 @@ func (c Ctx) check(e Expr, want Value) Term {
 		return c.quote(c.zero(want))
 	}
 	if id, ok := e.(*Ident); ok && id.Name == "nil" && c.lookup("nil") < 0 && isNilable(want) {
+		if isFunc(want) {
+			c.hasImpure(id.At)
+		}
 		return c.quote(null(want))
 	}
 	if u, ok := want.(VUniv); ok {
@@ -467,6 +484,12 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 			if isMutex(c.Locals[i].Type) {
 				fail(e.At, "a mutex isn't a value, so it can't be used here")
 			}
+			if v := c.Locals[i].View; v != nil {
+				if v.ptr != nil && !c.Looks && !c.Spec {
+					fail(e.At, "%s is a part of the slice in %s, so it can't be kept or passed on as a value. Copy it first", e.Name, v.name)
+				}
+				return c.quote(c.viewed(e.At, v)), c.Locals[i].Type
+			}
 			c.leaks(e, c.Env[i], c.Locals[i].Type)
 			return TVar{len(c.Locals) - 1 - i}, c.Locals[i].Type
 		}
@@ -534,7 +557,7 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 		return TLit{s}, VPrim{Op: "string"}
 
 	case *SliceLit:
-		return c.sliceLit(e)
+		return c.sliceLit(c.fill(e).(*SliceLit))
 
 	case *Part:
 		return c.part(e)
@@ -543,6 +566,9 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 		fail(e.List[1].Pos(), "there is one result too many here")
 
 	case *StructLit:
+		if x := c.fill(e); x != Expr(e) {
+			return c.inferExpr(x)
+		}
 		t, ty := c.structLit(e)
 		c.noMutex(e.Pos(), ty)
 		return t, ty
@@ -551,7 +577,7 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 		return c.deref(e)
 
 	case *Routine:
-		fail(e.At, "a func() without a result only makes sense in wg.Go(...) or after go")
+		fail(e.At, "this func does more than give a value, so only a checked func can have it")
 
 	case *AddressOf:
 		if !c.Owner {
@@ -581,10 +607,13 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 		return c.mapType(e)
 
 	case *MapLit:
-		return c.mapLit(e)
+		return c.mapLit(c.fill(e).(*MapLit))
 
 	case *Ellipsis:
 		fail(e.At, "... only works at the end of the parameters of a trusted func, as ...any")
+
+	case *ArrayType:
+		return c.arrayType(e)
 
 	case *Slice:
 		t, l := c.typ(e.Elem)
@@ -599,7 +628,14 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 	case *Binary:
 		return c.binary(e)
 
+	case *Results:
+		return c.resultsType(e)
+
 	case *FuncType:
+		if len(e.Params) == 0 {
+			t, l := c.typ(e.Result)
+			return TPrim{Op: nullary, Args: []Term{t}}, VUniv{l}
+		}
 		t, l := c.telescope(e.Params, e.Result)
 		return t, VUniv{l}
 
@@ -660,7 +696,7 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 				fail(id.At, "len needs one argument")
 			}
 			xs, ty := c.peek(e.Args[0])
-			if s, ok := ty.(VPrim); !ok || s.Op != "[]" && s.Op != "map" && !isString(ty) {
+			if s, ok := ty.(VPrim); !ok || !isList(ty) && s.Op != "map" && !isString(ty) {
 				fail(e.Args[0].Pos(), "len needs a slice, a map or a string, but this has type %s", c.show(ty))
 			}
 			return TPrim{Op: "len", Args: []Term{xs}}, vInt
@@ -701,7 +737,13 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 			fn, ty = c.recurse(e, own)
 			args = args[len(own):]
 		} else if g == nil {
-			fn, ty = c.peek(head)
+			in := c
+			in.Named = c.Named || c.Spec
+			if fn, ty = in.peek(head); isFunc(ty) {
+				if v := eval(c.Env, fn); !c.isPure(v) {
+					c.callsOther(head, v, ty)
+				}
+			}
 		} else {
 			fn, ty = TRef{g.Val}, g.Type
 		}
@@ -736,11 +778,12 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 					fn, ty = TPrim{Op: cutTo + "uint8", Args: []Term{TPrim{Op: "at", Args: []Term{fn, i}}}}, VPrim{Op: "uint8"}
 					continue
 				}
-				if f.Op != "[]" || !arg.bracket {
+				if !isList(f) || !arg.bracket {
 					fail(arg.Pos(), "can't call a value of type %s", c.show(ty))
 				}
 				i := c.index(arg.Expr)
 				iv, xv := eval(c.Env, i), eval(c.Env, fn)
+				tooFar(arg.Pos(), iv, f)
 				c.inside(arg.Pos(), iv, xv)
 				fn, ty = TPrim{Op: "at", Args: []Term{fn, i}}, f.Args[0]
 			case VPath:
@@ -789,6 +832,11 @@ func (c Ctx) binary(e *Binary) (Term, Value) {
 			if e.Op == token.EQL {
 				return t, vBool
 			}
+			if isArray(ty) && arrayLen(ty) <= 8 { // some element is another one then
+				if each := c.goEqual(ty, l, c.check(e.R, ty)); each != nil {
+					t = each
+				}
+			}
 			return TIf{t, TLit{false}, TLit{true}}, vBool
 		}
 		if isPointer(ty) || isChan(ty) {
@@ -822,6 +870,12 @@ func (c Ctx) binary(e *Binary) (Term, Value) {
 			}
 			return TIf{same, TLit{false}, TLit{true}}, vBool
 		} else {
+			if same := c.goEqual(ty, l, c.check(e.R, ty)); same != nil {
+				if e.Op == token.EQL {
+					return same, vBool
+				}
+				return TIf{same, TLit{false}, TLit{true}}, vBool
+			}
 			fail(e.Pos(), "a %s that gives a bool compares ints, bools, strings, errors or pointers, but this has type %s", e.Op, c.show(ty))
 		}
 	}
@@ -897,8 +951,8 @@ func (c Ctx) special(e *Call) (Term, Value, bool) {
 		return t, ty, true
 	}
 	if c.builtinCall(e, "append") != nil {
-		if !c.Spec {
-			fail(e.Pos(), "append only works as x = append(x, ...), on a line of its own")
+		if !c.Spec && !(len(e.Args) > 0 && c.appendsToNew(e)) {
+			fail(e.Pos(), "append only works as x = append(x, ...), on a line of its own, or if nobody else has x")
 		}
 		t, ty := c.appendCall(e)
 		return t, ty, true
@@ -976,6 +1030,7 @@ func (c Ctx) sameTerm(ty Value, l Term, r Expr) Term {
 	}
 	switch {
 	case prim && (p.Op == "string" || p.Op == "error"):
+	case !prim && isNil && isFunc(ty):
 	case prim && isNilable(ty) && (isNil || isPointer(ty) || isChan(ty)):
 	case c.Spec && prim && !isNum(p) && p.Op != "bool" && !isPointer(ty):
 	case c.Spec && !prim:
@@ -1005,8 +1060,17 @@ func (c Ctx) fieldwise(ty Value, l, r Term) Term {
 			return TIf{l, r, TIf{r, TLit{false}, TLit{true}}}
 		case "sync.Mutex", "sync.RWMutex":
 			return TLit{true}
-		case "[]": // the prover doesn't know types, so the lengths help it
-			return and("len", TPrim{Op: "same", Args: []Term{l, r, c.quote(p.Args[0])}})
+		case "[]", "array": // the prover doesn't know types, so the lengths help it
+			all := and("len", TPrim{Op: "same", Args: []Term{l, r, c.quote(p.Args[0])}})
+			if isArray(ty) && arrayLen(ty) <= 8 { // or each element by itself
+				var each Term = TLit{true}
+				for i := arrayLen(ty) - 1; i >= 0; i-- {
+					at := func(t Term) Term { return TPrim{Op: "at", Args: []Term{t, TLit{i}}} }
+					each = TIf{c.fieldwise(p.Args[0], at(l), at(r)), each, TLit{false}}
+				}
+				all = TIf{each, TLit{true}, all}
+			}
+			return all
 		}
 	}
 	d, ok := ty.(VData)
@@ -1177,6 +1241,8 @@ func show(names []string, v Value) string {
 			return v.Op[len("type "):] + "[" + strings.Join(args, ", ") + "]"
 		case v.Op == "build":
 			return "Build(" + args[0] + ", " + args[1] + ")"
+		case v.Op == "array":
+			return "[" + args[1] + "]" + args[0]
 		case v.Op == "[]" || v.Op == "*" && len(args) == 1:
 			return v.Op + args[0]
 		case v.Op == "nil":
@@ -1198,6 +1264,14 @@ func show(names []string, v Value) string {
 			return v.Op + " " + args[0]
 		case v.Op == "len":
 			return "len(" + args[0] + ")"
+		case v.Op == nullary:
+			return strings.TrimSuffix("func() "+args[0], " ")
+		case v.Op == noResult.Op:
+			return ""
+		case v.Op == "results":
+			return "(" + strings.Join(args, ", ") + ")"
+		case v.Op == "nil":
+			return "nil"
 		case v.Op == "at" || v.Op == "get":
 			return args[0] + "[" + args[1] + "]"
 		case v.Op == "same":

@@ -340,7 +340,22 @@ func refute(level int, todo, atoms []Fact, bits uint, cases *int) bool {
 				atoms, a = swap(atoms[:len(atoms)-1])
 				todo, b = swap(todo)
 				split, c = swap(split)
-				todo = append(append(append(todo, a...), b...), c...)
+				changed := append(append(a, b...), c...)
+				// An equation found earlier may be about what these say now.
+				n, end, again := 0, old, []Fact(nil)
+				for i, e := range atoms {
+					if gone := tookPlace(level, e); gone != nil && slices.ContainsFunc(changed, func(f Fact) bool { return occurs(level, gone, f.V) }) {
+						again = append(again, e)
+						if i < end {
+							old--
+						}
+						continue
+					}
+					atoms[n] = e
+					n++
+				}
+				atoms = atoms[:n]
+				todo = append(append(todo, changed...), again...)
 				atoms = append(atoms, f)
 				break
 			}
@@ -401,6 +416,9 @@ func refute(level int, todo, atoms []Fact, bits uint, cases *int) bool {
 			if v.Op == "u<" || v.Op == "u<=" {
 				todo = append(todo, Fact{unsigned(v), f.Is})
 				continue
+			}
+			if v.Op == "==" && f.Is && equal(level, v.Args[0], v.Args[1]) {
+				continue // that says nothing
 			}
 			if v.Op == "==" {
 				if e, shorter := cancel(level, v); shorter {
@@ -465,6 +483,18 @@ func pinned(level int, atoms []Fact, keys []asKey, bits uint, cases *int) bool {
 		}
 	}
 	return false
+}
+
+// tookPlace is what an equation has taken the place of in the other facts.
+func tookPlace(level int, f Fact) Value {
+	if p, ok := f.V.(VPrim); ok && f.Is && p.Op == "same" {
+		for k, x := range p.Args[:2] {
+			if stuck(x) && !occurs(level, x, p.Args[1-k]) {
+				return x
+			}
+		}
+	}
+	return nil
 }
 
 // stuck reports whether v is an unknown, or a part of one.

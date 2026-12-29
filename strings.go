@@ -53,10 +53,15 @@ func (c Ctx) inside(at token.Pos, i, xs Value) {
 // known of what is there, so here it goes up to len(xs).
 func (c Ctx) part(e *Part) (Term, Value) {
 	in := c
-	in.Peek = c.Spec
+	in.Peek = c.Spec || c.Looks
 	t, ty := in.infer(e.X)
-	if !isString(ty) && !isSlice(ty) {
+	if !isString(ty) && !isList(ty) {
 		fail(e.X.Pos(), "[i:j] needs a slice or a string, but this has type %s", c.show(ty))
+	}
+	if isArray(ty) && !c.Spec && !c.Looks {
+		if name := rootName(e.X); name == "" || c.lookup(name) < 0 || c.changesAnywhere(name) {
+			fail(e.At, "this slice has the same memory as the array, which may change. Give it a name first, as in  part := a[i:j]  and use that")
+		}
 	}
 	xs := eval(c.Env, t)
 	from, to := Value(VLit{int64(0)}), prim("len", xs)
@@ -75,7 +80,11 @@ func (c Ctx) part(e *Part) (Term, Value) {
 		max := eval(c.Env, c.index(e.Max))
 		c.mustProve(e.Max.Pos(), "that this is possible", both(prim("<=", to, max), prim("<=", max, prim("len", xs))))
 	}
-	return c.quote(partOf(xs, from, to, ty)), ty
+	out := partOf(xs, from, to, ty)
+	if isArray(ty) {
+		ty = prim("[]", ty.(VPrim).Args[0])
+	}
+	return c.quote(out), ty
 }
 
 func partOf(xs, from, to, ty Value) Value {

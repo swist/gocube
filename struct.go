@@ -37,7 +37,11 @@ func (ck *Checker) plain(d *Decl) bool {
 			x = c.Fn
 		}
 		switch x := x.(type) {
-		case *FuncType, *Binary:
+		case *FuncType:
+			if _, says := x.Result.(*Binary); says || f.Proof || len(d.TParams) > 0 || ck.InBrackets[d.Name] {
+				return false
+			}
+		case *Binary:
 			return false
 		case *Ident:
 			if x.Name == "Path" || ck.Bundles[x.Name] != nil {
@@ -350,7 +354,7 @@ func (c Ctx) universe(n int, ty Value) int {
 	case VIf:
 		return max(c.universe(n, v.Then), c.universe(n, v.Else))
 	case VPrim:
-		if v.Op == "[]" {
+		if v.Op == "[]" || v.Op == "array" {
 			return c.universe(n, v.Args[0])
 		}
 		if v.Op == "map" {

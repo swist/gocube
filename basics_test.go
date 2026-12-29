@@ -126,7 +126,7 @@ func TestBasicsReject(t *testing.T) {
 		"range skips bytes":    {`checked func F(s string) int ensures result == len(s) { n := 0; for range s { n++ }; return n }`, "can't prove"},
 		"part past the end":    {`checked func F(xs []int) []int { return xs[:1] }`, "ends inside"},
 		"part backwards":       {`checked func F(xs []int) []int requires len(xs) == 4 { return xs[3:2] }`, "end before it begins"},
-		"write to a part":      {`checked func F() { xs := make([]int, 4); ys := xs[1:]; xs[1] = 3; assert ys[0] == 0 }`, "used as a value"},
+		"write to a part":      {`checked func F() { xs := make([]int, 4); ys := xs[1:]; xs[1] = 3; assert ys[0] == 0 }`, "can't prove this"},
 		"defer the last one":   {`checked func F(p *Point) preserves owns(p) ensures p.X == 1 { defer func() { p.X = 2 }(); defer func() { p.X = 1 }() }`, "can't prove"},
 		"defer in a loop":      {`checked func F(p *Point) preserves owns(p) { for i := 0; i < 3; i++ { defer func() { p.X = i }() } }`, "can't be used in a loop"},
 		"defer what changes":   {`checked func F() { xs := make([]int, 1); defer fmt.Println(xs); xs[0] = 1 }`, "could change before"},
@@ -157,7 +157,7 @@ func TestLibrary(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := fs.WalkDir(library, "std", func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+		if err != nil || d.IsDir() || strings.Contains(path, "golang.org") { // that would have to be downloaded
 			return err
 		}
 		src, err := library.ReadFile(path)
@@ -282,5 +282,5 @@ func TestBasicsRandom(t *testing.T) {
 			return "if " + cond() + pick(" && ", " || ") + cond() + " { " + one + " } else { " + two + " }"
 		}
 		return stmt(2)
-	}, 7}.run(t, 12)
+	}, 7, 0}.run(t, 12)
 }

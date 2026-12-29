@@ -111,6 +111,9 @@ func analyse(dir string, files []*source, taken map[string]bool) (a analysis) {
 			report(e, false)
 		}
 	}
+	if e := try(ck.mixed); e != nil {
+		report(e, false)
+	}
 	if len(a.problems) == 0 {
 		for _, e := range ck.noHangs() {
 			report(e, false)

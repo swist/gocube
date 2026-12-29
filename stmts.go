@@ -58,7 +58,52 @@ func (c Ctx) stmt(list []Stmt, then func(Ctx) Term) Term {
 		return c.hoist(s.X, true, c.Return)
 
 	case *Assign:
+		if s.Box {
+			return c.store(&Store{s.At, &Deref{s.Names[0].At, s.Names[0]}, s.Values[0]}, next)
+		}
+		if t := c.localFunc(s, next); t != nil {
+			return t
+		}
+		if t := c.viewDecl(s, next); t != nil {
+			return t
+		}
+		if t := c.resliced(s, next); t != nil {
+			return t
+		}
+		if c.Owner && !c.Spec {
+			for i, id := range s.Names {
+				if i < len(s.Values) && len(s.Names) == len(s.Values) && c.deep(id) {
+					var ty Value
+					if k := c.lookup(id.Name); !s.Define && k >= 0 {
+						ty = c.Locals[k].Type
+					} else if try(func() { _, ty = c.peek(s.Values[i]) }) != nil {
+						continue // reported below
+					}
+					c.allNew(s.Values[i], levels(ty))
+				}
+			}
+		}
+		if !s.Define && c.Owner {
+			for i, id := range s.Names {
+				if k := c.lookup(id.Name); k >= 0 && lends(c.Locals[k].Type) {
+					var grow *Call
+					if i < len(s.Values) {
+						grow = c.builtinCall(s.Values[i], "append")
+					}
+					c = c.replaces(id, grow)
+				}
+			}
+		}
+		if s.Define && len(s.Names) == 1 && len(s.Values) == 1 {
+			if a := c.mutexVar(s.Names[0], s.Type, s.Values[0]); a != nil {
+				s.Values = a.Values
+			}
+			return c.assign(s, func(c Ctx) Term { return c.boxed(s.Names[0], next) })
+		}
 		return c.assign(s, next)
+
+	case *runLit:
+		return c.runLit(s, next)
 
 	case *Const:
 		return next(c.constStmt(s))
@@ -95,7 +140,13 @@ func (c Ctx) stmt(list []Stmt, then func(Ctx) Term) Term {
 		return c.deferred(s, next)
 
 	case *Var:
-		return c.group(s, next)
+		if a := c.mutexVar(s.Name, s.Type, nil); a != nil {
+			s.As = a
+		}
+		if s.As != nil {
+			return c.assign(s.As, next)
+		}
+		return c.group(s, func(c Ctx) Term { return c.boxed(s.Name, next) })
 
 	case *Jump:
 		jump := c.Break
@@ -216,13 +267,13 @@ func (c Ctx) assign(s *Assign, next func(Ctx) Term) Term {
 		if len(s.Values) == 1 {
 			return c.hoist(s.Values[0], true, func(c Ctx, x Expr) Term {
 				if _, known := x.(*Known); !known && c.effectful(x) {
-					return c.assignEffect(&Assign{s.At, s.Define, s.Names, []Expr{x}, s.Type}, next)
+					return c.assignEffect(&Assign{At: s.At, Define: s.Define, Names: s.Names, Values: []Expr{x}, Type: s.Type}, next)
 				}
-				return c.assignPlain(&Assign{s.At, s.Define, s.Names, []Expr{x}, s.Type}, next)
+				return c.assignPlain(&Assign{At: s.At, Define: s.Define, Names: s.Names, Values: []Expr{x}, Type: s.Type}, next)
 			})
 		}
 		return c.hoistAll(s.Values, func(c Ctx, es []Expr) Term {
-			return c.assignPlain(&Assign{s.At, s.Define, s.Names, es, s.Type}, next)
+			return c.assignPlain(&Assign{At: s.At, Define: s.Define, Names: s.Names, Values: es, Type: s.Type}, next)
 		})
 	}
 	if c.Owner && len(s.Values) == 1 && c.effectful(s.Values[0]) {
@@ -259,6 +310,9 @@ func (c Ctx) assignPlain(s *Assign, next func(Ctx) Term) Term {
 			known, value = c.appendTo(id, value)
 			out.Facts = append(out.Facts[:len(out.Facts):len(out.Facts)], known.Facts[len(c.Facts):]...)
 		}
+		if _, ok := value.(*Known); ok {
+			c.Named = true // a call just gave it, and this is who gets it
+		}
 		v.New = isNew(s.Values[i]) || appended(s.Values[i]) != nil
 		var t Term
 		if s.Define {
@@ -272,6 +326,9 @@ func (c Ctx) assignPlain(s *Assign, next func(Ctx) Term) Term {
 			}
 		} else {
 			t = c.check(value, v.Type)
+			if i := c.find(eval(c.Env, t)); isFunc(v.Type) && i >= 0 && c.isState(c.Held[i]) {
+				fail(id.At, "this func has variables of its own, so only one can have it, and it can't go to a variable that is there already. Use a new one, with :=")
+			}
 		}
 		vals = append(vals, t)
 		out = out.add(v, eval(c.Env, t))
@@ -285,7 +342,7 @@ func (c Ctx) target(id *Ident, define bool) Local {
 	old := c.lookup(id.Name)
 	if define {
 		c.noShadow(id.Name, id.At)
-		if old >= 0 && c.Locals[old].ID >= c.Scope {
+		if v := c.Boxes[id]; old >= 0 && c.Locals[old].ID >= c.Scope && (v == nil || v.into == nil) {
 			fail(id.At, "%s is already declared in this block, so use = instead", id.Name)
 		}
 		return Local{Name: id.Name, At: id.At}
@@ -322,6 +379,7 @@ func (c Ctx) current(id int) int {
 // unknown gives a variable a value that nothing is known about.
 func (c Ctx) unknown(l Local) Ctx {
 	x := c.fresh(l.Name)
+	l.Impure = isFunc(l.Type)
 	c = c.add(l, x)
 	if r := inRange(l.Type, x); r != nil {
 		c = c.assume(r, true)
@@ -371,7 +429,8 @@ func assigned(list []Stmt, params ...string) (ids []*Ident) {
 		switch s := s.(type) {
 		case *Assign:
 			for _, id := range s.Names {
-				if !s.Define || declared[id.Name] { // x, err := also changes an err that is there
+				if s.Box { // it's the memory that changes
+				} else if !s.Define || len(s.Names) > 1 && declared[id.Name] { // x, err := also changes an err that is there
 					ids = append(ids, id)
 				}
 				declared[id.Name] = true
@@ -420,6 +479,8 @@ func assigned(list []Stmt, params ...string) (ids []*Ident) {
 			}
 		case *Const:
 			declared[s.Name.Name] = true
+		case *runLit:
+			ids = append(ids, assigned(s.Lit.Body.List, names(s.Lit.Type.Params)...)...)
 		case *Breakable:
 			ids = append(ids, assigned(s.Body.List)...)
 		case *Block:
@@ -622,8 +683,8 @@ func (c Ctx) rangeLoop(s *Range, next func(Ctx) Term) Term {
 		return c.rangeString(s, eval(c.Env, t), next)
 	}
 	if !isNum(ty) {
-		if p, ok := ty.(VPrim); !ok || p.Op != "[]" {
-			fail(s.Over.Pos(), "range needs a slice, a map, a string, a channel or an int, but this has type %s", c.show(ty))
+		if p, ok := ty.(VPrim); !ok || !isList(p) {
+			fail(s.Over.Pos(), "range needs a slice, an array, a map, a string, a channel or an int, but this has type %s", c.show(ty))
 		}
 		end = &Call{Fn: id("len"), Args: []Expr{over}}
 		if c.lookup("len") >= 0 {
@@ -643,10 +704,16 @@ func (c Ctx) rangeLoop(s *Range, next func(Ctx) Term) Term {
 	if isNum(ty) {
 		from = &Known{at, VLit{int64(0)}, ty} // the key has the same type
 	}
-	loop.Init = &Assign{At: at, Define: true, Names: []*Ident{over, key}, Values: []Expr{&Known{s.Over.Pos(), eval(c.Env, t), ty}, from}}
 	loop.Cond = bin(key, token.LSS, end)
 	loop.Post = &Assign{At: at, Names: []*Ident{key}, Values: []Expr{bin(key, token.ADD, &Num{at, 1})}}
 	loop.Invariants = append([]Expr{bin(bin(zero, token.LEQ, key), token.LAND,
 		bin(bin(key, token.LEQ, end), token.LOR, bin(key, token.EQL, zero)))}, s.Loop.Invariants...)
+	// If elements are written to through the value, over has to be another name for the slice.
+	if s.Value != nil && isSlice(ty) && lends(ty.(VPrim).Args[0]) && c.Owner && isPlace(s.Over) && c.writesTo(s.Value.Name, map[string]bool{}) {
+		in := c.inner().shareSlice(over, s.Over, s.Over)
+		loop.Init = &Assign{At: at, Define: true, Names: []*Ident{key}, Values: []Expr{from}}
+		return in.stmts([]Stmt{&loop}, func(c2 Ctx) Term { return next(c2.leave(c)) })
+	}
+	loop.Init = &Assign{At: at, Define: true, Names: []*Ident{over, key}, Values: []Expr{&Known{s.Over.Pos(), eval(c.Env, t), ty}, from}}
 	return c.stmts([]Stmt{&loop}, next)
 }

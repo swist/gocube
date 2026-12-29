@@ -173,10 +173,10 @@ func TestMapsReject(t *testing.T) {
 		"alike at one key":       {`checked func F(m, n map[int]int, k int) requires m != nil && n != nil && m[k] == n[k] && len(m) == len(n) ensures m == n { }`, "can't prove"},
 		"0 isn't absent":         {`checked func F(m map[int]int, k int) requires m != nil && m[k] == 0 ensures m == put(m, k, 0) { }`, "can't prove"},
 		"hand over a result":     {`checked func F() (m map[int]int, b *Box) ensures owns(b) { m = map[int]int{}; b = &Box{m: m}; return }`, "one of its own"},
-		"struct in a closure":    {`checked func F() int ensures result == 0 { b := Box{m: map[int]int{}}; f := func(i int) int { return b.m[i] }; b.m[1] = 5; return f(1) }`, "can't use it"},
-		"delete and a closure":   {`checked func F() int ensures result == 1 { b := Box{m: map[int]int{1: 1}}; f := func(i int) int { return b.m[i] }; delete(b.m, 1); return f(1) }`, "can't use it"},
+		"struct in a closure":    {`checked func F() int ensures result == 0 { b := Box{m: map[int]int{}}; f := func(i int) int { return b.m[i] }; b.m[1] = 5; return f(1) }`, "can't prove"},
+		"delete and a closure":   {`checked func F() int ensures result == 1 { b := Box{m: map[int]int{1: 1}}; f := func(i int) int { return b.m[i] }; delete(b.m, 1); return f(1) }`, "can't prove"},
 		"swap names":             {`checked func F() { m, n := map[int]int{}, map[int]int{}; x := n; m, n = n, m; m[1] = 1; assert x[1] == 0 }`, "others may have it"},
-		"a slice and a struct":   {`checked func F() (xs []int) { xs = make([]int, 1); y := xs; xs[0] = 1; return }`, "used as a value"},
+		"a slice and a struct":   {`checked func F() (xs []int) { xs = make([]int, 1); y := xs; xs[0] = 1; assert y[0] == 0; return }`, "can't prove this"},
 		"wrong trusted type":     {`trusted type sync.Mutex int`, "convert"},
 		"take it out":            {`checked func F(b *Box) map[int]int requires reads(b) { return b.m }`, "can't be taken out"},
 		"copy the struct":        {`checked func F(b *Box) Box requires reads(b) { return *b }`, "would copy a Box"},
@@ -198,8 +198,8 @@ func TestMapsReject(t *testing.T) {
 		"read by a routine":      {`checked func F() { m := map[int]int{}; go Look(m, 1); m[1] = 1 }`, "used as a value"},
 		"field in a routine":     {`checked func F(b *Box) preserves owns(b) requires b.m != nil { ` + wg + `wg.Go(func() { b.m[1] = 1 }); x := b.m[2]; wg.Wait() }`, "possible race"},
 		"field read by one":      {`checked func F(b *Box) preserves owns(b) requires b.m != nil { ` + wg + `wg.Go(func() { Look(b.m, 1) }); b.m[2] = 1; wg.Wait() }`, "possible race"},
-		"in a closure":           {`checked func F() int ensures result == 0 { m := map[int]int{}; f := func(i int) int { return m[i] }; m[1] = 5; return f(1) }`, "can't use it"},
-		"closure and a call":     {`checked func F() int ensures result == 0 { m := map[int]int{}; f := func(i int) int { return m[i] }; Set(m, 1, 5); return f(1) }`, "can't use it"},
+		"in a closure":           {`checked func F() int ensures result == 0 { m := map[int]int{}; f := func(i int) int { return m[i] }; m[1] = 5; return f(1) }`, "can't prove"},
+		"closure and a call":     {`checked func F() int ensures result == 0 { m := map[int]int{}; f := func(i int) int { return m[i] }; Set(m, 1, 5); return f(1) }`, "can't prove"},
 		"a call in a loop":       {`checked func F() int ensures result == 0 { m := map[int]int{}; for i := 0; i < 2; i++ invariant m != nil { Set(m, 1, 5) }; return m[1] }`, "can't prove"},
 		"a delete in a loop":     {`checked func F() int ensures result == 1 { m := map[int]int{1: 1}; for i := 0; i < 2; i++ { delete(m, 1) }; return m[1] }`, "can't prove"},
 		"a field in a loop":      {`checked func F(b *Box) int preserves owns(b) requires b.m != nil && b.m[1] == 0 ensures result == 0 { for i := 0; i < 2; i++ invariant b.m != nil { b.m[i] = 5 }; return b.m[1] }`, "can't prove"},
@@ -388,5 +388,5 @@ func TestMapsRandom(t *testing.T) {
 			return "if " + cond() + " { " + stmt(depth-1) + " } else { " + stmt(depth-1) + " }"
 		}
 		return stmt(2)
-	}, 0}.run(t, 12)
+	}, 0, 0}.run(t, 12)
 }

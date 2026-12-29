@@ -150,6 +150,14 @@ func prepare(files *token.FileSet, file *token.File, decls []*Decl, p *parser, t
 	}
 	maps.Copy(consts, p.consts)
 	ck.Consts = consts
+	ck.PointerMethods = map[string]bool{}
+	for _, d := range slices.Concat(lib, decls) {
+		if d.Method && len(d.Params) > 0 {
+			if _, ok := d.Params[0].Type.(*Deref); ok {
+				ck.PointerMethods[d.Name[strings.LastIndex(d.Name, ".")+1:]] = true
+			}
+		}
+	}
 
 	// Which are used?
 	used := map[string]bool{} // time.Duration, and .Seconds
@@ -198,6 +206,7 @@ func prepare(files *token.FileSet, file *token.File, decls []*Decl, p *parser, t
 		})
 	}
 	all := append(out, decls...)
+	ck.throughPointers(all)
 	ck.growing(all)
 	ck.replacing(all)
 	ck.ending(all)
