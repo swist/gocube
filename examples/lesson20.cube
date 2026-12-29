@@ -1,0 +1,152 @@
+//go:build ignore
+
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+)
+
+// ---- What is believed about context
+
+trusted type context.Context
+trusted type context.CancelFunc
+trusted func context.Background() context.Context
+
+// ctx ends when somebody calls cancel, or when parent ends.
+trusted func context.WithCancel(parent context.Context) (ctx context.Context, cancel context.CancelFunc)
+	ensures owns(cancel)
+	ensures !ends(cancel) || ends(ctx)
+	ensures !ends(parent) || ends(ctx)
+
+trusted pure func (ctx context.Context) Done() <-chan struct{}
+	ensures !ends(ctx) || ends(result)
+
+// ---- 1. Many workers, and the first error stops them all
+
+pure type Page struct {
+	URL  string
+	Size int
+	Err  error
+}
+
+trusted func fetch(url string) (int, error)
+
+checked func FetchAll(urls []string, workers int) (int, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	todo := make(chan string)
+	go func() {
+		defer close(todo)
+		for _, url := range urls {
+			select {
+			case todo <- url:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+
+	pages := make(chan Page)
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() { fetchSome(ctx, todo, pages) })
+	}
+	go func() {
+		wg.Wait()
+		close(pages)
+	}()
+
+	total := 0
+	for p := range pages {
+		if p.Err != nil {
+			return 0, p.Err // the workers may still be sending
+		}
+		total += p.Size
+	}
+	return total, nil
+}
+
+checked func fetchSome(ctx context.Context, todo <-chan string, pages chan<- Page)
+	requires sends(pages)
+{
+	for url := range todo {
+		size, err := fetch(url)
+		select {
+		case pages <- Page{url, size, err}:
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+// ---- 2. The same with a channel instead of a context
+
+checked func Merge(done <-chan struct{}, a, b <-chan int) <-chan int {
+	out := make(chan int)
+	var wg sync.WaitGroup
+	wg.Go(func() { pass(done, a, out) })
+	wg.Go(func() { pass(done, b, out) })
+	go func() {
+		wg.Wait()
+		close(out)
+	}()
+	return out
+}
+
+checked func pass(done <-chan struct{}, in <-chan int, out chan<- int)
+	requires sends(out)
+{
+	for x := range in {
+		select {
+		case out <- x:
+		case <-done:
+			return
+		}
+	}
+}
+
+checked func count(done <-chan struct{}, from, step int) <-chan int {
+	out := make(chan int)
+	go func() {
+		defer close(out)
+		for i := range 1000 {
+			select {
+			case out <- from + i*step:
+			case <-done:
+				return
+			}
+		}
+	}()
+	return out
+}
+
+checked func FirstAbove(limit int) int {
+	done := make(chan struct{})
+	defer close(done)
+	for x := range Merge(done, count(done, 0, 2), count(done, 1, 2)) {
+		if x > limit {
+			return x
+		}
+	}
+	return 0
+}
+
+// ---- Ordinary Go
+
+func fetch(url string) (int, error) {
+	if strings.HasPrefix(url, "bad") {
+		return 0, errors.New("can't fetch " + url)
+	}
+	return len(url), nil
+}
+
+func main() {
+	fmt.Println(FetchAll([]string{"a", "bb", "ccc"}, 2))
+	fmt.Println(FetchAll([]string{"a", "bad", "ccc", "dddd", "eeeee"}, 2))
+	fmt.Println(FirstAbove(10) > 10)
+}

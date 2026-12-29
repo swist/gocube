@@ -80,6 +80,7 @@ They assume that you know Go and have seen a little Lean. Many end with an exerc
 17. [Programs that never hang](LESSON-17.md)
 18. [Loops that end](LESSON-18.md)
 19. [Who calls cancel](LESSON-19.md)
+20. [Many workers, and leaving early](LESSON-20.md)
 
 [DESIGN-MEMORY.md](DESIGN-MEMORY.md) explains the choices behind lessons 10 to 19, and what could come next.
 

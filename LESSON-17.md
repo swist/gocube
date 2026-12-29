@@ -85,7 +85,7 @@ Without the `promise`, you'd have to close it and receive until the end.
 
 ### 1. You can't just stop
 
-In lesson 15, `digest` returned at the first error and let its caller cancel the context. [Go's own article on pipelines](https://go.dev/blog/pipelines) does it like that too, and it's correct. It's refused here, so `digest` had to change:
+In lesson 15, `digest` returned at the first error and let its caller cancel the context. [Go's own article on pipelines](https://go.dev/blog/pipelines) does it like that too, and it's correct. It was refused when this lesson was written, so `digest` had to change:
 
 ```go
 for f := range files { // to the end, also after an error, or a worker may wait for ever
@@ -99,7 +99,7 @@ for f := range files { // to the end, also after an error, or a worker may wait 
 
 It still stops soon after the first error, because `stop` makes the workers skip the rest. But `SumAll` now waits for files that are being read at that moment, where it used to return at once.
 
-The reason is that a worker in the old version was safe because of two things together: somebody receives, **or** the context gets cancelled. The checker needs one case of a `select` that is enough by itself. Since then, it has learned to look for who calls `cancel()`, so stopping early does work with one sender for each channel: see [lesson 19](LESSON-19.md). `digest` has several workers that send on one channel, and that is still refused.
+The reason is that a worker in the old version was safe because of two things together: somebody receives, **or** the context gets cancelled. The checker needs one case of a `select` that is enough by itself. Since then, it has learned to look for who calls `cancel()`, so stopping early does work with one sender for each channel: see [lesson 19](LESSON-19.md). With several workers that send on one channel, as in `digest`, it works since [lesson 20](LESSON-20.md). `digest` still waits, so that nothing is running any more when it returns.
 
 ### 2. Correct programs are refused
 

@@ -91,7 +91,7 @@ There is one difference from a channel. Closing twice crashes, but cancelling tw
 
 ### 2. Correct programs are refused
 
-- **Several senders on one channel, with a `WaitGroup`**, if the receiver leaves early. Each worker is safe because the receiver takes a value **or** leaves and cancels. With one sender the checker sees that. With a group in between, it doesn't.
+- **Several senders on one channel, with a `WaitGroup`**, if the receiver leaves early. This works since [lesson 20](LESSON-20.md).
 - **Fields go by their name.** The `ctx` of one `Watcher` counts as the `ctx` of all of them. If one is never cancelled, the others are refused too.
 - **`cancel()` in a loop** only counts if the loop ends there. The next round doesn't know that it was called.
 - **A context from a slice, a map or a channel.** Nobody knows who ends it.

@@ -61,8 +61,9 @@ func TestCancel(t *testing.T) {
 		"in a struct, says so": `trusted func good() *S ensures owns(result) && ends(result.ctx)
 func good() *S { return nil }
 checked func F() { s := good(); s.Run() }`,
-		"nobody waits":     `checked func F() { NEW step() }`,
-		"without the duty": `checked func F(stop context.CancelFunc) requires stop != nil { stop() }`,
+		"nobody waits":        `checked func F() { NEW step() }`,
+		"with a done channel": `checked func F() { NEW defer cancel(); done := make(chan struct{}); go func() { Poll(ctx); close(done) }(); step() }`,
+		"without the duty":    `checked func F(stop context.CancelFunc) requires stop != nil { stop() }`,
 	} {
 		src = cancelling + strings.ReplaceAll(src, "NEW ", newCtx)
 		if err := goCheck(src); err != nil && !unused(err) {

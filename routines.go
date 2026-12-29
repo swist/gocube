@@ -41,6 +41,7 @@ type routine struct {
 	settled map[int]Value // the counts of what it borrowed, once it's done
 	empty   []Value       // the channels that are drained then
 	run     *thread       // what it waits for
+	common  int           // how many of the channels that run knows are still the same ones here
 	leaves  string        // why there can't be many of these, if there is a reason
 
 	// It's one of many, all started by the same line in a loop. These have used nothing
@@ -210,6 +211,7 @@ func (c Ctx) start(at token.Pos, body *Block, literal, waited bool, group string
 	r.run = &thread{}
 	if c.logging() {
 		r.run = c.begins("the goroutine started"+c.onLine(at), group, c.Thread.log)
+		r.run.at, r.common = at, len(r.run.cands)
 		in.Thread, in.Duties = r.run, nil
 	}
 	ends := c.newEndings()

@@ -84,7 +84,7 @@ func TestHangsReject(t *testing.T) {
 		"receives one":           {`checked func F(n int) int { return First(Upto(n)) }`, "maybe nobody does"},
 		"dropped":                {`checked func F(n int) { x := Upto(n) }`, "maybe nobody does"},
 		"dropped in a loop":      {`checked func F(n int) { for i := range n { x := Upto(i) } }`, "maybe nobody does"},
-		"maybe no workers":       {`checked func F(n, k int) { ch := make(chan int); ` + group + `for range k { wg.Go(func() { for range ch { } }) }; for i := range n { ch <- i }; close(ch); wg.Wait() }`, "maybe none is started"},
+		"maybe no workers":       {`checked func F(n, k int) { ch := make(chan int); ` + group + `for range k { wg.Go(func() { for range ch { } }) }; for i := range n { ch <- i }; close(ch); wg.Wait() }`, "maybe none is"},
 		"a worker that stops":    {`checked func F(n int) { ch := make(chan int); go func() { for x := range ch { if x > 3 { return } } }(); for i := range n { ch <- i }; close(ch) }`, "maybe nobody does"},
 		"too little room":        {`checked func F() { ch := make(chan int, 1); promise owed(ch) == 2; ch <- 1; ch <- 2 }`, "maybe nobody does"},
 		"more than promised":     {`checked func F() { ch := make(chan int, 1); promise owed(ch) == 1; ch <- 1; ch <- 2 }`, "exactly as many"},
@@ -97,6 +97,7 @@ func TestHangsReject(t *testing.T) {
 		"one of a slice":         {`checked func F(chs []chan int) requires 1 <= len(chs) { <-chs[0] }`, "may never come"},
 		"put in a struct":        {`checked func F() { ch := make(chan int); t := &Topic{subs: ch}; <-ch }`, "may never come"},
 		"no reply":               {`checked func F(in <-chan *Req) { for r := range in { } }; checked func G(in chan<- *Req) requires sends(in) { re := make(chan int); in <- &Req{N: 1, Reply: re}; for range re { } }`, "without close"},
+		"others were received":   {`checked func F() { ` + group + `for range 3 { q := 1; x := make(chan int); wg.Go(func() { for range x { } }); close(x) }; ch := make(chan int); go func() { ch <- 1 }(); wg.Wait() }`, "maybe nobody does"},
 		"one more than promised": {`checked func F() { ch := make(chan int, 1); promise owed(ch) == 1; ch <- 1; <-ch; <-ch }`, "without close"},
 
 		// In a circle
@@ -229,7 +230,12 @@ func (n *node) change(r *rand.Rand) {
 		to.in = append(to.in[:k:k], append([]*node{x}, to.in[k:]...)...)
 	}
 	inside := func(k *node) bool { return slices.ContainsFunc(x.blocks(), func(o *node) bool { return o == k }) }
-	switch r.IntN(11) {
+	switch r.IntN(13) {
+	case 11, 12: // senders that share a WaitGroup, and give up when a context ends
+		put(one(oneOf(r, "wg.Go(func() { Give(ctx, a) })", "wg.Go(func() { Give(ctx2, b) })", "for range 2 { wg.Go(func() { Give(ctx, b) }) }", "wg.Go(func() { GiveAll(ctx, a, b) })", "wg.Go(func() { Spam(ctx, b) })", "wg.Go(func() { Spam(ctx2, a) })", "wg.Go(func() { select { case b <- 1: case <-ctx.Done(): } })",
+			"wg.Go(func() { select { case a <- 1: case b <- 1: case <-ctx.Done(): } })", "go func() { wg.Wait(); close(b) }()", "go func() { wg.Wait(); close(a) }()", "wg.Wait(); close(b)", "for range b { if yes() { break } }", "for range a { if yes() { return } }", "for range b { if yes() { cancel(); return } }",
+			"for range 2 { x := make(chan int); wg.Go(func() { Give(ctx, x) }); if yes() { <-x } }", "{ var g sync.WaitGroup; x := make(chan int); g.Go(func() { Give(ctx, x) }); wg.Go(func() { Give(ctx, b) }); go func() { g.Wait(); close(x) }(); for range x { if yes() { break } } }", "for range Merge(ctx, a) { if yes() { break } }", "for range Merge(ctx2, a) { }",
+			"if yes() { wg.Go(func() { Give(ctx, b) }) }", "wg.Go(func() { <-ctx.Done() })", "for range 2 { if yes() { wg.Wait() }; x := make(chan int); wg.Go(func() { Give(ctx, x) }); <-x }")))
 	case 9, 10:
 		put(one(oneOf(r, "cancel()", "stop()", "defer cancel()", "defer stop()", "if yes() { cancel() }", "<-ctx.Done()", "<-ctx2.Done()", "Watch(ctx)", "go Watch(ctx2)", "Watch(ctx2)", "Later(cancel)", "go Later(stop)", "go Later(cancel)",
 			"Feed(ctx, a)", "go Feed(ctx2, b)", "select { case a <- 1: case <-ctx.Done(): }", "select { case <-a: case <-ctx2.Done(): }", "{ w := &Watcher{ctx, 0}; w.Run() }", "{ w := &Watcher{ctx2, 0}; go w.Run() }", "{ w := &Watcher{ctx2, 0}; w.ctx = ctx; go w.Run() }",
@@ -301,6 +307,10 @@ func hangShapes() []*node {
 		around("%", wait(one("<-ctx.Done()"), one("stop()")), one("go Watch(ctx2)"), run(send("a"), one("close(a)")), drain("a"), one("cancel()"), one("wg.Wait()")),
 		around("%", around("for range 2 { % }", wait(one("Watch(ctx)"), one("cancel()"))), one("cancel()"), one("wg.Wait()")),
 		around("%", wait(one("Fill(a)")), wait(one("Fill(a)")), run(one("wg.Wait()"), one("close(a)")), drain("a")),
+		around("%", one("defer cancel()"), around("for range 3 { % }", wait(one("Give(ctx, b)"))), run(one("wg.Wait()"), one("close(b)")), drain("b", one("if yes() { return }"))),
+		around("%", one("defer cancel()"), one("go Feed(ctx, a)"), wait(one("GiveAll(ctx, a, b)")), wait(one("select { case b <- 1: case <-ctx.Done(): }")), run(one("wg.Wait()"), one("close(b)")), drain("b", one("if yes() { return }"))),
+		around("%", one("defer cancel()"), wait(one("Spam(ctx, a)")), wait(one("Spam(ctx, a)")), run(one("wg.Wait()"), one("close(a)")), one("<-a")),
+		around("%", one("defer cancel()"), run(send("a"), one("close(a)")), wait(drain("a", one("Give(ctx, b)"))), run(one("wg.Wait()"), one("close(b)")), drain("b", one("if yes() { return }"))),
 	}
 }
 
@@ -322,6 +332,10 @@ trusted pure func (ctx context.Context) Done() <-chan struct{} ensures !ends(ctx
 trusted func Derived(ctx context.Context) context.Context ensures !ends(ctx) || ends(result)
 checked func Watch(ctx context.Context) { for until ended(ctx) { if err := ctx.Err(); err != nil { return }; pause() } }
 checked func Later(f context.CancelFunc) requires owns(f) { pause(); f() }
+checked func Give(ctx context.Context, out chan<- int) requires sends(out) { select { case out <- 1: case <-ctx.Done(): } }
+checked func GiveAll(ctx context.Context, in <-chan int, out chan<- int) requires sends(out) { for x := range in { select { case out <- x: case <-ctx.Done(): return } } }
+checked func Spam(ctx context.Context, out chan<- int) requires sends(out) { for { select { case out <- 1: case <-ctx.Done(): return } } }
+checked func Merge(ctx context.Context, in <-chan int) <-chan int { out := make(chan int); var wg sync.WaitGroup; for range 2 { wg.Go(func() { GiveAll(ctx, in, out) }) }; go func() { wg.Wait(); close(out) }(); return out }
 checked func Feed(ctx context.Context, out chan<- int) requires owns(out) { defer close(out); for { select { case out <- 1: case <-ctx.Done(): return } } }
 pure type Watcher struct { ctx context.Context; N int }
 checked func (w *Watcher) Run() requires owns(w) { for until ended(w.ctx) invariant w.ctx == old(w.ctx) { if err := w.ctx.Err(); err != nil { return }; w.N = 1; pause() } }
@@ -372,7 +386,7 @@ checked func Quit(in, done <-chan int) { for { select { case <-done: return; cas
 			accepted++
 			src += fmt.Sprintf("checked func Good%d() { %s }\n", i, p.body)
 			runs += fmt.Sprintf("try(\"Good%d\", Good%d, 6)\n", i, i)
-		} else if strings.Contains(p.err.Error(), "possible deadlock") && refused < 200 && !strings.Contains(p.body, "for { ") && !strings.Contains(p.body, "until ") && !strings.Contains(p.body, "Poll(") && !strings.Contains(p.body, "Watch(") && !strings.Contains(p.body, "Run(") && !strings.Contains(p.body, "Feed(") && !strings.Contains(p.body, "Quit(") && !strings.Contains(p.body, "return; ") {
+		} else if strings.Contains(p.err.Error(), "possible deadlock") && refused < 200 && !strings.Contains(p.body, "for { ") && !strings.Contains(p.body, "until ") && !strings.Contains(p.body, "Poll(") && !strings.Contains(p.body, "Watch(") && !strings.Contains(p.body, "Run(") && !strings.Contains(p.body, "Feed(") && !strings.Contains(p.body, "Spam(") && !strings.Contains(p.body, "Quit(") && !strings.Contains(p.body, "return; ") {
 			refused++
 			funcs += fmt.Sprintf("func Bad%d() { %s }\n", i, erased(p.body))
 			runs += fmt.Sprintf("try(\"Bad%d\", Bad%d, 2)\n", i, i)

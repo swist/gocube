@@ -23,6 +23,10 @@ package main
 // So there is no arrow for a receiver of ch who waits for ch itself, and the same for
 // senders. Without this rule, no channel would be allowed at all.
 //
+// It takes one step more if a WaitGroup is in between. Say that somebody receives until ch is
+// closed, and a goroutine closes it after wg.Wait(). Then the goroutines of wg can't be stuck
+// where they could send on ch, so there is no arrow from there to what else they wait for.
+//
 // While the checker follows a func, it only writes down who waits, and what they still
 // have to do then. The graph comes after that, for the whole package, because it takes
 // what other funcs do as well. For each func, all that matters to its callers is worked
@@ -91,9 +95,11 @@ type (
 	thread struct {
 		log   *funcLog
 		who   string
-		group string // the WaitGroup that it's in
+		at    token.Pos // where it was started
+		group string    // the WaitGroup that it's in
 		waits []*wait
 		cands []Value // the channels that it could receive from until they are closed
+		names []string
 		late  []func(uses map[int]bool)
 		ends  [][][]excuse // for each of its ends and each of cands, what makes that sure
 	}
@@ -103,22 +109,25 @@ type (
 		who   string
 		main  bool
 		group string
-		on    []option // more than one for a select
-		pick  bool     // it's a select
-		call  *called  // instead of on
+		run   token.Pos // where this goroutine was started
+		on    []option  // more than one for a select
+		pick  bool      // it's a select
+		call  *called   // instead of on
 		owes  []owe
 	}
 	option struct {
 		point
 		index int
 		ch    Value
-		loop  bool // a loop gets here every round, but it isn't stuck here
+		own   string // the name of just this channel
+		loop  bool   // a loop gets here every round, but it isn't stuck here
 	}
 	called struct {
 		fn            string
 		args, results []string // the names of those that are channels, or empty
 		vals          []Value
-		left          []cell // what the caller still has while it runs
+		own           []string // the names of just these channels
+		left          []cell   // what the caller still has while it runs
 	}
 
 	// owe is something that others may be waiting for, and that this goroutine has to do.
@@ -132,6 +141,10 @@ type (
 		whole  bool // whether the goroutine takes it over, or only
 		loan   bool // borrows it
 		cand   int  // or whether it drains this one, if it isn't 0
+
+		// If this waits for a WaitGroup: what its goroutines, by where they were started, call
+		// this channel.
+		in map[token.Pos][]string
 	}
 
 	// excuse is a reason why somebody else surely receives all from a channel.
@@ -239,7 +252,21 @@ func (c Ctx) noteWait(w *wait) {
 			return // it's closed some time, whatever anybody here does
 		}
 	}
-	w.who = c.Thread.who
+	w.who, w.run = c.Thread.who, c.Thread.at
+	for i, o := range w.on {
+		if o.ch != nil {
+			w.on[i].own = c.ownName(o.ch)
+		}
+	}
+	if w.call != nil {
+		for _, v := range w.call.vals {
+			name := unknownChan
+			if v != nil {
+				name = c.ownName(v)
+			}
+			w.call.own = append(w.call.own, name)
+		}
+	}
 	w.owes = c.owes(w)
 	c.Thread.waits = append(c.Thread.waits, w)
 }
@@ -270,6 +297,9 @@ func (c Ctx) owes(w *wait) (out []owe) {
 			}
 			for _, v := range vals {
 				o.same = append(o.same, v != nil && equal(c.level(), v, o.ch))
+			}
+			if len(w.on) == 1 && w.on[0].kind == forGroup {
+				o.in = c.calledIn(w.on[0].of, o.ch)
 			}
 		}
 		out = append(out, o)
@@ -339,6 +369,33 @@ func (c Ctx) owes(w *wait) (out []owe) {
 	return out
 }
 
+// calledIn gives the names that the goroutines of a WaitGroup have for ch, by where they
+// were started. If some of those may be other channels, it leaves them out. A place that
+// isn't there hasn't started any yet.
+func (c Ctx) calledIn(group string, ch Value) map[token.Pos][]string {
+	all := map[token.Pos][]string{}
+	for _, r := range c.Begun {
+		if r.run.log == nil || r.run.group != group {
+			continue
+		}
+		is := map[string]bool{}
+		for i, x := range r.run.cands {
+			n := r.run.names[i]
+			before, seen := is[n]
+			is[n] = (before || !seen) && i < r.common && equal(c.level(), x, ch)
+		}
+		var names []string
+		old, seen := all[r.at]
+		for _, n := range slices.Sorted(maps.Keys(is)) {
+			if is[n] && (!seen || slices.Contains(old, n)) {
+				names = append(names, n)
+			}
+		}
+		all[r.at] = names
+	}
+	return all
+}
+
 // clears collects reasons why others surely receive all that is sent on ch.
 func (c Ctx) clears(ch Value) (out []excuse) {
 	if c.isDrained(ch) {
@@ -351,7 +408,7 @@ func (c Ctx) clears(ch Value) (out []excuse) {
 	}
 	for _, r := range c.Begun {
 		for i, o := range r.run.cands {
-			if !equal(c.level(), o, ch) || !r.run.mayDrain(i) {
+			if i >= r.common || !equal(c.level(), o, ch) || !r.run.mayDrain(i) {
 				continue
 			}
 			if c.Ran[r.at] != nil && c.proves(c.Ran[r.at]) {
@@ -372,7 +429,7 @@ func (r *thread) mayDrain(i int) bool {
 func (c Ctx) begins(who, group string, log *funcLog) *thread {
 	r := &thread{log: log, who: who, group: group}
 	for _, n := range c.Chans {
-		r.cands = append(r.cands, n.ch)
+		r.cands, r.names = append(r.cands, n.ch), append(r.names, n.name)
 	}
 	return r
 }
@@ -537,13 +594,35 @@ type (
 		at  token.Pos
 		who string
 		via string // the func that was called, if the waiting is in there
+
+		also string // as in await
+	}
+
+	// await is a wait for a point, and what else would let whoever waits go on.
+	await struct {
+		point
+		also string // ways to a parameter, as text
+	}
+	// chance is something that would let somebody go on who is waiting.
+	chance struct {
+		kind string
+		own  string // the name of just this channel
+		i    int    // which option or argument it is
+		loop bool
+	}
+	// blocked is somebody who waits for a point, and would take any of the ways out.
+	blocked struct {
+		point
+		at   token.Pos
+		via  string
+		ways []chance
 	}
 
 	// summary is what callers have to know about a func.
 	summary struct {
 		steps  map[[2]point]step
 		needs  map[point]need
-		waits  map[point]need // for what it waits before it returns
+		waits  map[await]need // for what it waits before it returns
 		undone map[[2]string]undone
 		tight  map[string]bool
 		same   map[[2]string]bool
@@ -555,8 +634,10 @@ type (
 		sums   map[string]*summary
 		takes  map[string]bool // fn/param: it surely sees to it that this is drained
 		picks  map[token.Pos]int
-		counts map[token.Pos]int // of options of a select
-		by     map[string]int    // which of its links something ends with
+		counts map[token.Pos]int  // of options of a select
+		by     map[string]int     // which of its links something ends with
+		wrong  map[token.Pos]bool // where check found that somebody may wait for ever, and
+		// whether that is because nobody would ever do something, and not because of a circle
 	}
 
 	// graph is a func, with what the funcs that it calls do.
@@ -628,11 +709,11 @@ func (ck *Checker) noHangs() []*Error {
 		all = append(all, &choice{n: h.counts[at], set: func(i int) { h.picks[at] = i }})
 	}
 	best := h.check()
-	left := distinct(best)
+	left := h.score()
 	try := func(k *choice, i int) bool {
 		k.set(i)
 		now := h.check()
-		if n := distinct(now); n < left || n == left && len(now) < len(best) {
+		if n := h.score(); n < left || n == left && len(now) < len(best) {
 			best, left, k.now = now, n, i
 			return true
 		}
@@ -672,8 +753,8 @@ func (ck *Checker) noHangs() []*Error {
 	for _, k := range all[:len(links)] {
 		if len(best) > 0 && k.now > 0 {
 			k.set(0)
-			if now := h.check(); distinct(now) <= left {
-				best, left, k.now = now, distinct(now), 0
+			if now := h.check(); h.score() <= left {
+				best, left, k.now = now, h.score(), 0
 			}
 			k.set(k.now)
 		}
@@ -681,14 +762,17 @@ func (ck *Checker) noHangs() []*Error {
 	return best
 }
 
-// distinct counts the places where something is wrong. One func may be told of what another
-// one does.
-func distinct(list []*Error) int {
-	seen := map[token.Pos]bool{}
-	for _, e := range list {
-		seen[e.Pos] = true
+// score is lower if less is wrong. A circle says more than that there is nobody, so that is
+// what a choice should end in if both are possible.
+func (h *hangs) score() int {
+	n := 0
+	for _, nobody := range h.wrong {
+		n += 1000
+		if nobody {
+			n++
+		}
 	}
-	return len(seen)
+	return n
 }
 
 func (h *hangs) drains(r *thread, i int) bool {
@@ -707,7 +791,7 @@ func (h *hangs) sure(list []excuse) bool {
 }
 
 func (h *hangs) check() []*Error {
-	h.sums = map[string]*summary{}
+	h.sums, h.wrong = map[string]*summary{}, map[token.Pos]bool{}
 	graphs := map[string]*graph{}
 	for size, last := 0, -1; size != last; {
 		last, size = size, 0
@@ -890,76 +974,118 @@ func (k *called) point(p point) (point, bool) {
 	return point{p.kind, of}, of != ""
 }
 
+// blocked lists what w may wait for.
+func (g *graph) blocked(w *wait) (out []blocked) {
+	if w.call == nil {
+		if len(w.on) == 0 {
+			return nil
+		}
+		b := blocked{point: w.on[0].point, at: w.at}
+		for i, o := range w.on {
+			if w.pick && o.index == g.picks[w.at] {
+				b.point = o.point
+			}
+			b.ways = append(b.ways, chance{o.kind, o.own, i, o.loop})
+		}
+		return []blocked{b}
+	}
+	s := g.sums[w.call.fn]
+	if s == nil {
+		return nil
+	}
+	for _, k := range slices.SortedFunc(maps.Keys(s.waits), compareAwaits) {
+		p, ok := w.call.point(k.point)
+		if !ok {
+			continue
+		}
+		b := blocked{point: p, at: s.waits[k].at, via: w.call.fn}
+		for _, x := range append(readChances(k.also), chance{kind: k.kind, own: k.of}) {
+			if n, _ := fmt.Sscanf(x.own, "param %d", &x.i); n == 1 && k.kind != forLock {
+				x.own = w.call.own[x.i]
+				b.ways = append(b.ways, x)
+			}
+		}
+		out = append(out, b)
+	}
+	return out
+}
+
+// also writes down those ways that callers know, and readChances reads that.
+func (b blocked) also() string {
+	var out []string
+	for _, w := range b.ways {
+		if strings.HasPrefix(w.own, "param ") {
+			out = append(out, fmt.Sprint(w.kind, " ", w.loop, " ", w.own))
+		}
+	}
+	slices.Sort(out)
+	return strings.Join(slices.Compact(out), ",")
+}
+
+func readChances(also string) (out []chance) {
+	if also == "" {
+		return nil
+	}
+	for _, s := range strings.Split(also, ",") {
+		f := strings.SplitN(s, " ", 3)
+		out = append(out, chance{kind: f[0], loop: f[1] == "true", own: f[2]})
+	}
+	return out
+}
+
+func compareAwaits(a, b await) int {
+	return cmp.Or(comparePoints(a.point, b.point), strings.Compare(a.also, b.also))
+}
+
+// meets reports whether b is at one end of a channel while others wait for owes at the
+// other end. Then neither is stuck. is tells whether a chance is about that channel.
+func (b blocked) meets(owes string, is func(chance) bool) bool {
+	return slices.ContainsFunc(b.ways, func(x chance) bool {
+		// A loop that sends every round makes those happy who want a value, but not those who
+		// wait until there are no more.
+		return opposite(owes, x.kind) && !(owes == forShut && x.loop) && is(x)
+	})
+}
+
 func (g *graph) wait(w *wait) {
-	// waits says that this may wait for p. same tells whether that is the channel of an owe.
-	waits := func(p point, at token.Pos, via string, cancels func(owe) bool) {
-		n := need{point: g.at(p), at: w.at, who: w.who, via: via}
+	if w.call == nil && len(w.on) == 0 {
+		g.needs = append(g.needs, need{point: point{forClose, unknownChan}, at: w.at, who: w.who})
+		return
+	}
+	for _, b := range g.blocked(w) {
+		n := need{point: g.at(b.point), at: w.at, who: w.who, via: b.via, also: b.also()}
 		g.needs = append(g.needs, n)
 		if w.main {
 			g.waits = append(g.waits, n)
 		}
-		who := w.who
-		if via != "" {
-			who += ", in " + via + ","
-		}
 		if w.group != "" {
-			g.step(step{from: point{forGroup, w.group}, to: p, at: at, who: who})
+			g.step(step{from: point{forGroup, w.group}, to: b.point, at: b.at, who: w.whoIn(b)})
 		}
-		for _, o := range w.owes {
+		for i, o := range w.owes {
 			if g.sure(o.unless) {
 				continue
 			}
-			if !cancels(o) {
-				g.step(step{from: o.point, to: p, at: at, who: who})
-			}
+			kinds := []string{o.kind}
 			if o.kind == forClose { // whoever has to close it does that for both
-				if o.kind = forShut; !cancels(o) {
-					g.step(step{from: o.point, to: p, at: at, who: who})
+				kinds = append(kinds, forShut)
+			}
+			for _, kind := range kinds {
+				if b.meets(kind, func(x chance) bool { return x.i < len(o.same) && o.same[x.i] }) {
+					continue
 				}
+				to := b.point
+				if o.in != nil {
+					to = point{forGroup, fmt.Sprint(b.of, " at ", w.at, " for ", w.run, " ", i, " ", kind)}
+					g.members(w, o, kind, to)
+				}
+				g.step(step{from: point{kind, o.of}, to: to, at: b.at, who: w.whoIn(b)})
 			}
 		}
 	}
-	if w.call == nil {
-		if len(w.on) == 0 {
-			g.needs = append(g.needs, need{point: point{forClose, unknownChan}, at: w.at, who: w.who})
-			return
-		}
-		on := w.on[0]
-		for _, o := range w.on {
-			if w.pick && o.index == g.picks[w.at] {
-				on = o
-			}
-		}
-		waits(on.point, w.at, "", func(o owe) bool {
-			for i, x := range w.on {
-				// A loop that sends every round makes those happy who want a value, but not
-				// those who wait until there are no more.
-				if i < len(o.same) && o.same[i] && opposite(o.kind, x.kind) && !(o.kind == forShut && x.loop) {
-					return true
-				}
-			}
-			return false
-		})
+	if w.call == nil || g.sums[w.call.fn] == nil {
 		return
 	}
 	s := g.sums[w.call.fn]
-	if s == nil {
-		return
-	}
-	for _, k := range slices.SortedFunc(maps.Keys(s.waits), comparePoints) {
-		n := s.waits[k]
-		p, ok := w.call.point(k)
-		if !ok {
-			continue
-		}
-		waits(p, n.at, w.call.fn, func(o owe) bool {
-			var i int
-			if c, _ := fmt.Sscanf(k.of, "param %d", &i); c != 1 || k.kind == forLock {
-				return false
-			}
-			return i < len(o.same) && o.same[i] && opposite(o.kind, k.kind)
-		})
-	}
 	for _, k := range slices.SortedFunc(maps.Keys(s.steps), comparePairs) {
 		a, ok := w.call.point(k[0])
 		b, ok2 := w.call.point(k[1])
@@ -983,6 +1109,29 @@ func (g *graph) wait(w *wait) {
 	for of := range s.tight {
 		if of = w.call.name(of); of != "" {
 			g.tight[g.root(of)] = true
+		}
+	}
+}
+
+func (w *wait) whoIn(b blocked) string {
+	if b.via != "" {
+		return w.who + ", in " + b.via + ","
+	}
+	return w.who
+}
+
+// members adds what the goroutines of a WaitGroup wait for, while w waits for them, and
+// others wait for w to do o. If one of them wants something from a channel, then none of
+// the goroutines is stuck if it could also send on that. So those are left out.
+func (g *graph) members(w *wait, o owe, kind string, group point) {
+	for _, m := range g.log.waits {
+		if _, started := o.in[m.run]; m.group != w.on[0].of || !started {
+			continue
+		}
+		for _, b := range g.blocked(m) {
+			if !b.meets(kind, func(x chance) bool { return slices.Contains(o.in[m.run], x.own) }) {
+				g.step(step{from: group, to: b.point, at: b.at, who: m.whoIn(b)})
+			}
 		}
 	}
 }
@@ -1016,7 +1165,7 @@ func (g *graph) connect() {
 
 // summary keeps what callers can see.
 func (g *graph) summary() *summary {
-	s := &summary{map[[2]point]step{}, map[point]need{}, map[point]need{}, map[[2]string]undone{}, map[string]bool{}, map[[2]string]bool{}}
+	s := &summary{map[[2]point]step{}, map[point]need{}, map[await]need{}, map[[2]string]undone{}, map[string]bool{}, map[[2]string]bool{}}
 	members := map[string][]string{}
 	names := map[string]bool{}
 	for a, b := range g.up {
@@ -1092,10 +1241,10 @@ func (g *graph) summary() *summary {
 	}
 	for _, n := range g.waits {
 		put := func(p point) {
-			if _, ok := s.waits[p]; !ok {
+			if _, ok := s.waits[await{p, n.also}]; !ok {
 				n := n
 				n.point = p
-				s.waits[p] = n
+				s.waits[await{p, n.also}] = n
 			}
 		}
 		for _, p := range seen(n.point) {
@@ -1167,7 +1316,8 @@ func (g *graph) reach(from point, next map[point][]step, found func(point, []ste
 
 // ---- What is wrong
 
-func (g *graph) problem() *Error {
+// problem gives the first one, and notes in wrong where all of them are.
+func (g *graph) problem() (first *Error) {
 	for _, n := range g.needs {
 		for _, u := range append(slices.Clone(g.undone), undone{of: g.root(unknownChan), what: notKnown}) {
 			if u.of != n.of || n.kind == forLock || n.kind == forGroup {
@@ -1185,9 +1335,15 @@ func (g *graph) problem() *Error {
 				bad = u.what == notDrained || u.what == notKnown
 			}
 			if bad {
-				return g.nobody(n, u)
+				g.wrong[n.at] = true
+				if first == nil {
+					first = g.nobody(n, u)
+				}
 			}
 		}
+	}
+	if first != nil {
+		return first
 	}
 	next := g.next()
 	var best []step
@@ -1223,6 +1379,9 @@ func (g *graph) problem() *Error {
 			text += line
 		}
 		said[line] = true
+	}
+	if !g.wrong[at] {
+		g.wrong[at] = false
 	}
 	return &Error{at, text + g.advice(best)}
 }
@@ -1323,22 +1482,24 @@ func (g *graph) nobody(n need, u undone) *Error {
 	text += " until somebody receives from " + name + ", and maybe nobody does\n    "
 	switch u.what {
 	case notDrained:
+		giveUp := ""
+		if len(g.log.ends) > 0 {
+			giveUp = ". Or let the sender give up when a context ends, with a select, and call the cancel func of that on every way out"
+		}
 		short := text
 		text += fmt.Sprintf("%s, and may leave something in %s by then. Receive until it's closed, as in  for range %s { }  or start a goroutine that surely does", where, name, name)
 		for _, k := range u.unless {
 			if k.maybe.IsValid() {
-				return &Error{n.at, short + fmt.Sprintf("%s. The goroutine from%s would receive all, but maybe none is started there. Say that at least one is, as in  requires 1 <= workers", where, g.onLine(k.maybe))}
+				return &Error{n.at, short + fmt.Sprintf("%s. The goroutine started%s would receive all, but maybe none is. Say that at least one is, as in  requires 1 <= workers", where, g.onLine(k.maybe)) + giveUp}
 			}
 			if k.fn != "" {
-				return &Error{n.at, short + fmt.Sprintf("%s, and gave %s to %s, which doesn't surely receive until it's closed", where, name, k.fn)}
+				return &Error{n.at, short + fmt.Sprintf("%s, and gave %s to %s, which doesn't surely receive until it's closed", where, name, k.fn) + giveUp}
 			}
 		}
 		if g.tight[n.of] && !strings.Contains(name, " ") {
 			text += fmt.Sprintf(". Or give it room for all, with  promise owed(%s) == n  and a capacity of n", name)
 		}
-		if len(g.log.ends) > 0 {
-			text += ". Or let the sender give up when a context ends, with a select, and call the cancel func of that on every way out"
-		}
+		text += giveUp
 	case notAllSent:
 		text += fmt.Sprintf("%s, and maybe %s hasn't got exactly as many as were promised by then", where, name)
 	default:
