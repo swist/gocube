@@ -121,6 +121,13 @@ checked func (r *Reconciler) deleteAll(ctx context.Context, site *api.Website) e
 		return ctrl.Result{}, err
 	}
 	name := "website-"`), ""},
+		{"status before adding", changed(t, usual, add, `	if site.Status.Phase != "Active" {
+		site.Status.Phase = "Active"
+		if err := r.Status().Update(ctx, &site); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+`+add), ""},
 		{"if removed", changed(t, usual, remove, `	if controllerutil.RemoveFinalizer(site, finalizer) {
 		return ctrl.Result{}, r.Update(ctx, site)
 	}

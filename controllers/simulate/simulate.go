@@ -34,6 +34,11 @@ type Program struct {
 	Matches func(api.Website, map[types.NamespacedName]appsv1.Deployment) bool
 	Wakes   string // "Owns" or "Watches", if it has one of those for Deployments
 	Hosts   bool   // whether it has a Deployment for each host, and not just one
+
+	// For controllers with a finalizer: what has to be so once that is off. They have their
+	// Deployments in the namespace infra.
+	Clean     func(api.Website, map[types.NamespacedName]appsv1.Deployment) bool
+	Finalizer string
 }
 
 type id struct {
@@ -54,10 +59,13 @@ type cluster struct {
 	wakes         string
 	children      []types.NamespacedName // what others change
 	queued        bool
+	program       Program
+	old           *api.Website // the last one that there was
 
 	failing, others bool   // whether requests fail and runs stop, and others change things
 	written         func() // called after each write
 	log             []string
+	unsafe          error
 }
 
 const website, deployment = "Website", "Deployment"
@@ -98,7 +106,42 @@ func (c *cluster) put(k id, o client.Object) {
 	c.history, c.changed = append(c.history, next), append(c.changed, k)
 }
 
+// remove is what the server does if somebody deletes an object. It stays while it has finalizers.
+func (c *cluster) remove(k id) {
+	o := c.now()[k]
+	if len(o.GetFinalizers()) == 0 {
+		c.put(k, nil)
+	} else if o.GetDeletionTimestamp() == nil {
+		o = o.DeepCopyObject().(client.Object)
+		at := metav1.Unix(1, 0)
+		o.SetDeletionTimestamp(&at)
+		c.put(k, o)
+	}
+}
+
+// terminate lets one Deployment go that was only there because somebody else had a finalizer on it.
+func (c *cluster) terminate() bool {
+	for _, key := range c.children {
+		k := id{deployment, key}
+		if d := c.now()[k]; d != nil && d.GetDeletionTimestamp() != nil {
+			c.put(k, nil)
+			c.say("terminated: %s", c.show())
+			return true
+		}
+	}
+	return false
+}
+
+// safe says that everything is clean if the finalizer isn't there.
+func (c *cluster) safe() bool {
+	if site, ok := c.now()[id{website, me}].(*api.Website); ok {
+		c.old = site
+	}
+	return c.program.Clean == nil || c.old == nil || c.now()[id{website, me}] != nil && slices.Contains(c.old.Finalizers, c.program.Finalizer) || c.program.Clean(*c.old.DeepCopy(), c.deployments())
+}
+
 func (c *cluster) create(o client.Object) {
+	o.SetDeletionTimestamp(nil)
 	c.last++
 	o.SetUID(types.UID("uid" + strconv.Itoa(c.last)))
 	c.put(id{kind(o), client.ObjectKeyFromObject(o)}, o)
@@ -170,7 +213,7 @@ func (c *cluster) other() {
 	case site == nil:
 		c.create(&api.Website{ObjectMeta: metav1.ObjectMeta{Namespace: me.Namespace, Name: me.Name}, Spec: api.WebsiteSpec{Replicas: c.number(), Hosts: c.hosts(), Paused: c.chance(4)}})
 	case what == 0:
-		c.put(id{website, me}, nil)
+		c.remove(id{website, me})
 	case what < 3:
 		site = site.DeepCopy()
 		site.Spec.Replicas, site.Spec.Hosts, site.Spec.Paused = c.number(), c.hosts(), c.chance(4)
@@ -183,9 +226,21 @@ func (c *cluster) other() {
 			d.Labels = map[string]string{"app": me.Name}
 		}
 		d.Spec.Replicas = c.number()
+		if c.program.Clean != nil && c.chance(2) {
+			d.Labels = map[string]string{"app": me.Name}
+		}
+		if site != nil && c.program.Clean != nil && !c.program.Clean(*site.DeepCopy(), map[types.NamespacedName]appsv1.Deployment{child.key: *d.DeepCopy()}) {
+			return // nobody else makes what this controller has to clean up
+		}
 		c.create(d)
 	case what == 3:
-		c.put(child, nil)
+		c.remove(child)
+	case d.DeletionTimestamp != nil:
+		c.terminate()
+	case c.program.Clean != nil && c.chance(4):
+		d = d.DeepCopy()
+		d.Finalizers = []string{"example.com/other"}
+		c.put(child, d)
 	default:
 		d = d.DeepCopy()
 		switch what {
@@ -240,13 +295,17 @@ func (c *cluster) hosts() (hosts []string) {
 
 func (c *cluster) matches(p Program) bool {
 	site, ok := c.now()[id{website, me}].(*api.Website)
+	return ok && p.Matches(*site.DeepCopy(), c.deployments())
+}
+
+func (c *cluster) deployments() map[types.NamespacedName]appsv1.Deployment {
 	ds := map[types.NamespacedName]appsv1.Deployment{}
 	for k, o := range c.now() {
 		if d, ok := o.(*appsv1.Deployment); ok {
 			ds[k.key] = *d.DeepCopy()
 		}
 	}
-	return ok && p.Matches(*site.DeepCopy(), ds)
+	return ds
 }
 
 // ---- The client
@@ -260,11 +319,40 @@ func (c *cluster) Get(_ context.Context, key client.ObjectKey, o client.Object, 
 		}
 		return err
 	}
-	have := c.history[c.seen[k.kind]][k]
+	return found(c.history[c.seen[k.kind]], k, o)
+}
+
+func found(s state, k id, o client.Object) error {
+	have := s[k]
 	if have == nil {
-		return apierrors.NewNotFound(schema.GroupResource{Resource: k.kind}, key.Name)
+		return apierrors.NewNotFound(schema.GroupResource{Resource: k.kind}, k.key.Name)
 	}
 	write(o, have)
+	return nil
+}
+
+// Live gives what mgr.GetAPIReader() would, for the client of a program.
+func Live(c client.Client) client.Reader { return live{c: c.(*cluster)} }
+
+type live struct {
+	client.Reader
+	c *cluster
+}
+
+func (l live) Get(_ context.Context, key client.ObjectKey, o client.Object, _ ...client.GetOption) error {
+	l.c.step()
+	if err := l.c.fails(); err != nil {
+		return err
+	}
+	return found(l.c.now(), id{kind(o), key}, o)
+}
+
+func (l live) List(_ context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	l.c.step()
+	if err := l.c.fails(); err != nil {
+		return err
+	}
+	listed(l.c.now(), list, opts)
 	return nil
 }
 
@@ -273,16 +361,20 @@ func (c *cluster) List(_ context.Context, list client.ObjectList, opts ...client
 	if err := c.fails(); err != nil {
 		return err
 	}
+	listed(c.history[c.seen[deployment]], list, opts)
+	return nil
+}
+
+func listed(s state, list client.ObjectList, opts []client.ListOption) {
 	var o client.ListOptions
 	o.ApplyOptions(opts)
 	ds := list.(*appsv1.DeploymentList)
 	ds.Items = nil
-	for k, d := range c.history[c.seen[deployment]] {
+	for k, d := range s {
 		if k.kind == deployment && (o.Namespace == "" || o.Namespace == k.key.Namespace) && (o.LabelSelector == nil || o.LabelSelector.Matches(labels.Set(d.GetLabels()))) {
 			ds.Items = append(ds.Items, *d.DeepCopyObject().(*appsv1.Deployment))
 		}
 	}
-	return nil
 }
 
 // apply is server-side apply. Owner references are told apart by their UID, and the other lists are
@@ -342,12 +434,17 @@ func (c *cluster) change(what string, o client.Object, f func(k id, have client.
 	case (what == "update" || what == "status") && version != "" && version != have.GetResourceVersion():
 		refused = apierrors.NewConflict(resource, k.key.Name, errors.New("it has changed"))
 	}
+	safe := c.safe()
 	if refused == nil {
 		refused = f(k, have)
 	}
 	c.say("%s %s: %v %v: %s", what, k.kind, refused, err, c.show())
 	if refused == nil {
 		c.written()
+	}
+	if safe && !c.safe() && c.unsafe == nil {
+		c.unsafe = errors.New("nobody would clean this up")
+		c.say("^ here")
 	}
 	c.step()
 	if err != nil {
@@ -367,7 +464,27 @@ func (c *cluster) Create(_ context.Context, o client.Object, _ ...client.CreateO
 }
 
 func (c *cluster) Delete(_ context.Context, o client.Object, _ ...client.DeleteOption) error {
-	return c.change("delete", o, func(k id, _ client.Object) error { c.put(k, nil); return nil })
+	return c.change("delete", o, func(k id, _ client.Object) error { c.remove(k); return nil })
+}
+
+// DeleteAllOf is one request, but it deletes one after the other, and may stop halfway.
+func (c *cluster) DeleteAllOf(_ context.Context, o client.Object, opts ...client.DeleteAllOfOption) error {
+	c.step()
+	err := c.fails()
+	var options client.DeleteAllOfOptions
+	options.ApplyOptions(opts)
+	for k, d := range c.now() {
+		if k.kind == kind(o) && k.key.Namespace == options.Namespace && (options.LabelSelector == nil || options.LabelSelector.Matches(labels.Set(d.GetLabels()))) {
+			if err != nil && c.chance(2) {
+				break
+			}
+			c.remove(k)
+			c.written()
+		}
+	}
+	c.say("delete all: %v: %s", err, c.show())
+	c.step()
+	return err
 }
 
 func (c *cluster) Update(_ context.Context, o client.Object, _ ...client.UpdateOption) error {
@@ -382,10 +499,14 @@ func (c *cluster) Update(_ context.Context, o client.Object, _ ...client.UpdateO
 func (c *cluster) store(k id, have, next, o client.Object) {
 	next.SetUID(have.GetUID())
 	next.SetResourceVersion(have.GetResourceVersion())
+	next.SetDeletionTimestamp(have.GetDeletionTimestamp())
 	if !reflect.DeepEqual(have, next) { // otherwise nothing happens, and nobody hears of it
 		c.put(k, next)
 	}
 	write(o, c.now()[k])
+	if next.GetDeletionTimestamp() != nil && len(next.GetFinalizers()) == 0 {
+		c.put(k, nil)
+	}
 }
 
 // clearStatus gives o the status of from, because only Status() can change that.
@@ -491,11 +612,16 @@ func Try(p Program, seed uint64) (problem error) {
 			problem = fmt.Errorf("seed %d: %w\n%s", seed, problem, joined(c.log))
 		}
 	}()
+	c.program = p
 	c.children = []types.NamespacedName{me}
+	if p.Clean != nil {
+		c.children = []types.NamespacedName{{Namespace: "infra", Name: me.Namespace + "-" + me.Name}}
+	}
 	if p.Hosts {
+		first := c.children[0]
 		c.children = nil
 		for _, host := range []string{"a", "b", "c", "0", "1"} {
-			c.children = append(c.children, types.NamespacedName{Namespace: me.Namespace, Name: me.Name + "-" + host})
+			c.children = append(c.children, types.NamespacedName{Namespace: first.Namespace, Name: first.Name + "-" + host})
 		}
 	}
 	c.failing, c.others = true, true
@@ -508,9 +634,31 @@ func Try(p Program, seed uint64) (problem error) {
 
 	// From here on nothing fails, and nobody else changes anything. The caches still take time.
 	c.failing, c.others = false, false
+	// Half of the time somebody deletes the site now.
+	deleted := -1
+	if site := c.now()[id{website, me}]; site.GetDeletionTimestamp() != nil {
+		deleted = 0
+	} else if p.Clean != nil && c.chance(2) {
+		deleted = c.r.IntN(8)
+	}
+	done := func() bool {
+		if deleted < 0 {
+			return c.matches(p)
+		}
+		return c.now()[id{website, me}] == nil && (p.Clean == nil || p.Clean(*c.old.DeepCopy(), c.deployments()))
+	}
+	c.safe() // it remembers the site
 	c.say("calm: %s", c.show())
 	runs, since, reports, calm := 0, 0, c.r.IntN(5), len(c.history)-1
 	for ; runs < 200; runs++ {
+		if runs == deleted && c.now()[id{website, me}] != nil {
+			c.remove(id{website, me})
+			c.say("somebody deletes it")
+			since, calm = runs, len(c.history)-1
+		}
+		if p.Clean != nil && c.chance(4) && c.terminate() {
+			since, calm = runs, len(c.history)-1
+		}
 		child := id{deployment, c.children[c.r.IntN(len(c.children))]}
 		if d, ok := c.now()[child].(*appsv1.Deployment); ok && reports > 0 && c.chance(6) {
 			// The controller for Deployments goes on, and says how far it is.
@@ -524,17 +672,20 @@ func Try(p Program, seed uint64) (problem error) {
 			c.arrive([]string{website, deployment}[c.r.IntN(2)])
 		}
 		if !c.queued {
-			if !c.arrive(website) && !c.arrive(deployment) {
+			if !c.arrive(website) && !c.arrive(deployment) && !c.terminate() && runs > deleted {
 				break
 			}
 			continue
 		}
 		c.run(p)
-		if !c.matches(p) {
+		if !done() {
 			since = runs
 		}
 	}
-	if !c.matches(p) || runs == 200 && since > 150 {
+	if c.unsafe != nil {
+		return c.unsafe
+	}
+	if !done() || runs == 200 && since > 150 {
 		return errors.New("it doesn't get there")
 	}
 
@@ -544,7 +695,7 @@ func Try(p Program, seed uint64) (problem error) {
 	c.seen[website] = len(c.history) - 1
 	c.failing = true
 	c.written = func() {
-		if problem == nil && !c.matches(p) {
+		if problem == nil && !done() {
 			problem = errors.New("it doesn't stay there")
 		}
 	}
@@ -555,7 +706,7 @@ func Try(p Program, seed uint64) (problem error) {
 			return problem
 		}
 	}
-	return nil
+	return c.unsafe
 }
 
 func (c *cluster) step1(p Program) {

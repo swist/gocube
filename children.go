@@ -503,16 +503,20 @@ func (c Ctx) listed(pos token.Pos, before Ctx) Ctx {
 		return c.calledBy(prim("get", m, k, w.keyType), k, elem)
 	}
 	asked, all := c.askedFor(pos, before, elem)
+	listed := func(k Value) Value {
+		v := c.calledBy(prim("get", m, k, w.keyType), k, elem)
+		return both(prim("has", m, k, w.keyType), asked(v), c.notGoing(v, elem))
+	}
 	each := VPrim{Op: "every", Args: []Value{keys, VLam{"i", func(Value) Value {
 		return VLam{"key", func(k Value) Value {
-			k = c.wholeKey(k)
-			return both(prim("has", m, k, w.keyType), asked(c.calledBy(prim("get", m, k, w.keyType), k, elem)))
+			return listed(c.wholeKey(k))
 		}}
 	}}, vInt, VLit{false}}}
 	c = c.assume(each, true)
 	// If there are any, then there is a first one.
 	first := c.wholeKey(prim("at", keys, VLit{int64(0)}))
 	c = c.assume(implies(prim("<", VLit{int64(0)}, n), both(prim("has", m, first, w.keyType), asked(c.calledBy(prim("get", m, first, w.keyType), first, elem)))), true)
+	c = c.assume(implies(prim("<", VLit{int64(0)}, n), c.notGoing(c.calledBy(prim("get", m, first, w.keyType), first, elem), elem)), true)
 	// No object is in there twice.
 	c = c.assume(VPrim{Op: "every", Args: []Value{keys, VLam{"i", func(i Value) Value {
 		return VLam{"key", func(k Value) Value {

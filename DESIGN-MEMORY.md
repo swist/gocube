@@ -161,9 +161,18 @@ How checked code deals with memory that changes. Lessons 10 to 17 work today. **
 - **After server-side apply, a zero says nothing.** In Go it can mean "I don't care", so the checker takes it that way.
 - **An error in a list counts as an error.** The checker keeps track of whether something in `errs` isn't nil, and not of how many there are.
 
+## Choices made for finalizers
+
+- **One claim, and not a list of steps.** "If the finalizer is off, it's clean" also says that it has to be on before anything is made. A rule about the order of calls would refuse other orders that are fine.
+- **A third kind of run**, which knows both what it read and what is on the server. Good runs know only the second, and any run only the first.
+- **Reads from the cache say nothing about children there.** It would be easier to believe them, and most controllers do. But then the checker would accept the most common mistake.
+- **An object that was deleted may still be there.** The claim has to say whether that's good enough.
+- **Several runs need no number.** It's enough that a run makes one thing right, and that no write breaks one. `decreases` is still there for the rest.
+- **Things outside of the cluster are facts that don't change**, and the checker forgets them after a func that makes one. A state for them, as for the cluster, would be more exact, but then somebody has to describe it.
+
 ## Later
 
-**Counting what's left in the cluster.** `decreases` for a controller that deletes one object in each run, or scales up and down by the length of a list, needs the number of objects with some property.
+**Counting what's left in the cluster.** A controller that scales up and down by the length of a list needs the number of objects with some property.
 
 **What a channel says about all its values.** The count is there now. The next step is which values they are, for example all of `nums`, in any order. Also a `done` channel that gives memory back when it is closed.
 

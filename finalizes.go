@@ -154,19 +154,21 @@ func (c Ctx) samePatch(base, list Value) Value {
 
 // stillThere says that v, which a good run found, isn't on its way out. What is being deleted does go
 // in the end, and if that wakes the controller, then it's called again after that.
-func (c Ctx) stillThere(v Value, ty VData) Ctx {
+func (c Ctx) stillThere(v Value, ty VData) Ctx { return c.assume(c.notGoing(v, ty), true) }
+
+func (c Ctx) notGoing(v Value, ty VData) Value {
 	w := c.World
 	if !w.good || w.phase == careful {
-		return c
+		return VLit{true}
 	}
 	owns, watched := w.owned[ty.D.Name]
 	switch {
 	case watched && !owns:
-		return c.assume(deleted(v, ty), false)
+		return negate(deleted(v, ty))
 	case owns:
-		return c.assume(both(deleted(v, ty), c.isControlled(v, ty)), false)
+		return negate(both(deleted(v, ty), c.isControlled(v, ty)))
 	}
-	return c
+	return VLit{true}
 }
 
 // ---- Runs for an object that is being deleted
@@ -187,6 +189,9 @@ func (c Ctx) gone(at token.Pos, out []Value) {
 			w.flags["closer while deleting"] = true
 			return
 		}
+	}
+	if c.proves(clean) && c.proves(c.again(out)) {
+		fail(at, "%s may hold already when a good run begins, and it can still end here with the finalizer on. Then the next run can end like that too. Maybe it waits for something that %s says nothing about", w.match.Decl.Name, w.match.Decl.Name)
 	}
 	if c.proves(clean) {
 		fail(at, "a good run can end here with the finalizer still on the %s that is being deleted, and nothing calls Reconcile again: this run may have changed nothing that this controller watches, and it returns no RequeueAfter", w.site.D.Name)
@@ -484,7 +489,7 @@ func (c Ctx) askCareful(w change, errType Value, then func(c Ctx, err, left Valu
 	}
 	d.Site, d.Now = site, all
 	if !d.proves(VLit{false}) {
-		if w.field < 0 && !d.proves(d.stays(d.Site)) {
+		if w.field < 0 && !d.proves(implies(from.stays(from.Site), d.stays(d.Site))) {
 			if !from.proves(deleted(from.Site, w.ty)) {
 				c.World.flags["takes it off early"] = true
 			}

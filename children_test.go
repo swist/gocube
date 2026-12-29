@@ -204,5 +204,7 @@ func TestOnePerRun(t *testing.T) {
 		{"both", changed(t, both, del, del+"\n\t\treturn ctrl.Result{}, nil"), ""},
 		{"wrong one", changed(t, only, "isWanted(site, d.Name) { continue }", "!isWanted(site, d.Name) { continue }", del, del+"\n\t\treturn ctrl.Result{}, nil"), "can't"},
 		{"none", changed(t, only, del, "return ctrl.Result{}, nil"), "can't"},
+		{"not ours", changed(t, strings.Replace(only, "ownedBy(d appsv1.Deployment, site api.Website) bool { return metav1.IsControlledBy(&d, &site) }", `ownedBy(d appsv1.Deployment, site api.Website) bool { return d.Labels["app"] == site.Name }`, 1),
+			"!metav1.IsControlledBy(d, &site)", `d.Labels["app"] != site.Name`, del, del+"\n\t\treturn ctrl.Result{}, nil"), "can't prove that onlyWanted holds at the end"},
 	})
 }

@@ -239,7 +239,131 @@ func someLoops(r *rand.Rand) (text, wakes string) {
 	return head + perHost + pruned + exactly + "pure var noErrors = errors.New(\"\")\n" + strings.Replace(strings.Replace(settlesFunc, "BODY", body, 1), "upToDate", match, 1) + setup, wakes
 }
 
-var forProofs = regexp.MustCompile(`(?m)(\s+(requires|ensures|settles|decreases) [^{\n]*)+(\n\{| \{|$)`)
+// cleansInGo is what cleansUpAll and allInInfra say, as Go.
+const cleansInGo = `
+const finalizer = "web.example.com/cleanup"
+func labelled(site api.Website, d appsv1.Deployment) bool { return d.Labels["web.example.com/owner"] == site.Namespace + "." + site.Name }
+func noneLeft(site api.Website, c Cluster) bool {
+	for key, d := range c.Deployments {
+		if labelled(site, d) && key.Namespace == "infra" && d.DeletionTimestamp == nil { return false }
+	}
+	return true
+}
+func reallyNoneLeft(site api.Website, c Cluster) bool {
+	for key, d := range c.Deployments {
+		if labelled(site, d) && key.Namespace == "infra" { return false }
+	}
+	return true
+}
+func allThere(site api.Website, c Cluster) bool {
+	for _, host := range site.Spec.Hosts {
+		d, ok := c.Deployments[types.NamespacedName{Namespace: "infra", Name: site.Namespace + "-" + site.Name + "-" + host}]
+		if !ok || size(d) != wanted(site) { return false }
+	}
+	return true
+}
+`
+
+// someFinalizer writes a controller that has to clean up, with one Deployment or one for each host.
+func someFinalizer(r *rand.Rand) (text string, hosts bool) {
+	pick := func(xs ...string) string {
+		if r.IntN(100) < 92 {
+			return xs[0]
+		}
+		return xs[r.IntN(len(xs))]
+	}
+	any := func(xs ...string) string { return xs[r.IntN(len(xs))] }
+	hosts = r.IntN(2) == 0
+	match, clean, reallyClean := "running", "goes", "away"
+	if hosts {
+		match, clean, reallyClean = "allThere", "noneLeft", "reallyNoneLeft"
+	}
+	waits := r.IntN(2) == 0
+	if waits {
+		clean = pick(reallyClean, clean)
+	} else {
+		clean = pick(clean, clean, reallyClean)
+	}
+	fail := func(err string) string {
+		return "if " + err + " != nil { " + pick("return ctrl.Result{}, err", "return ctrl.Result{}, nil", "return ctrl.Result{RequeueAfter: time.Second}, nil") + " }\n"
+	}
+	reader := any("r.APIReader", "r.APIReader", "r.APIReader", "r")
+	again := pick("return ctrl.Result{RequeueAfter: time.Second}, nil\n", "return ctrl.Result{}, nil\n", "return ctrl.Result{Requeue: true}, nil\n")
+	// on puts the finalizer on, and off takes it off.
+	write := func(site, change string) string {
+		return any(change+"if err := r.Update(ctx, "+site+"); err != nil { return ctrl.Result{}, err }\n",
+			change+"if err := r.Update(ctx, "+site+"); err != nil { return ctrl.Result{}, err }\n",
+			"was := site.DeepCopy()\n"+change+"if err := r.Patch(ctx, "+site+", client.MergeFrom(was)); err != nil { return ctrl.Result{}, err }\n")
+	}
+	on := "if !controllerutil.ContainsFinalizer(&site, finalizer) {\n" + write("&site", "controllerutil.AddFinalizer(&site, finalizer)\n") + pick("", "return ctrl.Result{}, nil\n") + "}\n"
+	if r.IntN(12) == 0 { // the error is lost
+		on = "if controllerutil.AddFinalizer(&site, finalizer) {\n_ = r.Update(ctx, &site)\n}\n"
+	}
+	off := write("&site", "controllerutil.RemoveFinalizer(&site, finalizer)\n")
+	if r.IntN(5) == 0 {
+		off = "if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {\nif err := r.Get(ctx, req.NamespacedName, &site); err != nil { return client.IgnoreNotFound(err) }\ncontrollerutil.RemoveFinalizer(&site, finalizer)\nreturn r.Update(ctx, &site)\n}); err != nil { return ctrl.Result{}, err }\n"
+	}
+	create, remove := "", ""
+	if hosts {
+		create = "for _, host := range site.Spec.Hosts {\nd := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: site.Namespace + \"-\" + site.Name + \"-\" + host, Namespace: \"infra\"}}\n" +
+			"_, err := controllerutil.CreateOrUpdate(ctx, r.Client, d, func() error {\nn := wanted(site)\nd.Spec.Replicas = &n\n" + pick("d.Labels = owner\n", "") + "return nil\n})\n" + fail("err") + "}\n"
+		list := "var left appsv1.DeploymentList\nif err := " + reader + ".List(ctx, &left, " + pick("client.InNamespace(\"infra\"), owner", "client.InNamespace(\"infra\")", "owner") + "); err != nil { return ctrl.Result{}, err }\n"
+		one := pick(fail("client.IgnoreNotFound(err)"), fail("err"), "_ = err\n")
+		loop := any("for i := range left.Items {\nerr := r.Delete(ctx, &left.Items[i])\n"+one+pick("", "", "break\n")+"}\n",
+			"for i := range left.Items {\n"+pick("if left.Items[i].DeletionTimestamp != nil { continue }\n", "if i > 0 { continue }\n")+"err := r.Delete(ctx, &left.Items[i])\n"+one+"}\n")
+		all := "if err := r.DeleteAllOf(ctx, &appsv1.Deployment{}, client.InNamespace(\"infra\"), owner); err != nil { return ctrl.Result{}, err }\n"
+		switch {
+		case waits && r.IntN(3) == 0:
+			remove = all + list + "if len(left.Items) > 0 { " + again + " }\n"
+		case waits && r.IntN(3) == 0:
+			remove = list + "if len(left.Items) > 0 {\nif err := r.Delete(ctx, &left.Items[0]); client.IgnoreNotFound(err) != nil { return ctrl.Result{}, err }\n" + again + "}\n"
+		case waits:
+			remove = list + "if len(left.Items) > 0 {\n" + loop + again + "}\n"
+		default:
+			remove = any(all, list+loop)
+		}
+	} else {
+		create = "d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: childOf(site).Name, Namespace: \"infra\"}}\n" +
+			"if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, d, func() error {\nn := wanted(site)\nd.Spec.Replicas = &n\nreturn nil\n}); err != nil { return ctrl.Result{}, err }\n"
+		one := "err := r.Delete(ctx, child)\n" + pick(fail("client.IgnoreNotFound(err)"), fail("err"), "_ = err\n")
+		remove = "child := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: childOf(site).Name, Namespace: \"infra\"}}\n"
+		get := "if err := " + reader + ".Get(ctx, childOf(site), child); err == nil {\n"
+		notFound := "} else if !apierrors.IsNotFound(err) { return ctrl.Result{}, err }\n"
+		switch {
+		case waits && r.IntN(3) == 0:
+			remove += "{\n" + one + "}\n" + get + again + notFound
+		case waits:
+			if r.IntN(2) == 0 {
+				one = "if child.DeletionTimestamp == nil {\n" + one + "}\n"
+			}
+			remove += get + one + again + notFound
+		case r.IntN(3) == 0:
+			remove += get + one + notFound
+		default:
+			remove += "{\n" + one + "}\n"
+		}
+	}
+	down := pick(remove+off, off+remove, remove, off)
+	body := ""
+	if hosts {
+		body = "owner := client.MatchingLabels{\"web.example.com/owner\": site.Namespace + \".\" + site.Name}\n_ = owner\n"
+	}
+	if r.IntN(8) == 0 {
+		body += "if site.Status.Phase != \"seen\" {\nsite.Status.Phase = \"seen\"\nif err := r.Status().Update(ctx, &site); err != nil { return ctrl.Result{}, err }\n}\n"
+	}
+	body += "if " + any("!site.DeletionTimestamp.IsZero()", "site.DeletionTimestamp != nil", "site.GetDeletionTimestamp() != nil") + " {\n" + pick("if !controllerutil.ContainsFinalizer(&site, finalizer) { return ctrl.Result{}, nil }\n", "") + down + "return ctrl.Result{}, nil\n}\n"
+	body += pick(on+create, create+on, create) + "return ctrl.Result{}, nil\n"
+	text = settlesHead + finalizesHead
+	if hosts {
+		text = settlesHead + cleansUpAll + allInInfra
+	}
+	text += strings.Replace(strings.Replace(settlesFunc, "BODY", body, 1), "settles upToDate", "settles "+match+"\n\tfinalizes "+clean, 1) + finalizesSetup
+	text = strings.NewReplacer("Scheme *runtime.Scheme }", "Scheme *runtime.Scheme; APIReader client.Reader }", "Scheme != nil\n", "Scheme != nil && APIReader != nil\n",
+		"checked func main() {}", "checked func setup(mgr ctrl.Manager) error requires mgr != nil { return (&Reconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), APIReader: mgr.GetAPIReader()}).SetupWithManager(mgr) }\nchecked func main() {}").Replace(text)
+	return text, hosts
+}
+
+var forProofs = regexp.MustCompile(`(?m)(\s+(requires|ensures|settles|decreases|finalizes) [^{\n]*)+(\n\{| \{|$)`)
 
 // TestSettlesRandom writes controllers and runs them in a cluster where requests fail, caches are
 // late, controllers stop at any point and others change things, until some time (controllers/simulate).
@@ -254,7 +378,9 @@ func TestSettlesRandom(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.RemoveAll(dir)
+	if os.Getenv("KEEP") == "" {
+		defer os.RemoveAll(dir)
+	}
 	accepted, wrong := make([]bool, programs), make([]string, programs)
 	texts := make([]string, programs)
 	uses, list := "", ""
@@ -264,7 +390,10 @@ func TestSettlesRandom(t *testing.T) {
 		r := rand.New(rand.NewPCG(seed, uint64(i)))
 		loops := os.Getenv("LOOPS") != "" || i%2 == 1
 		text, wakes := "", ""
-		if loops {
+		if finalizes := os.Getenv("FINALIZERS") != "" || i%3 == 2 && os.Getenv("LOOPS") == ""; finalizes {
+			text, loops = someFinalizer(r)
+			wakes = "Watches"
+		} else if loops {
 			text, wakes = someLoops(r)
 		} else {
 			text, wakes = someReconciler(r)
@@ -280,7 +409,7 @@ func TestSettlesRandom(t *testing.T) {
 		texts[i] = text
 		name := fmt.Sprintf("p%d", i)
 		// Each one goes in a package of its own, with what is only for gocube taken out.
-		erased := forProofs.ReplaceAllStringFunc(strings.Replace(text, perHost+pruned+exactly, inGo, 1), func(s string) string {
+		erased := forProofs.ReplaceAllStringFunc(strings.NewReplacer(perHost+pruned+exactly, inGo, cleansUpAll+allInInfra, cleansInGo).Replace(text), func(s string) string {
 			if strings.HasSuffix(s, "{") {
 				return " {"
 			}
@@ -288,7 +417,13 @@ func TestSettlesRandom(t *testing.T) {
 		})
 		erased = strings.NewReplacer("\npure ", "\n", "\nchecked ", "\n", "package main", "package "+name, "//go:build ignore\n", "").Replace(erased)
 		match := regexp.MustCompile(`settles (\w+)`).FindStringSubmatch(text)[1]
-		erased += "\nfunc New(c client.Client, s *runtime.Scheme) func(context.Context, ctrl.Request) (ctrl.Result, error) { return (&Reconciler{c, s}).Reconcile }\n" +
+		fields, clean := "c, s", "nil, \"\""
+		if to := regexp.MustCompile(`finalizes (\w+)`).FindStringSubmatch(text); to != nil {
+			fields, clean = "c, s, simulate.Live(c)", name+".Clean, "+name+".Finalizer"
+			erased = strings.Replace(erased, "import (\n", "import (\n\t\"github.com/swist/gocube/controllers/simulate\"\n", 1) +
+				"\nconst Finalizer = finalizer\nfunc Clean(site api.Website, ds map[types.NamespacedName]appsv1.Deployment) bool { return " + to[1] + "(site, Cluster{ds}) }\n"
+		}
+		erased += "\nfunc New(c client.Client, s *runtime.Scheme) func(context.Context, ctrl.Request) (ctrl.Result, error) { return (&Reconciler{" + fields + "}).Reconcile }\n" +
 			"func Matches(site api.Website, ds map[types.NamespacedName]appsv1.Deployment) bool { return " + match + "(site, Cluster{ds}) }\n"
 		if err := os.MkdirAll(filepath.Join(dir, name), 0o755); err != nil {
 			t.Fatal(err)
@@ -301,7 +436,7 @@ func TestSettlesRandom(t *testing.T) {
 			t.Fatal(err)
 		}
 		uses += fmt.Sprintf("\t%q\n", "github.com/swist/gocube/controllers/"+filepath.Base(dir)+"/"+name)
-		list += fmt.Sprintf("\t{%s.New, %s.Matches, %q, %v},\n", name, name, wakes, loops)
+		list += fmt.Sprintf("\t{%s.New, %s.Matches, %q, %v, %s},\n", name, name, wakes, loops, clean)
 		wg.Go(func() {
 			defer os.Remove(file)
 			limit <- struct{}{}

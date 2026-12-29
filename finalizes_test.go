@@ -79,6 +79,7 @@ func TestFinalizes(t *testing.T) {
 			"		if err := r.Delete(ctx, child)", "		controllerutil.RemoveFinalizer(&site, finalizer)\n		if err := r.Update(ctx, &site); err != nil { return ctrl.Result{}, err }\n		if err := r.Delete(ctx, child)"), "holds when this takes the finalizer off"},
 		{"ignores the error", changed(t, usual, "if err := r.Delete(ctx, child); client.IgnoreNotFound(err) != nil { return ctrl.Result{}, err }", "_ = r.Delete(ctx, child)"), "holds when this takes the finalizer off"},
 		{"forgets to take it off", changed(t, usual, "		controllerutil.RemoveFinalizer(&site, finalizer)\n		return ctrl.Result{}, r.Update(ctx, &site)\n", "		return ctrl.Result{}, nil\n"), "the finalizer still on"},
+		{"waits for ever", changed(t, usual, "		controllerutil.RemoveFinalizer(&site, finalizer)\n		return ctrl.Result{}, r.Update(ctx, &site)\n", "		return ctrl.Result{RequeueAfter: time.Second}, nil\n"), "may hold already when a good run begins"},
 		{"doesn't clean up", changed(t, usual, "if err := r.Delete(ctx, child); client.IgnoreNotFound(err) != nil { return ctrl.Result{}, err }", ""), "can't prove that goes holds"},
 		{"deletes and waits", changed(t, usual, "finalizes goes", "finalizes away", del, waits), "holds when this takes the finalizer off"},
 		{"asks the server and waits", changed(t, usual, "finalizes goes", "finalizes away", del, strings.Replace(waits, "r.Get", "r.APIReader.Get", 1), "Scheme *runtime.Scheme }", "Scheme *runtime.Scheme; APIReader client.Reader }", "Scheme != nil\n", "Scheme != nil && APIReader != nil\n", "checked func main() {}", "checked func setup(mgr ctrl.Manager) error requires mgr != nil { return (&Reconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), APIReader: mgr.GetAPIReader()}).SetupWithManager(mgr) }\nchecked func main() {}"), ""},
@@ -93,7 +94,7 @@ func TestFinalizes(t *testing.T) {
 			controllerutil.RemoveFinalizer(&now, finalizer)
 			return r.Update(ctx, &now)
 		})`), ""},
-		{"says that it's gone", changed(t, usual, "finalizes goes", "finalizes away"), "holds when this takes the finalizer off"},
+		{"says that it's gone", changed(t, usual, "finalizes goes", "finalizes away"), "may not hold yet when this takes the finalizer off"},
 	})
 }
 
@@ -170,12 +171,14 @@ func TestCleansUpAll(t *testing.T) {
 		{"all of", usual, ""},
 		{"all of, and waits", changed(t, waits, list, all+"\n\t\t"+list), "holds when this takes the finalizer off"},
 		{"all of, and asks the server", live(changed(t, waits, list, all+"\n\t\t"+list)), ""},
-		{"other label", changed(t, usual, `"infra"), owner)`, `"infra"), client.MatchingLabels{"app": site.Name})`), "can't prove that noneLeft holds"},
+		{"other label", changed(t, usual, `"infra"), owner)`, `"infra"), client.MatchingLabels{"app": site.Name})`), "but not its namespace"},
 		{"each", live(each), ""},
 		{"each, from the cache", each, "holds when this takes the finalizer off"},
 		{"waits", live(waits), ""},
 		{"one at a time", live(one), ""},
 		{"collects errors", live(collects), ""},
+		{"skips those on their way", live(changed(t, waits, "for i := range left.Items {\n", "for i := range left.Items {\n\t\t\tif left.Items[i].DeletionTimestamp != nil { continue }\n")), ""},
+		{"waits for others", live(changed(t, waits, `"infra"), owner); err`, `"infra")); err`)), "may hold already when a good run begins"},
 		{"collects errors and goes on", changed(t, live(collects), "if len(errs) > 0 { return ctrl.Result{}, errs[0] }", "_ = errs"), "holds when this takes the finalizer off"},
 	})
 }
