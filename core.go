@@ -765,7 +765,7 @@ func equal(level int, a, b Value) bool {
 		return ok && a.V == b.V
 	case VPrim:
 		b, ok := b.(VPrim)
-		if !ok || a.Op != b.Op {
+		if !ok || a.Op != b.Op || len(a.Args) != len(b.Args) {
 			return false
 		}
 		for i := range a.Args {

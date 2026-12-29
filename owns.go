@@ -1815,10 +1815,12 @@ type joined struct {
 func (c Ctx) join(j joined) Ctx {
 	n := len(c.Started)
 	c.Started = c.Started[:n:n]
-	c.Begun = append(c.Begun[:len(c.Begun):len(c.Begun)], j.started...)
+	c.Begun = c.Begun[:len(c.Begun):len(c.Begun)]
 	for _, r := range j.started {
 		many := *r
 		many.many = true
+		many.common = min(r.common, len(c.Chans)) // others are from an earlier round
+		c.Begun = append(c.Begun, &many)
 		// Only what is there outside the loop makes sense after it.
 		unknown := func(g gone) bool { return !c.knows(g.ptr) }
 		many.locks = slices.DeleteFunc(slices.Clone(r.locks), unknown)
