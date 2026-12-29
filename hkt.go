@@ -94,7 +94,19 @@ func (ck *Checker) alias(d *Decl) {
 		val = TLam{d.TParams[i].Name, val}
 	}
 	g.Type, g.Val = eval(nil, typ), eval(nil, val)
+	if d.New && len(doms) == 0 {
+		g.Val = withName(g.Val, d.Name)
+	}
 	ck.Globals[d.Name] = g
+}
+
+// withName gives a type a name of its own, if it's one that can have one.
+func withName(ty Value, name string) Value {
+	if p, ok := ty.(VPrim); ok && p.Op != "*" {
+		p.Name = name
+		return p
+	}
+	return ty
 }
 
 // template reports whether g only exists as specialised copies.

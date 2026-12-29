@@ -5,6 +5,7 @@ package main
 
 import (
 	"fmt"
+	"go/constant"
 	"go/token"
 	"maps"
 	"strconv"
@@ -28,6 +29,7 @@ type Local struct {
 	Entry  Value     // its value at first, for old
 	Group  int       // the number of a WaitGroup
 	Result bool      // a result with a name, which a plain return gives to the caller
+	Const  *known    // what it is, if it's a constant
 }
 
 type Global struct {
@@ -47,7 +49,8 @@ var builtin = map[string]bool{
 	"any": true, "Interval": true, "Path": true, "Transport": true, "CloseBox": true, "When": true, "PathFromConversion": true, "ByArithmetic": true,
 	"int": true, "bool": true, "string": true, "byte": true, "error": true, "append": true, "copy": true, "cap": true, "make": true, "panic": true,
 	"true": true, "false": true, "nil": true, "len": true, "Build": true, "delete": true, "close": true,
-	"uint": true, "int8": true, "int16": true, "int32": true, "uint8": true, "uint16": true, "uint32": true,
+	"uint": true, "int8": true, "int16": true, "int32": true, "uint8": true, "uint16": true, "uint32": true, "int64": true, "uint64": true,
+	"rune": true, "float32": true, "float64": true, "complex64": true, "complex128": true, "iota": true,
 }
 
 type Checker struct {
@@ -68,6 +71,9 @@ type Checker struct {
 	Logs     map[string]*funcLog  // who waits for what, see hangs.go
 	Enders   map[string]bool      // the trusted types whose values may end, see cancel.go
 	Bodies   []func()             // the bodies of checked funcs, which may use each other
+	Consts   map[string]*constDecl
+	Vars     map[string]bool // the variables that never change, see vars.go
+	Frozen   []cell          // and what they point to
 }
 
 type Ctx struct {
@@ -91,6 +97,9 @@ type Ctx struct {
 	Rec             *Rec  // set where recursive calls are allowed
 	Self            *Self
 	Break, Continue func(Ctx) Term
+	Labels          []label
+	InConst         bool            // working out a constant
+	Iota            int64           // which one it is in its group
 	Assigned        map[string]bool // variables that change somewhere: false if only a field does
 	Literal         int             // where the innermost func literal's Locals begin
 
@@ -150,7 +159,21 @@ func (ck *Checker) decl(d *Decl) {
 	case "type":
 		ck.alias(d)
 		return
+	case "var":
+		ck.variable(d)
+		return
 	case "bundle", "value":
+		if d.Kind == "value" && d.X != nil {
+			x := d.Result
+			if f, ok := x.(*Call); ok {
+				x = f.Fn
+			}
+			if id, ok := x.(*Ident); !ok || ck.Bundles[id.Name] == nil {
+				d.Kind, d.Result = "var", nil
+				ck.variable(d)
+				return
+			}
+		}
 		if d.Kind == "bundle" && ck.plain(d) {
 			d.Kind = "struct"
 			ck.structure(d)
@@ -289,6 +312,11 @@ func (c Ctx) domain(e Expr) (Term, int) {
 // ---- Checking against a known type
 
 func (c Ctx) check(e Expr, want Value) Term {
+	if k, ok := c.isConst(e); ok {
+		if _, isType := want.(VUniv); !isType {
+			return c.converted(e, k, want).term()
+		}
+	}
 	if f, ok := e.(*FuncLit); ok {
 		return c.checkFunc(f.Type.Params, f.Type.Result, f.Body, want, f.Pos())
 	}
@@ -306,6 +334,13 @@ func (c Ctx) check(e Expr, want Value) Term {
 			literalFits(n, want)
 			return TLit{n.N}
 		}
+		if isFloat(want) || isComplex(want) {
+			k, _ := c.constant(n)
+			return c.converted(n, k, want).term()
+		}
+	}
+	if b, ok := e.(*Binary); ok && isNum(want) && c.flexible(e) { // 1 << n takes the type that is needed
+		return c.shift(b, want)
 	}
 	if id, ok := e.(*Ident); ok && id.Name == "nil" && c.lookup("nil") < 0 && lends(want) {
 		return c.quote(c.zero(want))
@@ -409,6 +444,9 @@ func (c Ctx) lookup(name string) int {
 func (c Ctx) inferExpr(e Expr) (Term, Value) {
 	need := c.Need
 	c.Need = nil
+	if k, ok := c.isConst(e); ok {
+		return k.term(), k.typed()
+	}
 	switch e := e.(type) {
 	case *Ident:
 		if i := c.lookup(e.Name); i >= 0 {
@@ -453,10 +491,12 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 		switch e.Name {
 		case "any":
 			return TUniv{0}, VUniv{1}
-		case "int", "bool", "string", "byte", "error", "uint", "int8", "int16", "int32", "uint8", "uint16", "uint32":
+		case "byte":
+			return TPrim{Op: "uint8"}, VUniv{0}
+		case "rune":
+			return TPrim{Op: "int32"}, VUniv{0}
+		case "int", "bool", "string", "error", "uint", "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64", "float32", "float64", "complex64", "complex128":
 			return TPrim{Op: e.Name}, VUniv{0}
-		case "int64", "uint64":
-			fail(e.At, "%s isn't supported, because on some machines an int has fewer bits than that", e.Name)
 		case "true", "false":
 			return TLit{e.Name == "true"}, vBool
 		case "Build":
@@ -482,6 +522,10 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 	case *Known:
 		return c.quote(e.V), e.Ty
 
+	case *computed:
+		v, ty := e.F(c)
+		return c.quote(v), ty
+
 	case *Str:
 		s, err := strconv.Unquote(e.Lit)
 		if err != nil {
@@ -491,6 +535,9 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 
 	case *SliceLit:
 		return c.sliceLit(e)
+
+	case *Part:
+		return c.part(e)
 
 	case *Tuple:
 		fail(e.List[1].Pos(), "there is one result too many here")
@@ -541,7 +588,10 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 
 	case *Slice:
 		t, l := c.typ(e.Elem)
-		return TPrim{"[]", []Term{t}}, VUniv{l}
+		return TPrim{Op: "[]", Args: []Term{t}}, VUniv{l}
+
+	case *Unary:
+		return c.unary(e)
 
 	case *Not:
 		return TIf{c.check(e.X, vBool), TLit{false}, TLit{true}}, vBool
@@ -610,10 +660,10 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 				fail(id.At, "len needs one argument")
 			}
 			xs, ty := c.peek(e.Args[0])
-			if s, ok := ty.(VPrim); !ok || s.Op != "[]" && s.Op != "map" {
-				fail(e.Args[0].Pos(), "len needs a slice or a map, but this has type %s", c.show(ty))
+			if s, ok := ty.(VPrim); !ok || s.Op != "[]" && s.Op != "map" && !isString(ty) {
+				fail(e.Args[0].Pos(), "len needs a slice, a map or a string, but this has type %s", c.show(ty))
 			}
-			return TPrim{"len", []Term{xs}}, vInt
+			return TPrim{Op: "len", Args: []Term{xs}}, vInt
 		}
 		// F[A](x) is a call of a call. Unpack it, to see all of F's arguments.
 		var args []argument
@@ -680,14 +730,19 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 					fn, ty = c.quote(v), f.Args[1]
 					continue
 				}
+				if isString(f) && arg.bracket {
+					i := c.index(arg.Expr)
+					c.inside(arg.Pos(), eval(c.Env, i), eval(c.Env, fn))
+					fn, ty = TPrim{Op: cutTo + "uint8", Args: []Term{TPrim{Op: "at", Args: []Term{fn, i}}}}, VPrim{Op: "uint8"}
+					continue
+				}
 				if f.Op != "[]" || !arg.bracket {
 					fail(arg.Pos(), "can't call a value of type %s", c.show(ty))
 				}
 				i := c.index(arg.Expr)
 				iv, xv := eval(c.Env, i), eval(c.Env, fn)
-				c.mustProve(arg.Pos(), "that this index isn't negative", prim("<=", VLit{int64(0)}, iv))
-				c.mustProve(arg.Pos(), "that this index is below the length", prim("<", iv, prim("len", xv)))
-				fn, ty = TPrim{"at", []Term{fn, i}}, f.Args[0]
+				c.inside(arg.Pos(), iv, xv)
+				fn, ty = TPrim{Op: "at", Args: []Term{fn, i}}, f.Args[0]
 			case VPath:
 				d := c.check(arg.Expr, VInterval{})
 				q := func(v Value) Term { return c.quote(v) }
@@ -722,7 +777,7 @@ func (c Ctx) binary(e *Binary) (Term, Value) {
 		if id, ok := e.L.(*Ident); ok && id.Name == "nil" && c.lookup("nil") < 0 {
 			e = &Binary{e.At, e.Op, e.R, e.L}
 		}
-		if _, literal := e.L.(*Num); literal { // its type depends on the other side
+		if c.flexible(e.L) { // its type depends on the other side
 			e = &Binary{e.At, e.Op, e.R, e.L}
 		}
 		e = &Binary{e.At, e.Op, c.named(e.L), c.named(e.R)}
@@ -737,7 +792,7 @@ func (c Ctx) binary(e *Binary) (Term, Value) {
 			return TIf{t, TLit{false}, TLit{true}}, vBool
 		}
 		if isPointer(ty) || isChan(ty) {
-			same := TPrim{"same", []Term{l, c.check(e.R, ty)}}
+			same := TPrim{Op: "same", Args: []Term{l, c.check(e.R, ty)}}
 			if e.Op == token.EQL {
 				return same, vBool
 			}
@@ -751,7 +806,17 @@ func (c Ctx) binary(e *Binary) (Term, Value) {
 			}
 			return TIf{l, not, r}, vBool
 		} else if isNum(ty) {
-			same := TPrim{"==", []Term{l, c.check(e.R, ty)}}
+			same := TPrim{Op: "==", Args: []Term{l, c.check(e.R, ty)}}
+			if e.Op == token.EQL {
+				return same, vBool
+			}
+			return TIf{same, TLit{false}, TLit{true}}, vBool
+		} else if isFloat(ty) || isComplex(ty) {
+			op := "f=="
+			if isComplex(ty) {
+				op = "c=="
+			}
+			same := TPrim{Op: op, Args: []Term{l, c.check(e.R, ty)}}
 			if e.Op == token.EQL {
 				return same, vBool
 			}
@@ -764,11 +829,46 @@ func (c Ctx) binary(e *Binary) (Term, Value) {
 		e = &Binary{e.At, e.Op, c.named(e.L), c.named(e.R)}
 		in := c
 		in.Need = vInt
-		if l, ty := in.infer(e.L); equal(c.level(), ty, VPrim{Op: "string"}) {
-			return TPrim{opaque + "join", []Term{l, c.check(e.R, ty)}}, ty
+		first, second := e.L, e.R
+		if c.flexible(first) {
+			first, second = second, first
+		}
+		if _, ty := in.infer(first); isString(ty) {
+			return TPrim{Op: opaque + "join", Args: []Term{c.check(e.L, ty), c.check(e.R, ty)}}, ty
 		}
 	}
+	if e.Op == token.SHL || e.Op == token.SHR {
+		var ty Value = vInt
+		if !c.flexible(e.L) {
+			_, ty = c.number(e.L)
+		}
+		return c.shift(e, ty), ty
+	}
 	l, r, ty := c.numbers(e.L, e.R)
+	if isString(ty) {
+		return c.stringOrder(e, l, r), vBool
+	}
+	if isFloat(ty) || isComplex(ty) {
+		switch e.Op {
+		case token.LSS, token.LEQ, token.GTR, token.GEQ:
+			if isComplex(ty) {
+				fail(e.At, "complex numbers have no order")
+			}
+			switch e.Op {
+			case token.GTR:
+				l, r = r, l
+			case token.GEQ:
+				l, r = r, l
+			}
+			if e.Op == token.LSS || e.Op == token.GTR {
+				return TPrim{Op: "f<", Args: []Term{l, r}}, vBool
+			}
+			return TPrim{Op: "f<=", Args: []Term{l, r}}, vBool
+		case token.ADD, token.SUB, token.MUL, token.QUO:
+			return c.floatOp(e.At, e.Op, l, r, ty), ty
+		}
+		fail(e.At, "%s doesn't work on a %s", e.Op, c.show(ty))
+	}
 	switch e.Op {
 	case token.LSS, token.LEQ:
 		return compare(e.Op.String(), l, r, ty), vBool
@@ -778,9 +878,12 @@ func (c Ctx) binary(e *Binary) (Term, Value) {
 		return compare("<=", r, l, ty), vBool
 	case token.QUO, token.REM:
 		zero := prim("==", eval(c.Env, r), VLit{int64(0)})
+		if k, ok := c.constant(e.R); ok && constant.Sign(k.val) == 0 { // also in code that never runs
+			fail(e.R.Pos(), "this divisor is 0")
+		}
 		c.mustProve(e.R.Pos(), "that this divisor isn't zero", negate(zero))
 		return arithmetic(e.Op, l, r, ty), ty
-	case token.ADD, token.SUB, token.MUL:
+	case token.ADD, token.SUB, token.MUL, token.AND, token.OR, token.XOR, token.AND_NOT:
 		return arithmetic(e.Op, l, r, ty), ty
 	}
 	fail(e.At, "the operator %s isn't supported yet", e.Op)
@@ -811,23 +914,47 @@ func (c Ctx) special(e *Call) (Term, Value, bool) {
 	if t, ty := c.specCall(e); t != nil {
 		return t, ty, true
 	}
+	if s, ok := e.Fn.(*Slice); ok && len(e.Args) == 1 { // []byte(s), which copies them
+		t, _ := c.typ(s)
+		ty := eval(c.Env, t)
+		if isNil(e.Args[0]) {
+			return c.quote(c.zero(ty)), ty, true
+		}
+		x, from := c.peek(e.Args[0])
+		if !isString(from) {
+			fail(e.Pos(), "this only works for a string here. A slice that has another type is still the same slice, and not a copy")
+		}
+		if equal(c.level(), ty, prim("[]", VPrim{Op: "uint8"})) {
+			return c.quote(bytesOf(eval(c.Env, x))), ty, true
+		}
+		if equal(c.level(), ty, prim("[]", VPrim{Op: "int32"})) {
+			return TPrim{Op: opaque + "[]rune", Args: []Term{x}}, ty, true
+		}
+		fail(e.Pos(), "a string can only become a []byte or a []rune")
+	}
 	id, ok := e.Fn.(*Ident)
 	if !ok || e.Bracket || len(e.Args) != 1 || c.lookup(id.Name) >= 0 {
 		return nil, nil, false
 	}
 	g := c.Globals[id.Name]
-	if _, num := limits[id.Name]; g == nil && !num && id.Name != "string" || g != nil && (g.Decl == nil || g.Decl.Kind != "type" && (g.Decl.Kind != "trusted" || g.Decl.Sort != "type" || g.Decl.Result == nil) || len(g.Decl.TParams) > 0) {
+	if g == nil && !basic(id.Name) || g != nil && (g.Decl == nil || g.Decl.Kind != "type" && (g.Decl.Kind != "trusted" || g.Decl.Sort != "type" || g.Decl.Result == nil) || len(g.Decl.TParams) > 0) {
 		return nil, nil, false
 	}
 	t, _ := c.typ(id)
 	ty := eval(c.Env, t)
-	if isNum(ty) {
+	if isNum(ty) || isFloat(ty) {
 		return c.convert(e.Args[0], ty), ty, true
 	}
 	if p, ok := ty.(VPrim); ok && p.Op == "string" {
+		if c.flexible(e.Args[0]) {
+			return c.check(e.Args[0], ty), ty, true
+		}
 		x, from := c.peek(e.Args[0]) // this copies the bytes
-		if equal(c.level(), from, prim("[]", VPrim{Op: "byte"})) {
-			return TPrim{opaque + "string", []Term{x}}, ty, true
+		if isNum(from) || equal(c.level(), from, prim("[]", VPrim{Op: "int32"})) {
+			return TPrim{Op: opaque + "runes", Args: []Term{x}}, ty, true
+		}
+		if equal(c.level(), from, prim("[]", VPrim{Op: "uint8"})) {
+			return TPrim{Op: opaque + "string", Args: []Term{x}}, ty, true
 		}
 	}
 	return c.check(e.Args[0], ty), ty, true
@@ -844,11 +971,11 @@ func (c Ctx) sameTerm(ty Value, l Term, r Expr) Term {
 			fail(id.At, "the checker can't tell nil from an empty slice, so use len instead")
 		}
 		if isNil && isMap(ty) {
-			return TIf{TPrim{"made", []Term{l}}, TLit{false}, TLit{true}}
+			return TIf{TPrim{Op: "made", Args: []Term{l}}, TLit{false}, TLit{true}}
 		}
 	}
 	switch {
-	case prim && (p.Op == "string" || p.Op == "byte" || p.Op == "error"):
+	case prim && (p.Op == "string" || p.Op == "error"):
 	case prim && isNilable(ty) && (isNil || isPointer(ty) || isChan(ty)):
 	case c.Spec && prim && !isNum(p) && p.Op != "bool" && !isPointer(ty):
 	case c.Spec && !prim:
@@ -865,26 +992,26 @@ func (c Ctx) sameTerm(ty Value, l Term, r Expr) Term {
 func (c Ctx) fieldwise(ty Value, l, r Term) Term {
 	if p, ok := ty.(VPrim); ok {
 		if isNum(p) {
-			return TPrim{"==", []Term{l, r}}
+			return TPrim{Op: "==", Args: []Term{l, r}}
 		}
 		and := func(op string, rest Term) Term {
-			return TIf{TPrim{"==", []Term{TPrim{op, []Term{l}}, TPrim{op, []Term{r}}}}, rest, TLit{false}}
+			return TIf{TPrim{Op: "==", Args: []Term{TPrim{Op: op, Args: []Term{l}}, TPrim{Op: op, Args: []Term{r}}}}, rest, TLit{false}}
 		}
 		switch p.Op {
 		case "map":
-			made := func(m Term) Term { return TPrim{"made", []Term{m}} }
-			return TIf{TIf{made(l), made(r), TIf{made(r), TLit{false}, TLit{true}}}, and("len", TPrim{"alike", []Term{l, r, c.quote(p.Args[0]), c.quote(p.Args[1])}}), TLit{false}}
+			made := func(m Term) Term { return TPrim{Op: "made", Args: []Term{m}} }
+			return TIf{TIf{made(l), made(r), TIf{made(r), TLit{false}, TLit{true}}}, and("len", TPrim{Op: "alike", Args: []Term{l, r, c.quote(p.Args[0]), c.quote(p.Args[1])}}), TLit{false}}
 		case "bool":
 			return TIf{l, r, TIf{r, TLit{false}, TLit{true}}}
 		case "sync.Mutex", "sync.RWMutex":
 			return TLit{true}
 		case "[]": // the prover doesn't know types, so the lengths help it
-			return and("len", TPrim{"same", []Term{l, r, c.quote(p.Args[0])}})
+			return and("len", TPrim{Op: "same", Args: []Term{l, r, c.quote(p.Args[0])}})
 		}
 	}
 	d, ok := ty.(VData)
 	if !ok || !d.D.Struct {
-		return TPrim{"same", []Term{l, r}}
+		return TPrim{Op: "same", Args: []Term{l, r}}
 	}
 	var all Term = TLit{true}
 	for i := len(d.D.Names) - 1; i >= 0; i-- {
@@ -931,7 +1058,7 @@ func quote(n int, v Value) Term {
 		for i, a := range v.Args {
 			args[i] = quote(n, a)
 		}
-		return TPrim{v.Op, args}
+		return TPrim{Op: v.Op, Args: args, Name: v.Name}
 	case VRecord:
 		return TRecord{v.Names, quoteAll(n, v.Vals)}
 	case VProj:
@@ -1034,6 +1161,8 @@ func show(names []string, v Value) string {
 			args = append(args, s)
 		}
 		switch {
+		case v.Name != "":
+			return v.Name
 		case strings.HasPrefix(v.Op, opaque):
 			if name := v.Op[len(opaque):]; len(args) == 0 {
 				return name
@@ -1093,12 +1222,16 @@ func show(names []string, v Value) string {
 			return "every(" + args[0] + ", func(" + k + ", " + strings.TrimPrefix(rest, "func(") + ")"
 		case strings.HasPrefix(v.Op, cutTo):
 			return v.Op[len(cutTo):] + "(" + args[0] + ")"
+		case v.Op == "ufloat":
 		case strings.HasPrefix(v.Op, "u") && len(args) == 2:
 			return args[0] + " " + v.Op[1:] + " " + args[1]
 		case len(args) == 0:
 			return v.Op
 		case v.Op == "+" && strings.HasPrefix(args[1], "-"):
 			return args[0] + " - " + args[1][1:]
+		}
+		if s, ok := showFloat(v.Op, args); ok {
+			return s
 		}
 		if v.Op == "same" || v.Op == "alike" {
 			return args[0] + " == " + args[1]

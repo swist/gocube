@@ -1,0 +1,15 @@
+package rand
+
+import "math/rand"
+
+trusted func rand.Seed(seed int64)
+trusted func rand.Int() int
+	ensures result >= 0
+trusted func rand.Intn(n int) int
+	requires n > 0
+	ensures 0 <= result && result < n
+trusted func rand.Float64() float64
+	ensures 0 <= result && result < 1
+trusted func rand.Perm(n int) []int
+	requires n >= 0
+	ensures len(result) == n

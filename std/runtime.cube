@@ -1,0 +1,10 @@
+package runtime
+
+import "runtime"
+
+trusted var runtime.GOOS string
+trusted var runtime.GOARCH string
+trusted func runtime.NumCPU() int
+	ensures result >= 1
+trusted func runtime.NumGoroutine() int
+	ensures result >= 1

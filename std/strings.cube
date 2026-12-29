@@ -1,0 +1,34 @@
+package strings
+
+import "strings"
+
+trusted pure func strings.Contains(s, substr string) bool
+trusted pure func strings.HasPrefix(s, prefix string) bool
+	ensures !result || len(prefix) <= len(s)
+	ensures prefix != "" || result
+trusted pure func strings.HasSuffix(s, suffix string) bool
+	ensures !result || len(suffix) <= len(s)
+	ensures suffix != "" || result
+trusted pure func strings.Index(s, substr string) int
+	ensures -1 <= result && result <= len(s)
+trusted pure func strings.LastIndex(s, substr string) int
+	ensures -1 <= result && result <= len(s)
+trusted pure func strings.TrimPrefix(s, prefix string) string
+trusted pure func strings.TrimSuffix(s, suffix string) string
+trusted pure func strings.TrimSpace(s string) string
+trusted pure func strings.Trim(s, cutset string) string
+trusted pure func strings.ToLower(s string) string
+trusted pure func strings.ToUpper(s string) string
+trusted pure func strings.EqualFold(s, t string) bool
+	ensures s != t || result
+trusted pure func strings.ReplaceAll(s, old, new string) string
+trusted func strings.Repeat(s string, count int) string
+	requires count >= 0
+trusted func strings.Fields(s string) []string
+trusted func strings.Split(s, sep string) []string
+	ensures sep == "" || len(result) >= 1
+trusted func strings.SplitN(s, sep string, n int) []string
+	ensures n <= 0 || len(result) <= n
+	ensures sep == "" || n == 0 || len(result) >= 1
+trusted func strings.Join(elems []string, sep string) string
+	requires reads(elems)

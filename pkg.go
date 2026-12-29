@@ -114,7 +114,7 @@ func declared(toks []tok) string {
 	if toks[i].kind == token.IDENT && toks[i].lit == "pure" {
 		i++
 	}
-	if k := toks[i].kind; k != token.FUNC && k != token.TYPE && k != token.VAR {
+	if k := toks[i].kind; k != token.FUNC && k != token.TYPE && k != token.VAR && k != token.CONST {
 		return ""
 	}
 	if i++; toks[i].kind == token.LPAREN {
@@ -220,7 +220,6 @@ func sameImports(dir string, decls []*Decl, pieces []piece) error {
 			trusted[parts[0]+"."+parts[1]] = true
 		}
 	}
-	version := regexp.MustCompile(`/v[0-9]+$`)
 	type from struct{ path, file string }
 	found := map[string]from{}
 	for _, p := range pieces {
@@ -231,8 +230,7 @@ func sameImports(dir string, decls []*Decl, pieces []piece) error {
 		imports := map[string]string{}
 		for _, imp := range f.Imports {
 			path := strings.Trim(imp.Path.Value, "`\"")
-			name := version.ReplaceAllString(path, "")
-			name = name[strings.LastIndex(name, "/")+1:]
+			name := packageName(path)
 			if imp.Name != nil {
 				name = imp.Name.Name
 			}
@@ -403,8 +401,22 @@ func buildDir(dir string, write bool) (summary string, err error) {
 		if err != nil {
 			return "", err
 		}
+		vars := map[string]bool{}
+		for _, d := range decls {
+			vars[d.Name] = d.Kind == "var"
+		}
+		for _, path := range f.goFiles {
+			src, err := os.ReadFile(path)
+			if err == nil {
+				err = unchanged(path, src, vars)
+			}
+			if err != nil {
+				return "", err
+			}
+		}
 		for _, d := range decls {
 			switch {
+			case d.Std:
 			case d.Proof:
 				proofs++
 			case d.Kind == "checked":

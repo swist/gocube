@@ -37,7 +37,8 @@ type Bundle struct {
 }
 
 func newChecker() *Checker {
-	return &Checker{Globals: map[string]*Global{"error.Error": errorMethod}, Bundles: map[string]*Bundle{}, Missing: map[token.Pos]string{}, Grows: map[string]bool{}, Replaced: map[string]bool{}, Answers: map[asked][]Fact{}}
+	wide = false
+	return &Checker{Vars: map[string]bool{}, Globals: map[string]*Global{"error.Error": errorMethod}, Bundles: map[string]*Bundle{}, Missing: map[token.Pos]string{}, Grows: map[string]bool{}, Replaced: map[string]bool{}, Answers: map[asked][]Fact{}}
 }
 
 // ---- Parsing
@@ -69,6 +70,11 @@ func (p *parser) bundle(d *Decl) token.Pos {
 
 func (p *parser) value(d *Decl) token.Pos {
 	p.want(token.ASSIGN)
+	if len(d.TParams) == 0 { // it could be a struct, see variable
+		at, erased := p.i, len(p.erase)
+		d.X = p.expr()
+		p.i, p.erase = at, p.erase[:erased]
+	}
 	d.Result = p.typ()
 	end := p.fields(d, token.COMMA, func(f *Field) {
 		p.want(token.COLON)
@@ -146,7 +152,7 @@ func (ck *Checker) bundle(d *Decl) {
 		}
 		b.Level = level
 		ck.Bundles[d.Name] = b
-		typ, val = TUniv{level}, TPrim{"type " + d.Name, vars}
+		typ, val = TUniv{level}, TPrim{Op: "type " + d.Name, Args: vars}
 	} else {
 		typ, val = c.value(d)
 	}
@@ -302,5 +308,5 @@ func (c Ctx) build(e *Call) (Term, Value) {
 	i := c.fresh("i") // f's parameter, once it's bound
 	in := c.assume(prim("<=", zero, i), true).assume(prim("<", i, nv), true)
 	fn := in.check(f, VPi{"i", vInt, func(Value) Value { return elem }})
-	return TPrim{"build", []Term{n, fn}}, prim("[]", elem)
+	return TPrim{Op: "build", Args: []Term{n, fn}}, prim("[]", elem)
 }

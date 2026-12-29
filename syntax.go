@@ -16,6 +16,7 @@ package main
 
 import (
 	"fmt"
+	"go/constant"
 	"go/scanner"
 	"go/token"
 	"slices"
@@ -42,11 +43,17 @@ type (
 		Args    []Expr
 		Bracket bool      // written with [ ], so it may also be xs[i]
 		End     token.Pos // of the closing bracket
+		Spread  bool      // f(xs...)
 	}
 	Sel struct { // X.Name, a field of a bundle
 		X    Expr
 		At   token.Pos // of Name
 		Name string
+	}
+	Part struct { // X[From:To] or X[From:To:Max]
+		X             Expr
+		At            token.Pos // of the bracket
+		From, To, Max Expr      // or nil
 	}
 	Slice struct { // []Elem
 		At   token.Pos
@@ -89,6 +96,7 @@ type (
 	SliceLit struct { // []T{x, y}
 		Type *Slice
 		Vals []Expr
+		Ty   Value // or its type, if that isn't written anywhere
 	}
 	Tuple struct { // in return x, y
 		List []Expr
@@ -110,6 +118,7 @@ func (e *Num) Pos() token.Pos       { return e.At }
 func (e *Call) Pos() token.Pos      { return e.Fn.Pos() }
 func (e *Sel) Pos() token.Pos       { return e.X.Pos() }
 func (e *Slice) Pos() token.Pos     { return e.At }
+func (e *Part) Pos() token.Pos      { return e.X.Pos() }
 func (e *Not) Pos() token.Pos       { return e.At }
 func (e *Deref) Pos() token.Pos     { return e.At }
 func (e *AddressOf) Pos() token.Pos { return e.At }
@@ -146,6 +155,7 @@ type (
 		Define bool
 		Names  []*Ident
 		Values []Expr
+		Type   Expr // for var x T = a
 	}
 	Store struct { // p.X = v or *p = v
 		At    token.Pos
@@ -186,6 +196,7 @@ type (
 		Until      Expr // it ends some time after this has ended, or nil
 		Finite     bool // it goes through something that has an end
 		Body       *Block
+		Label      string
 	}
 	Range struct { // for Key, Value := range Over
 		Key, Value *Ident // may be nil
@@ -198,9 +209,15 @@ type (
 		Cases []Case
 	}
 	Jump struct { // break or continue
-		At token.Pos
-		Go token.Token
+		At    token.Pos
+		Go    token.Token
+		Label string
 	}
+	Breakable struct { // a switch with a break that leaves it
+		Body  *Block
+		Label string
+	}
+	Several struct{ List []Stmt } // only while parsing: these are part of the block around it
 )
 
 type Case struct {
@@ -237,12 +254,18 @@ type Decl struct {
 	Method  bool    // the first of Params is the receiver, and Name is Type.Method
 	Sort    string  // func, type or var, for something trusted
 	Pure    bool    // for a trusted func: it always gives the same answer
+	New     bool    // for a type: it isn't just another name, as with =
 	Any     bool    // for a trusted func: it takes any other arguments too, as with ...any
+	Rest    bool    // it ends with a parameter ...T
 	Body    *Block  // nil if it's trusted
 
 	Requires, Ensures []Expr
 
 	Fields []Field // of a bundle or a value, see bundle.go
+
+	toks []tok // of its file, which First and the like are about
+	Std  bool  // it's from std, see std.go
+	X    Expr  // the value of a variable, see vars.go
 }
 
 // span is a byte range to blank out when erasing. If put is set, that text is
@@ -267,9 +290,13 @@ type parser struct {
 	erase []span
 	cons  map[string]*Con // constructors declared so far
 
+	consts  map[string]*constDecl // the package's constants
+	imports []imported
+
 	// In a header, such as that of an if, a { opens the body. As in Go, a struct
 	// literal there needs ( ) around it.
 	header bool
+	elem   bool // in the T of []T(x), which isn't T(x)
 }
 
 type Error struct {
@@ -298,9 +325,6 @@ func (p *parser) got(k token.Token) bool {
 }
 func (p *parser) want(k token.Token) tok {
 	t := p.next()
-	if k == token.RBRACK && t.kind == token.COLON {
-		fail(t.pos, "a slice of a slice isn't supported in checked code yet. Copy the part that you need with a loop")
-	}
 	if t.kind != k {
 		what := t.kind.String()
 		if t.kind == token.SEMICOLON && t.lit == "\n" {
@@ -316,7 +340,13 @@ func (p *parser) want(k token.Token) tok {
 // parseFile finds the pure and proof declarations, and the spans to erase.
 // Everything else is skipped: it is the Go compiler's business.
 func parseFile(file *token.File, src []byte, cons map[string]*Con) (decls []*Decl, p *parser) {
-	p = &parser{file: file, src: src, cons: cons}
+	return parseWith(file, src, cons, nil)
+}
+
+// parseWith is parseFile, where packages can get other names. rename has the name of the
+// file's own package, and its imports.
+func parseWith(file *token.File, src []byte, cons map[string]*Con, rename func(string, []imported) map[string]string) (decls []*Decl, p *parser) {
+	p = &parser{file: file, src: src, cons: cons, consts: map[string]*constDecl{}}
 	var s scanner.Scanner
 	s.Init(file, src, func(pos token.Position, msg string) {
 		fail(file.Pos(pos.Offset), "%s", msg)
@@ -328,12 +358,34 @@ func parseFile(file *token.File, src []byte, cons map[string]*Con) (decls []*Dec
 			break
 		}
 	}
+	p.imports = imports(p.toks)
+	if rename != nil {
+		as := rename(p.toks[1].lit, p.imports)
+		for i, t := range p.toks {
+			if to, ok := as[t.lit]; ok && t.kind == token.IDENT && p.toks[i+1].kind == token.PERIOD && p.toks[i-1].kind != token.PERIOD {
+				p.toks[i].lit = to
+			}
+		}
+	}
+	defer func() {
+		for _, d := range decls {
+			d.toks = p.toks
+		}
+	}()
 	depth, start := 0, true
 	for p.peek().kind != token.EOF {
 		t := p.peek()
 		if depth == 0 && start && t.kind == token.IDENT && (t.lit == "pure" || t.lit == "checked" || t.lit == "trusted" || t.lit == "proof" || t.lit == "data") && p.isDecl() {
 			p.next()
 			d := &Decl{At: t.pos, Kind: t.lit, Proof: t.lit == "proof", First: p.i}
+			if p.peek().kind == token.VAR && t.lit == "pure" {
+				if p.next(); !p.isValue() {
+					p.erase = append(p.erase, span{from: file.Offset(t.pos), to: file.Offset(t.pos) + len(t.lit)})
+					decls = append(decls, p.packageVars(*d)...)
+					continue
+				}
+				p.i--
+			}
 			from := file.Offset(t.pos)
 			to := from + len(t.lit)
 			if d.Kind == "pure" && !p.got(token.FUNC) {
@@ -347,6 +399,9 @@ func parseFile(file *token.File, src []byte, cons map[string]*Con) (decls []*Dec
 			}
 			if d.Kind == "trusted" {
 				p.trusted(d, from)
+				if d.Sort == "const" {
+					continue
+				}
 				d.Last = p.i
 				decls = append(decls, d)
 				continue
@@ -368,6 +423,11 @@ func parseFile(file *token.File, src []byte, cons map[string]*Con) (decls []*Dec
 			decls = append(decls, d)
 			continue
 		}
+		if depth == 0 && start && t.kind == token.CONST {
+			p.packageConsts()
+			start = false
+			continue
+		}
 		switch t.kind {
 		case token.LPAREN, token.LBRACK, token.LBRACE:
 			depth++
@@ -384,7 +444,7 @@ func parseFile(file *token.File, src []byte, cons map[string]*Con) (decls []*Dec
 // at the start of a line can't be followed by one of these.
 func (p *parser) isDecl() bool {
 	k := p.toks[p.i+1].kind
-	return k == token.IDENT || k == token.FUNC || k == token.TYPE || k == token.VAR
+	return k == token.IDENT || k == token.FUNC || k == token.TYPE || k == token.VAR || k == token.CONST
 }
 
 func (p *parser) decl(d *Decl) (end token.Pos) {
@@ -406,7 +466,7 @@ func (p *parser) decl(d *Decl) (end token.Pos) {
 		}
 		// An alias, so that F[A] and what it means are the same type. For type
 		// Offset int it's enough that Go tells them apart.
-		if !p.got(token.ASSIGN) && len(d.TParams) > 0 {
+		if d.New = !p.got(token.ASSIGN); d.New && len(d.TParams) > 0 {
 			p.want(token.ASSIGN)
 		}
 		d.Result = p.expr()
@@ -418,6 +478,7 @@ func (p *parser) decl(d *Decl) (end token.Pos) {
 	}
 	p.want(token.LPAREN)
 	d.Params = append(d.Params, p.params(token.RPAREN)...)
+	d.variadic()
 	if d.Kind == "checked" {
 		p.results(d)
 	} else {
@@ -564,7 +625,7 @@ func (p *parser) dataSwitch() Stmt {
 		}
 		put(to+1, to+1, text)
 		for k := p.peek().kind; k != token.CASE && k != token.RBRACE; k = p.peek().kind {
-			c.Body.List = append(c.Body.List, p.stmt())
+			c.Body.List = flat(c.Body.List, p.stmt())
 			if !p.got(token.SEMICOLON) {
 				break
 			}
@@ -605,22 +666,21 @@ func (p *parser) switchStmt() Stmt {
 		p.i, p.erase = start, p.erase[:erased]
 		return p.dataSwitch()
 	}
-	for e := x; e != nil; { // it's compared more than once
-		s, ok := e.(*Sel)
-		if !ok {
-			if _, ok := e.(*Ident); !ok {
-				fail(x.Pos(), "give this a name first, as in switch x := ...; x { ... }")
-			}
-			break
-		}
-		e = s.X
+	before := prefix(init)
+	if x != nil && !steady(x) { // it's compared more than once
+		name := &Ident{At: x.Pos(), Name: "·tag"}
+		before = append(before, &Assign{At: x.Pos(), Define: true, Names: []*Ident{name}, Values: []Expr{x}})
+		x = name
 	}
-	var conds []Expr
-	var bodies [][]Stmt
-	var other []Stmt
+	type branch struct {
+		cond Expr // nil for default
+		body []Stmt
+		on   bool // it goes on with the next one
+	}
+	var all []branch
 	hasDefault := false
 	for p.peek().kind != token.RBRACE {
-		var cond Expr
+		var k branch
 		if t := p.next(); t.kind == token.DEFAULT {
 			if hasDefault {
 				fail(t.pos, "there is a default already")
@@ -632,10 +692,10 @@ func (p *parser) switchStmt() Stmt {
 				if x != nil {
 					y = &Binary{y.Pos(), token.EQL, x, y}
 				}
-				if cond == nil {
-					cond = y
+				if k.cond == nil {
+					k.cond = y
 				} else {
-					cond = &Binary{y.Pos(), token.LOR, cond, y}
+					k.cond = &Binary{y.Pos(), token.LOR, k.cond, y}
 				}
 				if !p.got(token.COMMA) {
 					break
@@ -645,69 +705,106 @@ func (p *parser) switchStmt() Stmt {
 			fail(t.pos, "expected case or default")
 		}
 		p.want(token.COLON)
-		var body []Stmt
-		for k := p.peek().kind; k != token.CASE && k != token.DEFAULT && k != token.RBRACE; k = p.peek().kind {
-			body = append(body, p.stmt())
+		for t := p.peek(); t.kind != token.CASE && t.kind != token.DEFAULT && t.kind != token.RBRACE; t = p.peek() {
+			if k.on {
+				fail(t.pos, "fallthrough has to be the last statement of a case")
+			}
+			if t.kind == token.FALLTHROUGH {
+				p.next()
+				k.on = true
+			} else {
+				k.body = flat(k.body, p.stmt())
+			}
 			if !p.got(token.SEMICOLON) {
 				break
 			}
 		}
-		if j := leavesSwitch(body); j != nil {
-			fail(j.At, "this break only leaves the switch, which isn't supported in checked code. Use if and else")
-		}
-		if cond == nil {
-			other = body
-		} else {
-			conds, bodies = append(conds, cond), append(bodies, body)
-		}
+		all = append(all, k)
 	}
 	end := p.next().pos
-	rest := other
-	for i := len(conds) - 1; i >= 0; i-- {
-		rest = []Stmt{&If{At: at, Cond: conds[i], Then: &Block{List: bodies[i], End: end}, Else: rest}}
+	for i := len(all) - 1; i >= 0; i-- {
+		if all[i].on {
+			if i == len(all)-1 {
+				fail(end, "the last case can't fall through")
+			}
+			all[i].body = []Stmt{&Block{List: all[i].body, End: end}, &Block{List: all[i+1].body, End: end}}
+		}
 	}
-	return &Block{List: append(prefix(init), rest...), End: end}
+	var rest []Stmt
+	for _, k := range all {
+		if k.cond == nil {
+			rest = k.body
+		}
+	}
+	breaks := false
+	for i := len(all) - 1; i >= 0; i-- {
+		breaks = breaks || leavesSwitch(all[i].body)
+		if k := all[i]; k.cond != nil {
+			rest = []Stmt{&If{At: at, Cond: k.cond, Then: &Block{List: k.body, End: end}, Else: rest}}
+		}
+	}
+	b := &Block{List: append(before, rest...), End: end}
+	if breaks {
+		return &Breakable{Body: b}
+	}
+	return b
 }
 
-// leavesSwitch finds a break that belongs to the switch around list.
-func leavesSwitch(list []Stmt) *Jump {
+// steady reports whether e is a name, a field or a number: it gives the same each time.
+func steady(e Expr) bool {
+	switch e := e.(type) {
+	case *Ident, *Num, *Lit, *Str:
+		return true
+	case *Sel:
+		return steady(e.X)
+	}
+	return false
+}
+
+// flat adds s to list.
+func flat(list []Stmt, s Stmt) []Stmt {
+	if all, ok := s.(*Several); ok {
+		return append(list, all.List...)
+	}
+	return append(list, s)
+}
+
+// leavesSwitch reports whether there is a break that belongs to the switch around list.
+func leavesSwitch(list []Stmt) bool {
 	for _, s := range list {
-		var j *Jump
+		found := false
 		switch s := s.(type) {
 		case *Jump:
-			if s.Go == token.BREAK {
-				j = s
-			}
+			found = s.Go == token.BREAK && s.Label == ""
 		case *Block:
-			j = leavesSwitch(s.List)
+			found = leavesSwitch(s.List)
 		case *If:
-			if j = leavesSwitch(s.Then.List); j == nil {
-				j = leavesSwitch(s.Else)
-			}
+			found = leavesSwitch(s.Then.List) || leavesSwitch(s.Else)
 		case *Switch:
 			for _, k := range s.Cases {
-				if j == nil {
-					j = leavesSwitch(k.Body.List)
-				}
+				found = found || leavesSwitch(k.Body.List)
 			}
 		}
-		if j != nil {
-			return j
+		if found {
+			return true
 		}
 	}
-	return nil
+	return false
 }
 
 // inside sets header, and returns a func that puts it back.
 func (p *parser) inside(header bool) func() {
-	old := p.header
-	p.header = header
-	return func() { p.header = old }
+	old, elem := p.header, p.elem
+	p.header, p.elem = header, false
+	return func() { p.header, p.elem = old, elem }
 }
 
 // elemType parses the T of []T, where a { doesn't belong to T.
 func (p *parser) elemType() Expr {
 	defer p.inside(true)()
+	old := p.elem
+	defer func() { p.elem = old }()
+	p.elem = true
 	return p.parse(true)
 }
 
@@ -717,7 +814,9 @@ func (p *parser) assertion() Stmt {
 	if t.kind != token.IDENT || t.lit != "assert" {
 		return nil
 	}
-	if k := p.toks[p.i+1].kind; k != token.IDENT && k != token.INT && k != token.NOT {
+	switch p.toks[p.i+1].kind {
+	case token.IDENT, token.INT, token.NOT, token.FLOAT, token.CHAR, token.STRING:
+	default:
 		return nil
 	}
 	p.next()
@@ -766,7 +865,7 @@ func (p *parser) block() *Block {
 	p.want(token.LBRACE)
 	b := &Block{}
 	for p.peek().kind != token.RBRACE {
-		b.List = append(b.List, p.stmt())
+		b.List = flat(b.List, p.stmt())
 		if !p.got(token.SEMICOLON) {
 			break
 		}
@@ -793,7 +892,29 @@ func (p *parser) stmt() Stmt {
 		return &Return{t.pos, &Tuple{list}}
 	case token.BREAK, token.CONTINUE:
 		p.next()
-		return &Jump{t.pos, t.kind}
+		j := &Jump{At: t.pos, Go: t.kind}
+		if p.peek().kind == token.IDENT {
+			j.Label = p.next().lit
+		}
+		return j
+	case token.FALLTHROUGH:
+		fail(t.pos, "fallthrough has to be the last statement of a case")
+	case token.CONST:
+		p.next()
+		var all []Stmt
+		for _, k := range p.constGroup(t.pos) {
+			all = append(all, k)
+		}
+		return &Several{all}
+	case token.VAR:
+		p.next()
+		return &Several{p.vars(t.pos)}
+	case token.LBRACE:
+		return p.block()
+	case token.IDENT:
+		if p.toks[p.i+1].kind == token.COLON {
+			return p.labelled()
+		}
 	case token.IF:
 		defer p.inside(true)()
 		p.next()
@@ -813,7 +934,7 @@ func (p *parser) stmt() Stmt {
 		}
 		return s
 	case token.FOR:
-		return p.loop()
+		return p.loop("")
 	case token.SWITCH:
 		return p.switchStmt()
 	case token.SELECT:
@@ -843,18 +964,6 @@ func (p *parser) store() Stmt {
 			fail(t.pos, "go needs a call, as in go f(x)")
 		}
 		return &Go{t.pos, call}
-	case token.VAR:
-		p.next()
-		id := p.want(token.IDENT)
-		name := &Ident{At: id.pos, Name: id.lit}
-		if p.got(token.ASSIGN) {
-			return &Assign{At: t.pos, Define: true, Names: []*Ident{name}, Values: []Expr{p.expr()}}
-		}
-		v := &Var{t.pos, name, p.typ()}
-		if k := p.peek(); k.kind == token.ASSIGN {
-			fail(k.pos, "write %s := ... here, or leave out the type", id.lit)
-		}
-		return v
 	case token.DEFER:
 		p.next()
 		call, ok := p.expr().(*Call)
@@ -868,6 +977,9 @@ func (p *parser) store() Stmt {
 	}
 	x := p.expr()
 	op := p.peek()
+	if op.kind == token.COMMA {
+		return p.stores(x)
+	}
 	if p.got(token.ARROW) {
 		return &Send{op.pos, x, p.expr(), false}
 	}
@@ -878,6 +990,13 @@ func (p *parser) store() Stmt {
 		}
 		fail(t.pos, expected)
 	}
+	placeable(x)
+	p.next()
+	return &Store{op.pos, x, p.assigned(op, x)}
+}
+
+// placeable makes sure that x is something to assign to.
+func placeable(x Expr) {
 	for y := x; ; {
 		switch v := y.(type) {
 		case *Sel:
@@ -899,10 +1018,8 @@ func (p *parser) store() Stmt {
 		default:
 			fail(y.Pos(), "this can't be assigned to")
 		}
-		break
+		return
 	}
-	p.next()
-	return &Store{op.pos, x, p.assigned(op, x)}
 }
 
 func isAssign(k token.Token) bool {
@@ -921,9 +1038,9 @@ func (p *parser) isInvariant() bool {
 	return false
 }
 
-func (p *parser) loop() Stmt {
+func (p *parser) loop(label string) Stmt {
 	defer p.inside(true)()
-	s := &For{At: p.next().pos}
+	s := &For{At: p.next().pos, Label: label}
 	var over *Range
 	if p.peek().kind == token.RANGE || p.assigns() && p.isRange() {
 		over = &Range{Loop: s}
@@ -935,7 +1052,11 @@ func (p *parser) loop() Stmt {
 			} else if len(names) > 2 {
 				fail(names[2].At, "range gives at most two values")
 			}
-			p.want(token.DEFINE)
+			if p.got(token.ASSIGN) {
+				defer over.assigns()
+			} else {
+				p.want(token.DEFINE)
+			}
 		}
 		p.next()
 		over.Over = p.expr()
@@ -1022,7 +1143,7 @@ func (p *parser) isRange() bool {
 	for p.toks[i].kind == token.IDENT || p.toks[i].kind == token.COMMA {
 		i++
 	}
-	return p.toks[i].kind == token.DEFINE && p.toks[i+1].kind == token.RANGE
+	return (p.toks[i].kind == token.DEFINE || p.toks[i].kind == token.ASSIGN) && p.toks[i+1].kind == token.RANGE
 }
 
 func (p *parser) simple() Stmt {
@@ -1177,19 +1298,31 @@ func (p *parser) parse(isType bool) Expr {
 	case token.INT, token.SUB:
 		sign := ""
 		if t.kind == token.SUB {
-			if p.peek().kind != token.INT { // -x is 0 - x
-				return &Binary{t.pos, token.SUB, &Num{t.pos, 0}, p.parse(isType)}
+			if p.peek().kind != token.INT {
+				return &Unary{t.pos, token.SUB, p.unary(isType)}
 			}
 			sign, t = "-", p.want(token.INT)
 		}
 		n, err := strconv.ParseInt(sign+t.lit, 0, 64)
 		if err != nil {
-			fail(t.pos, "%s%s doesn't fit in an int", sign, t.lit)
+			e = &Lit{t.pos, constant.MakeFromLiteral(t.lit, token.INT, 0), token.INT}
+			if sign != "" {
+				return &Unary{t.pos, token.SUB, e}
+			}
+			return e
 		}
 		e = &Num{t.pos, n}
+	case token.ADD, token.XOR:
+		return &Unary{t.pos, t.kind, p.unary(isType)}
+	case token.FLOAT, token.CHAR, token.IMAG:
+		return &Lit{t.pos, constant.MakeFromLiteral(t.lit, t.kind, 0), t.kind}
 	case token.LBRACK:
 		p.want(token.RBRACK)
 		s := &Slice{t.pos, p.elemType()}
+		if !isType && p.peek().kind == token.LPAREN { // []byte(s)
+			e = s
+			break
+		}
 		if isType || p.header || p.peek().kind != token.LBRACE {
 			return s
 		}
@@ -1245,7 +1378,7 @@ func (p *parser) parse(isType bool) Expr {
 	case token.ELLIPSIS:
 		return &Ellipsis{t.pos, p.parse(isType)}
 	case token.STRING:
-		return &Str{t.pos, t.lit}
+		e = &Str{t.pos, t.lit}
 	case token.MUL:
 		return &Deref{t.pos, p.parse(isType)}
 	case token.AND:
@@ -1277,7 +1410,7 @@ func (p *parser) parse(isType bool) Expr {
 		e = &FuncLit{ft, p.block()}
 	default:
 		switch t.kind {
-		case token.INTERFACE, token.FLOAT, token.CHAR:
+		case token.INTERFACE:
 			fail(t.pos, "%s isn't supported in checked code yet. Put it in an ordinary func, and say what you believe about that: trusted func ...", t.kind)
 		}
 		fail(t.pos, "expected an expression, found %s", t.kind)
@@ -1297,6 +1430,9 @@ func (p *parser) parse(isType bool) Expr {
 			e = p.structLit(e)
 			continue
 		case token.LPAREN:
+			if id, ok := e.(*Ident); p.elem && ok && basic(id.Name) {
+				return e
+			}
 			end = token.RPAREN
 		case token.LBRACK:
 			if p.toks[p.i+1].kind == token.RBRACK {
@@ -1306,11 +1442,19 @@ func (p *parser) parse(isType bool) Expr {
 		default:
 			return e
 		}
-		p.next()
+		at := p.next().pos
 		back := p.inside(false)
+		if end == token.RBRACK {
+			if x := p.part(e, at); x != nil {
+				back()
+				e = x
+				continue
+			}
+		}
 		c := &Call{Fn: e, Bracket: end == token.RBRACK}
 		for p.peek().kind != end {
 			c.Args = append(c.Args, p.expr())
+			c.Spread = p.got(token.ELLIPSIS)
 			if !p.got(token.COMMA) {
 				break
 			}
@@ -1376,4 +1520,268 @@ func (p *parser) structLit(typ Expr) Expr {
 		fail(open, "name all of the fields here, or none")
 	}
 	return s
+}
+
+// labelled parses name: for ...
+func (p *parser) labelled() Stmt {
+	t := p.next()
+	p.next()
+	for p.got(token.SEMICOLON) {
+	}
+	switch p.peek().kind {
+	case token.FOR:
+		return p.loop(t.lit)
+	case token.SWITCH, token.SELECT:
+		s := p.stmt()
+		if b, ok := s.(*Breakable); ok {
+			s = b.Body
+			b.Label = t.lit
+			return &Breakable{Body: &Block{List: []Stmt{&Breakable{Body: b.Body}}, End: b.Body.End}, Label: t.lit}
+		}
+		return &Breakable{Body: &Block{List: []Stmt{s}, End: p.toks[p.i-1].pos}, Label: t.lit}
+	}
+	fail(t.pos, "a label only works on a for, a switch or a select here")
+	return nil
+}
+
+// vars parses what comes after var in a func.
+func (p *parser) vars(at token.Pos) (out []Stmt) {
+	spec := func() {
+		ids, op := p.names()
+		var typ Expr
+		if op.kind != token.ASSIGN {
+			typ = p.typ()
+		}
+		if !p.got(token.ASSIGN) {
+			for _, id := range ids {
+				out = append(out, &Var{at, id, typ})
+			}
+			return
+		}
+		s := &Assign{At: at, Define: true, Names: ids, Type: typ}
+		for {
+			s.Values = append(s.Values, p.expr())
+			if !p.got(token.COMMA) {
+				break
+			}
+		}
+		if n := len(s.Values); n != len(ids) && n != 1 {
+			fail(at, "%d variables but %d values", len(ids), n)
+		}
+		out = append(out, s)
+	}
+	if !p.got(token.LPAREN) {
+		spec()
+		return out
+	}
+	defer p.inside(false)()
+	for p.peek().kind != token.RPAREN {
+		if spec(); !p.got(token.SEMICOLON) {
+			break
+		}
+	}
+	p.want(token.RPAREN)
+	return out
+}
+
+// assigns turns for i = range xs into for ·i := range xs { i = ·i; ... }.
+func (s *Range) assigns() {
+	for _, id := range []**Ident{&s.Key, &s.Value} {
+		if x := *id; x != nil && x.Name != "_" {
+			*id = &Ident{At: x.At, Name: "·" + x.Name}
+			set := &Assign{At: x.At, Names: []*Ident{x}, Values: []Expr{*id}}
+			s.Loop.Body = &Block{List: append([]Stmt{set}, s.Loop.Body.List...), End: s.Loop.Body.End}
+		}
+	}
+}
+
+// stores parses a.X, b = v, w, after its first place. Go works out all of the values
+// before it assigns to any of the places. If that could make a difference, the values get
+// names of their own first.
+func (p *parser) stores(first Expr) Stmt {
+	places := []Expr{first}
+	for p.got(token.COMMA) {
+		places = append(places, p.expr())
+	}
+	at := p.want(token.ASSIGN).pos
+	var values []Expr
+	for {
+		values = append(values, p.expr())
+		if !p.got(token.COMMA) {
+			break
+		}
+	}
+	for _, x := range places {
+		placeable(x)
+	}
+	if len(values) != len(places) && len(values) != 1 {
+		fail(at, "%d variables but %d values", len(places), len(values))
+	}
+	out := &Several{}
+	name := func(i int) *Ident { return &Ident{At: places[i].Pos(), Name: fmt.Sprintf("·%d·%d", at, i)} }
+	written := map[string]bool{}
+	mixed, moves := false, false
+	for i, x := range places {
+		if i < len(values) && dependsOn(values[i], written) {
+			mixed = true
+		}
+		moves = moves || placeDependsOn(x, written)
+		noteWrite(x, written)
+	}
+	if moves {
+		fail(at, "which places this assigns to depends on the assignment itself. Give each its own line")
+	}
+	if len(values) != len(places) {
+		all := &Assign{At: at, Define: true, Values: values}
+		for i := range places {
+			all.Names = append(all.Names, name(i))
+		}
+		values = nil
+		for i := range places {
+			values = append(values, all.Names[i])
+		}
+		out.List = append(out.List, all)
+	} else if mixed {
+		for i, v := range values {
+			switch v.(type) {
+			case *Num, *Lit, *Str:
+				continue
+			}
+			out.List = append(out.List, &Assign{At: at, Define: true, Names: []*Ident{name(i)}, Values: []Expr{v}})
+			values[i] = name(i)
+		}
+	}
+	for i, x := range places {
+		if id, ok := x.(*Ident); ok {
+			out.List = append(out.List, &Assign{At: at, Names: []*Ident{id}, Values: []Expr{values[i]}})
+		} else {
+			out.List = append(out.List, &Store{at, x, values[i]})
+		}
+	}
+	return out
+}
+
+// noteWrite adds what changes when x is assigned to: a variable, the inside of one, a
+// field of anything, or the elements of something.
+func noteWrite(x Expr, written map[string]bool) {
+	switch v := x.(type) {
+	case *Ident:
+		written["whole "+v.Name] = true
+		return
+	case *Sel:
+		written["."+v.Name] = true
+		x = v.X
+	case *Call:
+		written["[]"] = true
+		x = v.Fn
+	case *Deref:
+		written["*"] = true
+		return
+	}
+	for {
+		switch v := x.(type) {
+		case *Sel:
+			x = v.X
+			continue
+		case *Call:
+			x = v.Fn
+			continue
+		case *Ident:
+			written["inside "+v.Name] = true
+		}
+		return
+	}
+}
+
+func dependsOn(e Expr, written map[string]bool) (yes bool) {
+	if len(written) == 0 {
+		return false
+	}
+	var walk func(n any)
+	walk = func(n any) {
+		switch v := n.(type) {
+		case *Ident:
+			yes = yes || written["whole "+v.Name] || written["inside "+v.Name]
+			return
+		case *Sel, *Deref:
+			s, ok := v.(*Sel)
+			yes = yes || written["*"] || ok && written["."+s.Name]
+			if ok {
+				if id, ok := s.X.(*Ident); ok {
+					yes = yes || written["whole "+id.Name]
+					return
+				}
+			}
+		case *Call:
+			if !v.Bracket {
+				yes = true
+			}
+			yes = yes || written["[]"]
+		}
+		children(n, walk)
+	}
+	walk(e)
+	return yes
+}
+
+// placeDependsOn is dependsOn for finding a place, and not for what is there.
+func placeDependsOn(x Expr, written map[string]bool) bool {
+	switch v := x.(type) {
+	case *Sel:
+		x = v.X
+	case *Deref:
+		x = v.X
+	case *Call:
+		if dependsOn(v.Args[0], written) {
+			return true
+		}
+		x = v.Fn
+	default:
+		return false
+	}
+	if id, ok := x.(*Ident); ok {
+		return written["whole "+id.Name]
+	}
+	return dependsOn(x, written)
+}
+
+// part parses the rest of x[i:j], if it's that.
+func (p *parser) part(x Expr, at token.Pos) Expr {
+	depth := 0
+	for _, t := range p.toks[p.i:] {
+		switch t.kind {
+		case token.LPAREN, token.LBRACK, token.LBRACE:
+			depth++
+		case token.RPAREN, token.RBRACE:
+			depth--
+		case token.RBRACK:
+			if depth--; depth < 0 {
+				return nil
+			}
+		case token.EOF, token.COMMA:
+			if depth == 0 {
+				return nil
+			}
+		}
+		if t.kind == token.COLON && depth == 0 {
+			return p.partOf(x, at)
+		}
+	}
+	return nil
+}
+
+func (p *parser) partOf(x Expr, at token.Pos) Expr {
+	e := &Part{X: x, At: at}
+	if p.peek().kind != token.COLON {
+		e.From = p.expr()
+	}
+	p.want(token.COLON)
+	if k := p.peek().kind; k != token.RBRACK && k != token.COLON {
+		e.To = p.expr()
+	}
+	if p.got(token.COLON) {
+		e.Max = p.expr()
+	}
+	p.want(token.RBRACK)
+	return e
 }

@@ -301,7 +301,7 @@ func (c Ctx) arith(e *Call) (Term, Value) {
 			fail(e.Pos(), "these aren't equal by arithmetic\n    left   %s\n    right  %s", c.show(av), c.show(bv))
 		}
 	}
-	return TPrim{"arith", []Term{a, b}}, VPath{vInt, av, bv}
+	return TPrim{Op: "arith", Args: []Term{a, b}}, VPath{vInt, av, bv}
 }
 
 // linear is a sum of unknown ints, each some number of times. Overflow is fine:

@@ -1,0 +1,20 @@
+//go:build ignore
+
+package main
+
+import (
+	"fmt"
+	"time"
+)
+
+checked func say(s string) {
+	for i := 0; i < 5; i++ {
+		time.Sleep(100 * time.Millisecond)
+		fmt.Println(s)
+	}
+}
+
+checked func main() {
+	go say("world")
+	say("hello")
+}

@@ -1,0 +1,12 @@
+//go:build ignore
+
+package main
+
+import "fmt"
+
+pure var i, j int = 1, 2
+
+checked func main() {
+	var c, python, java = true, false, "no!"
+	fmt.Println(i, j, c, python, java)
+}

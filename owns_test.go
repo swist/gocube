@@ -180,7 +180,7 @@ func TestOwnsReject(t *testing.T) {
 		"our own old":            {`pure func old(x int) int { return x }; checked func F(p *Account) preserves owns(p) { }`, "old is declared"},
 		"call moves the place":   {`checked func G(p *Pair) int preserves owns(p) { return 1 }; checked func F(p *Pair) preserves owns(p) && owns(p.Left) { p.Left.Balance = G(p) }`, "line of its own"},
 		"paths aren't respected": {`checked func F(b Bag) int { switch b { case Empty(): return 0 case Add(x, rest): return x case Swap(x, y, rest)(i): return 1 } }`, "has paths in it"},
-		"defer":                  {`checked func F(p *Account) requires owns(p) { defer Close(p) }`, "defer only works for unlocking"},
+		"defer":                  {`checked func F(p *Account) preserves owns(p) { defer Close(p) }`, "Close took p"},
 		"method":                 {`checked func (p *Account) F() { p.Balance = 1 }`, "holds  nothing"},
 		"useless call":           {`checked func F() { Same(nil, nil) }`, "does nothing"},
 		"nil without a type":     {`checked func F() { p := nil }`, "nil has no type"},

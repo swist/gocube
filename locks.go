@@ -296,33 +296,101 @@ func (c Ctx) deferred(s *Defer, next func(Ctx) Term) Term {
 		c.Deferred = append(c.Deferred[:n:n], gone{ptr: x, at: s.Call.Pos(), chanType: ty})
 		return next(c)
 	}
-	name, at, ptr, _ := c.mutexMethod(s.Call)
-	if name != "Unlock" && name != "RUnlock" {
-		fail(s.At, "defer only works for unlocking, for closing a channel and for a cancel func, for now: defer c.mu.Unlock(), defer close(ch), or defer cancel()")
-	}
 	n := len(c.Deferred)
-	c.Deferred = append(c.Deferred[:n:n], gone{ptr: ptr, at: at, read: name == "RUnlock"})
-	return next(c)
+	if name, at, ptr, _ := c.mutexMethod(s.Call); name == "Unlock" || name == "RUnlock" {
+		c.Deferred = append(c.Deferred[:n:n], gone{ptr: ptr, at: at, read: name == "RUnlock"})
+		return next(c)
+	}
+	if b, ok := s.Call.Fn.(*Routine); ok && len(s.Call.Args) == 0 {
+		in := c
+		c.Deferred = append(c.Deferred[:n:n], gone{at: s.At, body: b.Body.List, scope: &in})
+		return next(c)
+	}
+	// The arguments are worked out now, and the call comes later.
+	es := s.Call.Args
+	sel, method := s.Call.Fn.(*Sel)
+	if method = method && c.qualified(sel) == nil && !isGroupVar(c, sel.X); method {
+		es = append([]Expr{sel.X}, es...)
+	}
+	return c.hoistAll(es, func(c Ctx, es []Expr) Term {
+		now := make([]Expr, len(es))
+		harmless := true
+		for i, e := range es {
+			t, ty := c.peek(e)
+			if isSlice(ty) || isMap(ty) {
+				if x, ok := e.(*Ident); ok && c.lookup(x.Name) >= 0 && c.Locals[c.lookup(x.Name)].Borrow == "" && !c.Locals[c.lookup(x.Name)].New {
+					t, ty = c.infer(e)
+				} else if !isNew(e) {
+					fail(e.Pos(), "this could change before the call runs, at the end. Put the call in a func() { ... }(), which looks at it then")
+				}
+			}
+			k, constant := c.constant(e)
+			switch {
+			case constant && k.ty == nil && !(method && i == 0):
+				now[i] = e
+			default:
+				now[i] = &Known{e.Pos(), eval(c.Env, t), ty}
+			}
+			harmless = harmless && !isPointer(ty)
+		}
+		call := *s.Call
+		call.Args = now
+		if method {
+			call.Fn, call.Args = &Sel{now[0], sel.At, sel.Name}, now[1:]
+		}
+		if g, _, _ := c.callee(&call); g != nil && harmless && g.Decl.Body == nil && len(g.Decl.Requires) == 0 {
+			return next(c) // whenever it runs, it can't make a difference here
+		}
+		in := c
+		c.Deferred = append(c.Deferred[:n:n], gone{at: s.At, body: []Stmt{&Do{&call}}, scope: &in})
+		return next(c)
+	})
+}
+
+// isGroupVar reports whether x is a WaitGroup, as in defer wg.Done().
+func isGroupVar(c Ctx, x Expr) bool {
+	id, ok := x.(*Ident)
+	i := -1
+	if ok {
+		i = c.lookup(id.Name)
+	}
+	return i >= 0 && isGroup(c.Locals[i].Type)
 }
 
 // runDeferred does what was put off until the end, last one first.
-func (c Ctx) runDeferred(at token.Pos) Ctx {
-	for i := len(c.Deferred) - 1; i >= 0; i-- {
-		d := c.Deferred[i]
-		if d.chanType != nil && !isChan(d.chanType) {
-			c = c.cancels(d.at, d.ptr, d.chanType)
-			continue
-		}
-		if d.chanType != nil {
-			c = c.closes(d.at, d.ptr, d.chanType)
-			continue
-		}
-		j := c.find(d.ptr)
-		if j < 0 {
-			fail(d.at, "this unlocks something that isn't locked any more when the func ends")
-		}
-		c = c.unlock(d.at, d.ptr, c.Held[j].Type, d.read)
+func (c Ctx) runDeferred(at token.Pos, then func(Ctx) Term) Term {
+	n := len(c.Deferred)
+	if n == 0 {
+		return then(c)
 	}
-	c.Deferred = nil
-	return c
+	d := c.Deferred[n-1]
+	c.Deferred = c.Deferred[:n-1]
+	next := func(c Ctx) Term { return c.runDeferred(at, then) }
+	if d.body != nil {
+		// It sees the variables that were in sight at the defer, as they are now.
+		in := c.inner()
+		in.Locals = append([]Local(nil), c.Locals...)
+		for i, l := range in.Locals {
+			in.Locals[i].Hidden = l.ID >= d.scope.level() || d.scope.Locals[d.scope.current(l.ID)].Hidden
+		}
+		in.Return = func(c Ctx, e Expr) Term {
+			if e != nil {
+				fail(e.Pos(), "nobody gets this result, because the func was deferred")
+			}
+			return next(c)
+		}
+		in.Want, in.Break, in.Continue, in.Labels = noResult, nil, nil, nil
+		return in.stmts(d.body, next)
+	}
+	if d.chanType != nil && !isChan(d.chanType) {
+		return next(c.cancels(d.at, d.ptr, d.chanType))
+	}
+	if d.chanType != nil {
+		return next(c.closes(d.at, d.ptr, d.chanType))
+	}
+	j := c.find(d.ptr)
+	if j < 0 {
+		fail(d.at, "this unlocks something that isn't locked any more when the func ends")
+	}
+	return next(c.unlock(d.at, d.ptr, c.Held[j].Type, d.read))
 }

@@ -91,7 +91,7 @@ func TestStructsReject(t *testing.T) {
 		"bundles aren't small":      {`pure type M struct { X int; F func(int) int }; proof P[A any](x int) int { return x }; proof Q[N M](x int) int { return P[N == N](x) }`, ""},
 		"true isn't false":          {`proof P(x int) true == false { return Stay(true) }`, "type mismatch"},
 		"switch on a struct":        {`pure func F(s Slot) int { switch s { case Empty(): return 1 } }`, "use its fields"},
-		"a var for a plain struct":  {`pure var P = Point{X: 1, Y: 2}`, "ordinary struct"},
+		"a var for a plain struct":  {`pure var P = Point{X: 1, Y: 2}; func f() { P.X = 3 }`, "nothing may change it"},
 		"same field twice":          {`pure func F(n int) Point { return Point{X: 1, X: 2} }`, "twice"},
 		"path in a kept struct":     {`pure type T struct { X int; P X == 2 } requires true`, ""},
 		"constant along isn't free": {`proof P(b, c Bag, bc b == c, s Slot) Slot { return Slot{s.Length, s.Index + 1} }`, "what Slot requires"},

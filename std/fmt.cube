@@ -1,0 +1,14 @@
+package fmt
+
+// ...any stands for values that are only looked at while the call runs.
+
+import "fmt"
+
+trusted func fmt.Print(args ...any) (n int, err error)
+trusted func fmt.Println(args ...any) (n int, err error)
+trusted func fmt.Printf(format string, args ...any) (n int, err error)
+trusted func fmt.Sprint(args ...any) string
+trusted func fmt.Sprintln(args ...any) string
+trusted func fmt.Sprintf(format string, args ...any) string
+trusted func fmt.Errorf(format string, args ...any) error
+	ensures err != nil

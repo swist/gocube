@@ -9,6 +9,7 @@ package main
 //	trusted pure func errors.Is(err, target error) bool
 //		ensures err != target || result
 //	trusted func (ctx context.Context) Err() error
+//	trusted const http.StatusOK = 200
 //
 // The checker believes what these say, and knows nothing else about them. They
 // are what you have to read when you want to know what a proof rests on, next to
@@ -20,6 +21,7 @@ package main
 
 import (
 	"go/token"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -52,6 +54,20 @@ func (p *parser) trusted(d *Decl, from int) {
 		d.Result = p.typ()
 		check = "var _ " + p.between(at) + " = " + d.Name
 		d.Ensures = p.contract("ensures")["ensures"]
+	case token.CONST:
+		d.Sort = "const"
+		first := p.i
+		name := p.qualifiedName()
+		k := &Const{At: t.pos, Name: &Ident{At: t.pos, Name: name}}
+		if p.peek().kind != token.ASSIGN {
+			k.Type = p.typ()
+		}
+		p.want(token.ASSIGN)
+		at := p.i
+		k.X = p.expr()
+		p.consts[name] = &constDecl{Const: k, toks: p.toks, first: first, last: p.i}
+		// If they differ, false is there twice, and Go refuses that.
+		check = "var _ = map[bool]int{false: 0, " + name + " == " + p.between(at) + ": 1}"
 	case token.FUNC:
 		d.Sort = "func"
 		p.receiver(d)
@@ -73,12 +89,16 @@ func (p *parser) trusted(d *Decl, from int) {
 		written := d.Params
 		if n := len(d.Params); n > 0 {
 			if e, ok := d.Params[n-1].Type.(*Ellipsis); ok {
-				if id, ok := e.Elem.(*Ident); !ok || id.Name != "any" || d.Pure || d.Method && n == 1 {
-					fail(e.At, "only a trusted func that isn't pure can end with ...any, and with nothing else for now")
+				if id, ok := e.Elem.(*Ident); ok && id.Name == "any" {
+					if d.Pure {
+						fail(e.At, "a pure func can't end with ...any for now")
+					}
+					d.Any = true
+					d.Params = d.Params[:n-1]
 				}
-				d.Any = true
-				d.Params = d.Params[:n-1]
 			}
+			written = slices.Clone(written)
+			d.variadic()
 		}
 		var ins, outs []string
 		for _, x := range written {
@@ -108,7 +128,7 @@ func (p *parser) trusted(d *Decl, from int) {
 			d.Result = d.Results[0].Type
 		}
 	default:
-		fail(t.pos, "expected func, type or var after trusted")
+		fail(t.pos, "expected func, type, var or const after trusted")
 	}
 	to := p.lastEnd()
 	p.erase = append(p.erase, span{from, to, strings.ReplaceAll(check, "\n", " ") + " "})
@@ -213,7 +233,7 @@ func (ck *Checker) trust(d *Decl) {
 	c := ck.newCtx(d)
 	if d.Sort == "type" && d.Result != nil {
 		t, l := c.typ(d.Result)
-		ck.Globals[d.Name] = &Global{Type: VUniv{l}, Val: eval(nil, t), Decl: d}
+		ck.Globals[d.Name] = &Global{Type: VUniv{l}, Val: withName(eval(nil, t), d.Name), Decl: d}
 		return
 	}
 	if d.Sort == "type" {
@@ -268,6 +288,9 @@ func typeName(ty Value) string {
 	case VData:
 		return t.D.Name
 	case VPrim:
+		if t.Name != "" {
+			return t.Name
+		}
 		if name, ok := strings.CutPrefix(t.Op, opaque); ok {
 			return name
 		}
@@ -288,13 +311,58 @@ func (ck *Checker) hasMethod(name string) bool {
 
 // method turns x.M(y) into a call of the func T.M with the arguments x and y, and
 // pkg.F(y) into one of pkg.F. For other calls it returns e.
-func (c Ctx) method(e *Call) *Call {
+func (c Ctx) method(e *Call) *Call { return c.pack(c.resolve(e)) }
+
+// variadic turns a last parameter ...T into a slice.
+func (d *Decl) variadic() {
+	n := len(d.Params)
+	if n == 0 {
+		return
+	}
+	if e, ok := d.Params[n-1].Type.(*Ellipsis); ok {
+		d.Params = append([]Param(nil), d.Params...)
+		d.Params[n-1].Type = &Slice{e.At, e.Elem}
+		d.Rest = true
+	}
+}
+
+// pack puts the last arguments of a call in a slice, if the func ends with ...T.
+func (c Ctx) pack(e *Call) *Call {
+	id, ok := e.Fn.(*Ident)
+	if !ok || e.Bracket || e.Spread || c.lookup(id.Name) >= 0 {
+		return e
+	}
+	g := c.Globals[id.Name]
+	if g == nil || g.Decl == nil || !g.Decl.Rest {
+		return e
+	}
+	n := len(g.Decl.Params) - 1
+	if len(e.Args) < n {
+		fail(e.Pos(), "%s takes at least %s, not %d", id.Name, plural(n, "argument"), len(e.Args))
+	}
+	if len(g.Decl.TParams) > 0 {
+		fail(e.Pos(), "%s ends with ... and has type parameters. So give it a slice for now, as in %s(xs...)", id.Name, id.Name)
+	}
+	ty := g.Type
+	for range n {
+		ty = ty.(VPi).Cod(VLit{true}) // a type never depends on an argument here
+	}
+	at := e.End
+	if len(e.Args) > n {
+		at = e.Args[n].Pos()
+	}
+	rest := &SliceLit{Type: &Slice{At: at}, Vals: e.Args[n:], Ty: ty.(VPi).Dom}
+	return &Call{Fn: e.Fn, Args: append(e.Args[:n:n], rest), End: e.End, Spread: true}
+}
+
+// resolve says which func a call is about.
+func (c Ctx) resolve(e *Call) *Call {
 	sel, ok := e.Fn.(*Sel)
 	if !ok || e.Bracket {
 		return e
 	}
 	if q := c.qualified(sel); q != nil {
-		return &Call{Fn: q, Args: e.Args, End: e.End}
+		return &Call{Fn: q, Args: e.Args, End: e.End, Spread: e.Spread}
 	}
 	if sel.Name != "Error" && !c.hasMethod(sel.Name) {
 		return e
@@ -321,7 +389,7 @@ func (c Ctx) method(e *Call) *Call {
 	case !wantPtr && isPointer(ty):
 		recv = &Deref{sel.X.Pos(), sel.X}
 	}
-	return &Call{Fn: &Ident{At: sel.At, Name: name}, Args: append([]Expr{recv}, e.Args...), End: e.End}
+	return &Call{Fn: &Ident{At: sel.At, Name: name}, Args: append([]Expr{recv}, e.Args...), End: e.End, Spread: e.Spread}
 }
 
 // errorMethod is the one method that every error has.

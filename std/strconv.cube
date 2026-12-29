@@ -1,0 +1,9 @@
+package strconv
+
+import "strconv"
+
+trusted pure func strconv.Itoa(i int) string
+trusted func strconv.Atoi(s string) (n int, err error)
+trusted pure func strconv.Quote(s string) string
+trusted pure func strconv.FormatBool(b bool) string
+trusted func strconv.ParseBool(str string) (b bool, err error)

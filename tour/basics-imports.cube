@@ -1,0 +1,12 @@
+//go:build ignore
+
+package main
+
+import (
+	"fmt"
+	"math"
+)
+
+checked func main() {
+	fmt.Printf("Now you have %g problems.\n", math.Sqrt(7))
+}

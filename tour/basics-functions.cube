@@ -1,0 +1,13 @@
+//go:build ignore
+
+package main
+
+import "fmt"
+
+checked func add(x int, y int) int {
+	return x + y
+}
+
+checked func main() {
+	fmt.Println(add(42, 13))
+}

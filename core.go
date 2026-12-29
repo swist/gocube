@@ -37,10 +37,11 @@ type (
 	TCoe struct{ Line, From, To, Arg Term }
 
 	// Lesson 3: ordinary data.
-	TLit  struct{ V any } // an int64 or a bool
+	TLit  struct{ V any } // an int64, a bool, a string, a float64 or a complex128
 	TPrim struct {        // built-in types and operations, listed at prim
 		Op   string
 		Args []Term
+		Name string // for a type: see VPrim
 	}
 	TIf struct{ Cond, Then, Else Term }
 
@@ -129,6 +130,10 @@ type (
 	VPrim struct {
 		Op   string
 		Args []Value
+		// The name of a type that was declared as another one, such as type Offset int.
+		// It says which methods it has. The theory takes the two for the same, because Go
+		// has seen to it that they aren't mixed up.
+		Name string
 	}
 	VIf struct{ Cond, Then, Else Value } // stuck: Cond isn't known yet
 
@@ -273,7 +278,12 @@ func eval(env Env, t Term) Value {
 		for i, a := range t.Args {
 			args[i] = eval(env, a)
 		}
-		return prim(t.Op, args...)
+		v := prim(t.Op, args...)
+		if p, ok := v.(VPrim); ok && t.Name != "" {
+			p.Name = t.Name
+			return p
+		}
+		return v
 	case TIf:
 		return choose(eval(env, t.Cond), func() Value { return eval(env, t.Then) }, func() Value { return eval(env, t.Else) })
 	case TRecord:
@@ -439,7 +449,7 @@ func prim(op string, args ...Value) Value {
 				return VLam{"i", func(Value) Value { return l }}
 			}
 		}
-		return VPrim{op, args}
+		return VPrim{Op: op, Args: args}
 	}
 	// Build(n, f) is the slice of f(0) up to f(n-1).
 	if op == "len" || op == "at" {
@@ -448,6 +458,11 @@ func prim(op string, args ...Value) Value {
 				return b.Args[0]
 			}
 			return apply(b.Args[1], args[1])
+		}
+	}
+	if (op == "len" || op == "at") && len(args) > 0 {
+		if v := stringPrim(op, args); v != nil {
+			return v
 		}
 	}
 	// So does looking at a slice, or asking something that is only trusted.
@@ -485,11 +500,14 @@ func prim(op string, args ...Value) Value {
 	if v := mapPrim(op, args); v != nil {
 		return v
 	}
+	if v := floatPrim(op, args); v != nil {
+		return v
+	}
 	if op == "same" && len(args) == 3 { // the last is the type of the elements
 		return typedSame(prim("same", args[:2]...), args[2])
 	}
 	if len(args) != 2 || op == "at" || op == "build" || op == "map" || op == "results" || strings.HasPrefix(op, "type ") || strings.HasPrefix(op, opaque) {
-		return VPrim{op, args}
+		return VPrim{Op: op, Args: args}
 	}
 	// An operation on an unfinished if happens inside both branches. This lets
 	// the prover look at one branch at a time.
@@ -514,7 +532,7 @@ func prim(op string, args ...Value) Value {
 		if ok1 && ok2 {
 			return VLit{lx.V == ly.V}
 		}
-		return VPrim{op, args}
+		return VPrim{Op: op, Args: args}
 	}
 	if ok1 && ok2 {
 		x, y := lx.V.(int64), ly.V.(int64)
@@ -533,13 +551,16 @@ func prim(op string, args ...Value) Value {
 		// int is 32 bits on some machines, so compute only what is the same
 		// on all of them, and leave the rest stuck.
 		if small(x) && small(y) {
+			if v, ok := bitwise(op, x, y); ok {
+				return VLit{v}
+			}
 			if op == "+" && small(x+y) {
 				return VLit{x + y}
 			}
 			if op == "-" && small(x-y) {
 				return VLit{x - y}
 			}
-			if op == "*" && small(x*y) {
+			if op == "*" && small(x*y) && (x == 0 || x*y/x == y) {
 				return VLit{x * y}
 			}
 			if signed := op == "/" || op == "%"; y != 0 && (signed || (op == "u/" || op == "u%") && x >= 0 && y > 0) {
@@ -569,7 +590,7 @@ func prim(op string, args ...Value) Value {
 				return in.Args[0]
 			}
 			if small(a) && small(b) && small(a+b) {
-				return VPrim{"+", []Value{in.Args[0], VLit{a + b}}}
+				return VPrim{Op: "+", Args: []Value{in.Args[0], VLit{a + b}}}
 			}
 		}
 	}
@@ -594,10 +615,21 @@ func prim(op string, args ...Value) Value {
 			return prim("+", prim(op, inner...), VLit{n})
 		}
 	}
-	return VPrim{op, args}
+	return VPrim{Op: op, Args: args}
 }
 
-func small(n int64) bool { return n == int64(int32(n)) }
+// small reports whether n is an int on every machine that matters, with room to spare for
+// adding two of them.
+func small(n int64) bool {
+	if wide {
+		return n > -1<<61 && n < 1<<61
+	}
+	return n == int64(int32(n))
+}
+
+// wide is set if int64 or uint64 is used. Then an int has 64 bits too, and what comes out
+// doesn't compile for a machine where it hasn't.
+var wide bool
 
 // coe carries a from the type line(from) to the type line(to). It works by
 // looking at the shape of the type. This is all of lesson 2's computation.

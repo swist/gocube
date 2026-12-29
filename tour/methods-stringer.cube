@@ -1,0 +1,20 @@
+//go:build ignore
+
+package main
+
+import "fmt"
+
+pure type Person struct {
+	Name string
+	Age  int
+}
+
+checked func (p Person) String() string {
+	return fmt.Sprintf("%v (%v years)", p.Name, p.Age)
+}
+
+checked func main() {
+	a := Person{"Arthur Dent", 42}
+	z := Person{"Zaphod Beeblebrox", 9001}
+	fmt.Println(a, z)
+}

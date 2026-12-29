@@ -1,0 +1,15 @@
+//go:build ignore
+
+package main
+
+import "fmt"
+
+checked func split(sum int) (x, y int) {
+	x = sum * 4 / 9
+	y = sum - x
+	return
+}
+
+checked func main() {
+	fmt.Println(split(17))
+}

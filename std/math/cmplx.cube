@@ -1,0 +1,8 @@
+package cmplx
+
+import "math/cmplx"
+
+trusted pure func cmplx.Sqrt(x complex128) complex128
+trusted pure func cmplx.Abs(x complex128) float64
+trusted pure func cmplx.Pow(x, y complex128) complex128
+trusted pure func cmplx.Exp(x complex128) complex128
