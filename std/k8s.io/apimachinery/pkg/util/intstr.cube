@@ -1,0 +1,18 @@
+package intstr
+
+import "k8s.io/apimachinery/pkg/util/intstr"
+
+trusted type intstr.IntOrString struct {
+	Type   intstr.Type
+	IntVal int32
+	StrVal string
+}
+trusted const intstr.Int intstr.Type = 0
+trusted const intstr.String intstr.Type = 1
+trusted pure func intstr.FromInt32(val int32) intstr.IntOrString
+	ensures result.Type == intstr.Int && result.IntVal == val
+trusted pure func intstr.FromInt(val int) intstr.IntOrString
+	requires -2147483648 <= val && val <= 2147483647
+	ensures result.Type == intstr.Int && int(result.IntVal) == val
+trusted pure func intstr.FromString(val string) intstr.IntOrString
+	ensures result.Type == intstr.String && result.StrVal == val

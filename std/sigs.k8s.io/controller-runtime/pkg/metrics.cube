@@ -1,0 +1,13 @@
+package metrics
+
+import (
+	"github.com/prometheus/client_golang/prometheus"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
+)
+
+trusted type metrics.RegistererGatherer interface {
+	prometheus.Registerer
+	...
+}
+trusted var metrics.Registry metrics.RegistererGatherer
+	ensures metrics.Registry != nil

@@ -1,0 +1,55 @@
+package cache
+
+import (
+	"k8s.io/client-go/tools/cache"
+	"time"
+)
+
+trusted type cache.InformerSynced func() bool
+
+// It waits until all of them say true, or until stopCh is closed.
+trusted func cache.WaitForCacheSync(stopCh <-chan struct{}, cacheSyncs ...cache.InformerSynced) bool
+	requires ends(stopCh)
+trusted func cache.SplitMetaNamespaceKey(key string) (namespace, name string, err error)
+trusted func cache.MetaNamespaceKeyFunc(obj any) (string, error)
+trusted func cache.DeletionHandlingMetaNamespaceKeyFunc(obj any) (string, error)
+
+// The funcs get what is in the cache, or a cache.DeletedFinalStateUnknown. What is in an any
+// can't be changed, and the cache needs that.
+trusted type cache.ResourceEventHandlerFuncs struct {
+	AddFunc    func(obj any)
+	UpdateFunc func(oldObj, newObj any)
+	DeleteFunc func(obj any)
+}
+trusted type cache.ResourceEventHandler interface {
+	OnAdd(obj any, isInInitialList bool)
+	OnUpdate(oldObj, newObj any)
+	OnDelete(obj any)
+}
+trusted type cache.SharedInformer interface {
+	AddEventHandler(handler cache.ResourceEventHandler) (cache.ResourceEventHandlerRegistration, error)
+		requires handler != nil
+	AddEventHandlerWithResyncPeriod(handler cache.ResourceEventHandler, resyncPeriod time.Duration) (cache.ResourceEventHandlerRegistration, error)
+		requires handler != nil
+	HasSynced() bool
+	GetStore() cache.Store
+		ensures result != nil
+	...
+}
+trusted type cache.SharedIndexInformer interface {
+	cache.SharedInformer
+	GetIndexer() cache.Indexer
+		ensures result != nil
+	...
+}
+trusted type cache.Store interface {
+	List() []any
+		ensures owns(result)
+	GetByKey(key string) (item any, exists bool, err error)
+		ensures err != nil || !exists || item != nil
+	...
+}
+trusted type cache.Indexer interface {
+	cache.Store
+	...
+}

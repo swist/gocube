@@ -1,0 +1,14 @@
+package retry
+
+import (
+	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/util/retry"
+)
+
+trusted var retry.DefaultRetry wait.Backoff
+trusted var retry.DefaultBackoff wait.Backoff
+// It calls fn again while that gives a conflict, up to backoff.Steps times.
+trusted func retry.RetryOnConflict(backoff wait.Backoff, fn func() error) error
+	requires calls(fn)
+trusted func retry.OnError(backoff wait.Backoff, retriable func(error) bool, fn func() error) error
+	requires calls(fn) && calls(retriable)

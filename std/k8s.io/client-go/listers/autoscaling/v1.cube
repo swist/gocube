@@ -1,0 +1,27 @@
+package v1
+
+// Written by controllers/gen.
+
+import (
+	autoscalingv1 "k8s.io/api/autoscaling/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	v1 "k8s.io/client-go/listers/autoscaling/v1"
+)
+
+// What a lister gives is in the cache, and others read it at the same time.
+trusted type v1.HorizontalPodAutoscalerLister interface {
+	HorizontalPodAutoscalers(namespace string) v1.HorizontalPodAutoscalerNamespaceLister
+		ensures result != nil
+	List(selector labels.Selector) (ret []*autoscalingv1.HorizontalPodAutoscaler, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *autoscalingv1.HorizontalPodAutoscaler) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.HorizontalPodAutoscalerNamespaceLister interface {
+	Get(name string) (*autoscalingv1.HorizontalPodAutoscaler, error)
+		ensures err != nil || frozen(result)
+	List(selector labels.Selector) (ret []*autoscalingv1.HorizontalPodAutoscaler, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *autoscalingv1.HorizontalPodAutoscaler) bool { return x != nil && frozen(x) })
+	...
+}

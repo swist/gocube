@@ -1,0 +1,66 @@
+package v1
+
+import (
+	"k8s.io/apimachinery/pkg/types"
+	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"time"
+)
+
+trusted type v1.Object interface {
+	GetName() string
+		requires reads(self)
+	GetNamespace() string
+		requires reads(self)
+	GetUID() types.UID
+		requires reads(self)
+	GetResourceVersion() string
+		requires reads(self)
+	GetGeneration() int64
+		requires reads(self)
+	// The map still belongs to the object, so this only works if nobody changes that. If you
+	// own the object, use its field.
+	GetLabels() map[string]string
+		requires frozen(self)
+	GetAnnotations() map[string]string
+		requires frozen(self)
+	GetFinalizers() []string
+		requires frozen(self)
+	GetOwnerReferences() []v1.OwnerReference
+		requires frozen(self)
+	SetName(name string)
+		preserves owns(self)
+	SetNamespace(namespace string)
+		preserves owns(self)
+	...
+}
+
+trusted func (m *v1.ObjectMeta) GetName() string
+	requires reads(m)
+	ensures result == m.Name
+trusted func (m *v1.ObjectMeta) GetNamespace() string
+	requires reads(m)
+	ensures result == m.Namespace
+trusted func (m *v1.ObjectMeta) GetUID() types.UID
+	requires reads(m)
+	ensures result == m.UID
+trusted func (m *v1.ObjectMeta) GetResourceVersion() string
+	requires reads(m)
+	ensures result == m.ResourceVersion
+trusted func (m *v1.ObjectMeta) GetGeneration() int64
+	requires reads(m)
+	ensures result == m.Generation
+
+trusted func (t *v1.Time) IsZero() bool
+	requires t == nil || reads(t)
+	ensures t != nil || result
+trusted func v1.Now() v1.Time
+trusted func v1.NewTime(t time.Time) v1.Time
+	ensures result.Time == t
+
+trusted func v1.SetMetaDataLabel(obj *v1.ObjectMeta, label string, value string)
+	preserves owns(obj)
+
+// It returns a copy.
+trusted func v1.GetControllerOf(controllee v1.Object) *v1.OwnerReference
+	requires controllee != nil && reads(controllee)
+	ensures result == nil || owns(result)

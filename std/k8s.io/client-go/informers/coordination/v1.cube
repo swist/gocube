@@ -1,0 +1,29 @@
+package v1
+
+// Written by controllers/gen.
+
+import (
+	v1 "k8s.io/client-go/informers/coordination/v1"
+	listerscoordinationv1 "k8s.io/client-go/listers/coordination/v1"
+	"k8s.io/client-go/tools/cache"
+)
+
+trusted type v1.LeaseInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listerscoordinationv1.LeaseLister
+		ensures result != nil
+}
+
+trusted type v1.TypedLeaseInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listerscoordinationv1.LeaseLister
+		ensures result != nil
+	...
+}
+
+trusted type v1.Interface interface {
+	Leases() v1.TypedLeaseInformer
+		ensures result != nil
+}

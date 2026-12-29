@@ -1,0 +1,37 @@
+//go:build ignore
+
+package main
+
+import (
+	"context"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	listersappsv1 "k8s.io/client-go/listers/apps/v1"
+)
+
+pure type Controller struct {
+	clientset kubernetes.Interface
+	lister    listersappsv1.DeploymentLister
+} requires clientset != nil && lister != nil
+
+checked func (c *Controller) scale(ctx context.Context, namespace, name string, replicas int32) error
+	requires reads(c)
+{
+	d, err := c.lister.Deployments(namespace).Get(name)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if d.Spec.Replicas != nil && *d.Spec.Replicas == replicas {
+		return nil
+	}
+	d = d.DeepCopy()
+	d.Spec.Replicas = &replicas
+	_, err = c.clientset.AppsV1().Deployments(namespace).Update(ctx, d, metav1.UpdateOptions{})
+	return err
+}
+
+checked func main() {}

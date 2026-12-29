@@ -1,0 +1,64 @@
+//go:build ignore
+
+package main
+
+import (
+	"context"
+	"github.com/swist/gocube/controllers/api"
+	"fmt"
+	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
+)
+
+pure type Webhook struct{ MaxReplicas int32 }
+
+checked func (w *Webhook) Default(ctx context.Context, site *api.Website) error
+	preserves owns(site)
+{
+	if site.Spec.Replicas == nil {
+		site.Spec.Replicas = ptr.To[int32](1)
+	}
+	if site.Spec.Image == "" {
+		site.Spec.Image = "nginx:latest"
+	}
+	return nil
+}
+
+checked func (w *Webhook) ValidateCreate(ctx context.Context, site *api.Website) (admission.Warnings, error)
+	requires reads(w) && reads(site)
+{
+	return nil, w.validate(site)
+}
+
+checked func (w *Webhook) ValidateUpdate(ctx context.Context, before, site *api.Website) (admission.Warnings, error)
+	requires reads(w) && reads(before) && reads(site)
+{
+	if before.Spec.Image != site.Spec.Image && site.Spec.Paused {
+		return admission.Warnings{"the website is paused"}, nil
+	}
+	return nil, w.validate(site)
+}
+
+checked func (w *Webhook) ValidateDelete(ctx context.Context, site *api.Website) (admission.Warnings, error)
+	requires reads(w)
+{
+	return nil, nil
+}
+
+checked func (w *Webhook) validate(site *api.Website) error
+	requires reads(w) && reads(site)
+{
+	if site.Spec.Replicas != nil && *site.Spec.Replicas > w.MaxReplicas {
+		return fmt.Errorf("at most %d replicas, not %d", w.MaxReplicas, *site.Spec.Replicas)
+	}
+	return nil
+}
+
+checked func (w *Webhook) SetupWithManager(mgr ctrl.Manager) error
+	requires frozen(w) && mgr != nil
+{
+	return ctrl.NewWebhookManagedBy(mgr, &api.Website{}).WithDefaulter(w).WithValidator(w).Complete()
+}
+
+checked func main() {}

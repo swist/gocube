@@ -1,0 +1,14 @@
+package storage
+
+// Written by controllers/gen.
+
+import (
+	"k8s.io/client-go/informers/storage"
+	"k8s.io/client-go/informers/storage/v1"
+)
+
+trusted type storage.Interface interface {
+	V1() v1.Interface
+		ensures result != nil
+	...
+}

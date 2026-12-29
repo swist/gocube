@@ -91,12 +91,13 @@ func packageName(path string) string {
 // those from std that they use, in the order in which they have to be checked.
 func prepare(files *token.FileSet, file *token.File, decls []*Decl, p *parser, taken map[string]bool) (*Checker, []*Decl) {
 	ck := newChecker()
-	ck.File, ck.Taken = file, taken
+	ck.File, ck.Files, ck.Taken = file, files, taken
 	names := map[string]string{} // of a package that was read, to its path
+	ck.Paths, ck.Dir = names, dirOf(file)
 	var todo []imported
 	add := func(path, name string) string {
 		if old, ok := names[name]; ok && old != path {
-			name += "·" + strconv.Itoa(len(names))
+			name += "ᕀ" + strconv.Itoa(len(names))
 		}
 		if names[name] == "" {
 			names[name] = path
@@ -113,55 +114,65 @@ func prepare(files *token.FileSet, file *token.File, decls []*Decl, p *parser, t
 	}
 	consts := map[string]*constDecl{}
 	var lib []*Decl
-	for len(todo) > 0 {
-		im := todo[0]
-		todo = todo[1:]
-		src, err := library.ReadFile("std/" + im.path + ".cube")
-		if err != nil {
-			continue
-		}
-		f := files.AddFile("std/"+im.path+".cube", -1, len(src))
-		more, q := parseWith(f, src, map[string]*Con{}, func(own string, imports []imported) map[string]string {
-			as := map[string]string{own: im.name}
-			for _, x := range imports {
-				if x.path == im.path {
-					continue
-				}
-				to := ""
-				for name, path := range names { // the name that the user has for it
-					if path == x.path && (to == "" || name < to) {
-						to = name
-					}
-				}
-				if to == "" {
-					to = add(x.path, x.name)
-				}
-				as[x.name] = to
-			}
-			return as
-		})
-		for _, d := range more {
-			if !mine[d.Name] {
-				d.Std = true
-				lib = append(lib, d)
+	mentioned := map[string]bool{} // any name in the file, or in what is known of its packages
+	mentions := func(p *parser) {
+		for _, t := range p.toks {
+			if t.kind == token.IDENT {
+				mentioned[t.lit] = true
 			}
 		}
-		maps.Copy(consts, q.consts)
 	}
+	mentions(p)
+	load := func() {
+		for len(todo) > 0 {
+			im := todo[0]
+			todo = todo[1:]
+			src, err := library.ReadFile("std/" + im.path + ".cube")
+			if err != nil {
+				continue
+			}
+			f := files.AddFile("std/"+im.path+".cube", -1, len(src))
+			more, q := parseWith(f, src, map[string]*Con{}, func(own string, imports []imported) map[string]string {
+				as := map[string]string{own: im.name}
+				for _, x := range imports {
+					if x.path == im.path {
+						continue
+					}
+					to := ""
+					for name, path := range names { // the name that the user has for it
+						if path == x.path && (to == "" || name < to) {
+							to = name
+						}
+					}
+					if to == "" {
+						to = add(x.path, x.name)
+					}
+					as[x.name] = to
+				}
+				return as
+			})
+			for _, d := range more {
+				if !mine[d.Name] {
+					d.Std = true
+					lib = append(lib, d)
+				}
+			}
+			for name, k := range q.consts {
+				if p.consts[name] == nil {
+					consts[name] = k
+				}
+			}
+			mentions(q)
+		}
+	}
+	load()
 	maps.Copy(consts, p.consts)
 	ck.Consts = consts
-	ck.PointerMethods = map[string]bool{}
-	for _, d := range slices.Concat(lib, decls) {
-		if d.Method && len(d.Params) > 0 {
-			if _, ok := d.Params[0].Type.(*Deref); ok {
-				ck.PointerMethods[d.Name[strings.LastIndex(d.Name, ".")+1:]] = true
-			}
-		}
-	}
+	ck.PointerMethods = pointerMethods(map[string]bool{}, slices.Concat(lib, decls))
 
 	// Which are used?
 	used := map[string]bool{".Error": true} // time.Duration, and .Seconds
-	methods := func(d *Decl) { // whatever goes in an interface has to have these
+	methods := func(d *Decl) {              // whatever goes in an interface has to have these
 		if d.Iface != nil {
 			for _, m := range d.Iface.Methods {
 				used["."+m] = true
@@ -170,6 +181,12 @@ func prepare(files *token.FileSet, file *token.File, decls []*Decl, p *parser, t
 	}
 	seen := map[*constDecl]bool{}
 	var look func(toks []tok, from, to int)
+	reach := func(d *Decl) {
+		look(d.toks, d.First, d.Last)
+		for _, name := range d.Iface.embeds() {
+			used[name] = true
+		}
+	}
 	look = func(toks []tok, from, to int) {
 		for i := from; i < to; i++ {
 			t := toks[i]
@@ -192,10 +209,21 @@ func prepare(files *token.FileSet, file *token.File, decls []*Decl, p *parser, t
 		}
 	}
 	for _, d := range decls {
-		look(d.toks, d.First, d.Last)
+		reach(d)
 		methods(d)
 	}
 	var out []*Decl
+	for name, path := range names {
+		if path == errgroupPath {
+			for name, path := range names {
+				if path == "context" {
+					used[name+".WithCancel"] = true
+				}
+			}
+			used[name+".Group"], used[".Wait"] = true, true
+		}
+	}
+	asked := map[string]bool{}
 	for more := true; more; {
 		more = false
 		lib = slices.DeleteFunc(lib, func(d *Decl) bool {
@@ -206,20 +234,71 @@ func prepare(files *token.FileSet, file *token.File, decls []*Decl, p *parser, t
 			}
 			if need {
 				out = append(out, d)
-				look(d.toks, d.First, d.Last)
+				reach(d)
 				methods(d)
 				used[d.Name] = true
 				more = true
 			}
 			return need
 		})
+		if more {
+			continue
+		}
+
+		// Go itself may know the rest.
+		var ask []string
+		for name := range used {
+			pkg, own, ok := strings.Cut(name, ".")
+			if ok && pkg != "" && names[pkg] != "" && names[pkg] != "sync" && !asked[name] && !mine[name] && consts[name] == nil && token.IsExported(own) && !slices.ContainsFunc(out, func(d *Decl) bool { return d.Name == name }) {
+				asked[name] = true
+				ask = append(ask, name)
+			}
+		}
+		if ask != nil {
+			called := func(path, own string) string {
+				to := ""
+				for name, p := range names {
+					if p == path && (to == "" || name < to) {
+						to = name
+					}
+				}
+				if to == "" {
+					to = add(path, own)
+				}
+				return to
+			}
+			got, q := fromGo(files, dirOf(file), names, ask, mentioned, called)
+			load()
+			lib = append(lib, got...)
+			more = len(got) > 0
+			for name, k := range q.consts {
+				consts[name] = k
+				more = more || used[name]
+				if used[name] {
+					seen[k] = true
+					look(k.toks, k.first, k.last)
+				}
+			}
+		}
 	}
-	all := append(out, decls...)
+	all := ck.templates(append(out, decls...))
 	ck.throughPointers(all)
 	ck.growing(all)
 	ck.replacing(all)
 	ck.ending(all)
 	return ck, usedFirst(all, consts)
+}
+
+// pointerMethods adds the names of methods that some type has on its pointer.
+func pointerMethods(to map[string]bool, decls []*Decl) map[string]bool {
+	for _, d := range decls {
+		if d.Method && len(d.Params) > 0 {
+			if _, ok := d.Params[0].Type.(*Deref); ok {
+				to[d.Name[strings.LastIndex(d.Name, ".")+1:]] = true
+			}
+		}
+	}
+	return to
 }
 
 // onlyWide is added to what comes out, if int64 or uint64 is used. The checker took an int

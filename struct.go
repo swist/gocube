@@ -17,6 +17,7 @@ package main
 
 import (
 	"go/token"
+	"slices"
 	"strings"
 )
 
@@ -115,7 +116,28 @@ func (ck *Checker) structure(d *Decl) {
 		in = in.bind(f.Name, eval(c.Env, t))
 	}
 	data.Cons = []*DataCon{con}
+	in.steadyFields(data, len(d.TParams))
 	in.Spec = true
+	needs := conjuncts(d.Requires)
+	for i, r := range needs {
+		name, nilToo := fixes(r)
+		k := slices.Index(data.Names, name)
+		if k < 0 || !in.canFix(in.Locals[len(d.TParams)+k].Type) {
+			continue
+		}
+		if _, ok := con.Fields[k].(TPrim); !ok { // another name for it
+			con.Fields[k] = in.quote(in.Locals[len(d.TParams)+k].Type)
+		}
+		con.Fields[k] = fix(con.Fields[k])
+		in.Locals = slices.Clone(in.Locals)
+		in.Locals[len(d.TParams)+k].Type = eval(in.Env[:len(d.TParams)+k], con.Fields[k])
+		needs[i] = &Known{r.Pos(), VLit{true}, vBool}
+		if !nilToo {
+			x := r.(*Call).Args[0]
+			needs[i] = &Binary{r.Pos(), token.NEQ, x, &Ident{At: r.Pos(), Name: "nil"}}
+		}
+	}
+	d.Requires = needs
 	facts := d.Requires
 	if owning(facts) || data.Mutex != "" {
 		for _, p := range d.TParams {
@@ -130,7 +152,7 @@ func (ck *Checker) structure(d *Decl) {
 			// What is only about the fields themselves always holds. The rest is
 			// about memory, and holds whenever somebody else gets the struct. So does
 			// everything in a struct with a mutex: nobody else can look before Unlock.
-			if owning([]Expr{r}) || data.Mutex != "" || try(func() { in.check(r, vBool) }) != nil {
+			if owning([]Expr{r}) || data.Mutex != "" && !data.steadyOnly(r) || try(func() { in.check(r, vBool) }) != nil {
 				data.Guards = append(data.Guards, r)
 			} else {
 				facts = append(facts, r)

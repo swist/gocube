@@ -1,0 +1,15 @@
+package reconcile
+
+import (
+	"context"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+)
+
+// Several goroutines may call Reconcile at the same time, each for another request. So what
+// a Reconciler has can't change, unless there's a mutex.
+trusted type reconcile.Reconciler interface {
+	Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error)
+}
+trusted type reconcile.Func func(ctx context.Context, req reconcile.Request) (reconcile.Result, error)
+trusted func reconcile.TerminalError(wrapped error) error
+	ensures err != nil

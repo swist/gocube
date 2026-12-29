@@ -1,0 +1,17 @@
+package labels
+
+import (
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/util/validation/field"
+)
+
+trusted type labels.Set map[string]string
+trusted func labels.Everything() labels.Selector
+	ensures result != nil
+trusted func labels.Nothing() labels.Selector
+	ensures result != nil
+trusted func labels.SelectorFromSet(ls labels.Set) labels.Selector
+	requires reads(ls)
+	ensures result != nil
+trusted func labels.Parse(selector string, opts ...field.PathOption) (labels.Selector, error)
+	ensures err != nil || result != nil

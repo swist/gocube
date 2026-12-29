@@ -40,7 +40,7 @@ type Bundle struct {
 
 func newChecker() *Checker {
 	wide = false
-	return &Checker{Vars: map[string]bool{}, Globals: map[string]*Global{"error.Error": errorMethod}, Bundles: map[string]*Bundle{}, Missing: map[token.Pos]string{}, Grows: map[string]bool{}, Viewed: map[Expr]bool{}, InBrackets: map[string]bool{}, Deep: map[string]bool{}, LooksAt: map[param]bool{}, Given: map[token.Pos]token.Pos{}, Replaced: map[string]bool{}, Answers: map[asked][]Fact{}}
+	return &Checker{ForAll: map[string]bool{}, Vars: map[string]bool{}, Globals: map[string]*Global{"error.Error": errorMethod}, Bundles: map[string]*Bundle{}, Missing: map[token.Pos]string{}, Grows: map[string]bool{}, Viewed: map[Expr]bool{}, InBrackets: map[string]bool{}, Deep: map[string]bool{}, LooksAt: map[param]bool{}, Given: map[token.Pos]token.Pos{}, Replaced: map[string]bool{}, Answers: map[asked][]Fact{}}
 }
 
 // ---- Parsing
@@ -245,6 +245,9 @@ func (c Ctx) field(e *Sel) (Term, Value) {
 	}
 	if id, ok := e.X.(*Ident); ok && c.lookup(id.Name) < 0 && c.Globals[id.Name] == nil && !c.Vars[id.Name] {
 		full := id.Name + "." + e.Name
+		if h := c.hint(id.Name, e.Name); h != "" {
+			fail(e.At, "undefined: %s\n    say what you believe about it first. Go knows this much:  %s", full, h)
+		}
 		fail(e.At, "undefined: %s\n    if %s is a Go package, say what you believe about it first, as in  trusted func %s(n int) error  or  trusted type %s", full, id.Name, full, full)
 	}
 	x, ty := c.peek(e.X)
@@ -252,6 +255,9 @@ func (c Ctx) field(e *Sel) (Term, Value) {
 		return c.plainField(e, x, data)
 	}
 	if isPointer(ty) { // p.X means (*p).X
+		if t, ty := c.steadyField(e, eval(c.Env, x), ty.(VPrim).Args[0]); t != nil {
+			return t, ty
+		}
 		x, ty = c.load(e.X, eval(c.Env, x), ty)
 		if data, ok := ty.(VData); ok && data.D.Struct {
 			return c.plainField(e, x, data)

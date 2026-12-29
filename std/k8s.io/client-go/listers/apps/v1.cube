@@ -1,0 +1,91 @@
+package v1
+
+// Written by controllers/gen.
+
+import (
+	appsv1 "k8s.io/api/apps/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	v1 "k8s.io/client-go/listers/apps/v1"
+)
+
+// What a lister gives is in the cache, and others read it at the same time.
+trusted type v1.ControllerRevisionLister interface {
+	ControllerRevisions(namespace string) v1.ControllerRevisionNamespaceLister
+		ensures result != nil
+	List(selector labels.Selector) (ret []*appsv1.ControllerRevision, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *appsv1.ControllerRevision) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.ControllerRevisionNamespaceLister interface {
+	Get(name string) (*appsv1.ControllerRevision, error)
+		ensures err != nil || frozen(result)
+	List(selector labels.Selector) (ret []*appsv1.ControllerRevision, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *appsv1.ControllerRevision) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.DaemonSetLister interface {
+	DaemonSets(namespace string) v1.DaemonSetNamespaceLister
+		ensures result != nil
+	List(selector labels.Selector) (ret []*appsv1.DaemonSet, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *appsv1.DaemonSet) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.DaemonSetNamespaceLister interface {
+	Get(name string) (*appsv1.DaemonSet, error)
+		ensures err != nil || frozen(result)
+	List(selector labels.Selector) (ret []*appsv1.DaemonSet, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *appsv1.DaemonSet) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.DeploymentLister interface {
+	Deployments(namespace string) v1.DeploymentNamespaceLister
+		ensures result != nil
+	List(selector labels.Selector) (ret []*appsv1.Deployment, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *appsv1.Deployment) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.DeploymentNamespaceLister interface {
+	Get(name string) (*appsv1.Deployment, error)
+		ensures err != nil || frozen(result)
+	List(selector labels.Selector) (ret []*appsv1.Deployment, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *appsv1.Deployment) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.ReplicaSetLister interface {
+	List(selector labels.Selector) (ret []*appsv1.ReplicaSet, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *appsv1.ReplicaSet) bool { return x != nil && frozen(x) })
+	ReplicaSets(namespace string) v1.ReplicaSetNamespaceLister
+		ensures result != nil
+	...
+}
+trusted type v1.ReplicaSetNamespaceLister interface {
+	Get(name string) (*appsv1.ReplicaSet, error)
+		ensures err != nil || frozen(result)
+	List(selector labels.Selector) (ret []*appsv1.ReplicaSet, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *appsv1.ReplicaSet) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.StatefulSetLister interface {
+	List(selector labels.Selector) (ret []*appsv1.StatefulSet, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *appsv1.StatefulSet) bool { return x != nil && frozen(x) })
+	StatefulSets(namespace string) v1.StatefulSetNamespaceLister
+		ensures result != nil
+	...
+}
+trusted type v1.StatefulSetNamespaceLister interface {
+	Get(name string) (*appsv1.StatefulSet, error)
+		ensures err != nil || frozen(result)
+	List(selector labels.Selector) (ret []*appsv1.StatefulSet, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *appsv1.StatefulSet) bool { return x != nil && frozen(x) })
+	...
+}

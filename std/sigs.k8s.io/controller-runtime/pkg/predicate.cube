@@ -1,0 +1,40 @@
+package predicate
+
+import (
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+)
+
+trusted type predicate.Predicate interface {
+	Create(e event.CreateEvent) bool
+	Update(e event.UpdateEvent) bool
+	Delete(e event.DeleteEvent) bool
+	Generic(e event.GenericEvent) bool
+}
+
+// A func that is missing says true.
+trusted type predicate.Funcs struct {
+	CreateFunc  func(event.CreateEvent) bool
+	UpdateFunc  func(event.UpdateEvent) bool
+	DeleteFunc  func(event.DeleteEvent) bool
+	GenericFunc func(event.GenericEvent) bool
+}
+trusted type predicate.GenerationChangedPredicate struct {
+}
+trusted type predicate.LabelChangedPredicate struct {
+}
+trusted type predicate.AnnotationChangedPredicate struct {
+}
+trusted type predicate.ResourceVersionChangedPredicate struct {
+}
+trusted func predicate.NewPredicateFuncs(filter func(object client.Object) bool) predicate.Funcs
+	requires filter != nil
+	requires keeps(filter, func(object client.Object) bool { return object != nil && frozen(object) })
+trusted func predicate.And(predicates ...predicate.Predicate) predicate.Predicate
+	ensures result != nil
+trusted func predicate.Or(predicates ...predicate.Predicate) predicate.Predicate
+	ensures result != nil
+trusted func predicate.Not(p predicate.Predicate) predicate.Predicate
+	requires p != nil
+	ensures result != nil

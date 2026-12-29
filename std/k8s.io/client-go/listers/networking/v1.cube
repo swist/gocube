@@ -1,0 +1,67 @@
+package v1
+
+// Written by controllers/gen.
+
+import (
+	networkingv1 "k8s.io/api/networking/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	v1 "k8s.io/client-go/listers/networking/v1"
+)
+
+// What a lister gives is in the cache, and others read it at the same time.
+trusted type v1.IPAddressLister interface {
+	Get(name string) (*networkingv1.IPAddress, error)
+		ensures err != nil || frozen(result)
+	List(selector labels.Selector) (ret []*networkingv1.IPAddress, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *networkingv1.IPAddress) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.IngressClassLister interface {
+	Get(name string) (*networkingv1.IngressClass, error)
+		ensures err != nil || frozen(result)
+	List(selector labels.Selector) (ret []*networkingv1.IngressClass, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *networkingv1.IngressClass) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.IngressLister interface {
+	Ingresses(namespace string) v1.IngressNamespaceLister
+		ensures result != nil
+	List(selector labels.Selector) (ret []*networkingv1.Ingress, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *networkingv1.Ingress) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.IngressNamespaceLister interface {
+	Get(name string) (*networkingv1.Ingress, error)
+		ensures err != nil || frozen(result)
+	List(selector labels.Selector) (ret []*networkingv1.Ingress, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *networkingv1.Ingress) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.NetworkPolicyLister interface {
+	List(selector labels.Selector) (ret []*networkingv1.NetworkPolicy, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *networkingv1.NetworkPolicy) bool { return x != nil && frozen(x) })
+	NetworkPolicies(namespace string) v1.NetworkPolicyNamespaceLister
+		ensures result != nil
+	...
+}
+trusted type v1.NetworkPolicyNamespaceLister interface {
+	Get(name string) (*networkingv1.NetworkPolicy, error)
+		ensures err != nil || frozen(result)
+	List(selector labels.Selector) (ret []*networkingv1.NetworkPolicy, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *networkingv1.NetworkPolicy) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.ServiceCIDRLister interface {
+	Get(name string) (*networkingv1.ServiceCIDR, error)
+		ensures err != nil || frozen(result)
+	List(selector labels.Selector) (ret []*networkingv1.ServiceCIDR, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *networkingv1.ServiceCIDR) bool { return x != nil && frozen(x) })
+	...
+}

@@ -1,0 +1,32 @@
+package unstructured
+
+import (
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+)
+
+trusted type unstructured.Unstructured struct { Object map[string]any }
+trusted func (u *unstructured.Unstructured) SetGroupVersionKind(gvk schema.GroupVersionKind)
+	preserves owns(u)
+trusted func (u *unstructured.Unstructured) GroupVersionKind() schema.GroupVersionKind
+	requires reads(u)
+trusted func (u *unstructured.Unstructured) GetName() string
+	requires reads(u)
+trusted func (u *unstructured.Unstructured) GetNamespace() string
+	requires reads(u)
+trusted func (u *unstructured.Unstructured) SetName(name string)
+	preserves owns(u)
+trusted func (u *unstructured.Unstructured) SetNamespace(namespace string)
+	preserves owns(u)
+trusted func (u *unstructured.Unstructured) DeepCopy() *unstructured.Unstructured
+	requires reads(u)
+	ensures owns(result)
+trusted func unstructured.NestedString(obj map[string]any, fields ...string) (string, bool, error)
+	requires reads(obj)
+trusted func unstructured.NestedInt64(obj map[string]any, fields ...string) (int64, bool, error)
+	requires reads(obj)
+trusted func unstructured.NestedBool(obj map[string]any, fields ...string) (bool, bool, error)
+	requires reads(obj)
+trusted func unstructured.SetNestedField(obj map[string]any, value any, fields ...string) error
+	requires obj != nil
+	preserves owns(obj)

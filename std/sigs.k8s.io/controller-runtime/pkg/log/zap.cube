@@ -1,0 +1,10 @@
+package zap
+
+import (
+	"github.com/go-logr/logr"
+	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+)
+
+trusted type zap.Opts
+trusted func zap.New(opts ...zap.Opts) logr.Logger
+trusted func zap.UseDevMode(enabled bool) zap.Opts

@@ -1,0 +1,42 @@
+//go:build ignore
+
+package main
+
+import (
+	"context"
+
+	"github.com/prometheus/client_golang/prometheus"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
+
+	"github.com/swist/gocube/controllers/api"
+)
+
+pure var failures = prometheus.NewCounterVec(prometheus.CounterOpts{
+	Name: "website_failures_total",
+	Help: "how often a website could not be read",
+}, []string{"namespace"})
+
+checked func init() {
+	metrics.Registry.MustRegister(failures)
+}
+
+pure type Reconciler struct {
+	client.Client
+} requires Client != nil
+
+checked func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error)
+	requires reads(r)
+{
+	var site api.Website
+	if err := r.Get(ctx, req.NamespacedName, &site); err != nil {
+		if client.IgnoreNotFound(err) != nil {
+			failures.WithLabelValues(req.Namespace).Inc()
+		}
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	return ctrl.Result{}, nil
+}
+
+checked func main() {}

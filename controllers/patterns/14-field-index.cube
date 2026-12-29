@@ -1,0 +1,48 @@
+//go:build ignore
+
+package main
+
+import (
+	"context"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+const ownerKey = ".metadata.controller"
+
+pure type Reconciler struct {
+	client.Client
+	Scheme *runtime.Scheme
+} requires Client != nil && Scheme != nil
+
+checked func (r *Reconciler) index(ctx context.Context, mgr ctrl.Manager) error
+	requires reads(r) && mgr != nil
+{
+	return mgr.GetFieldIndexer().IndexField(ctx, &corev1.Pod{}, ownerKey, func(obj client.Object) []string {
+		pod, ok := obj.(*corev1.Pod)
+		if !ok {
+			return nil
+		}
+		owner := metav1.GetControllerOf(pod)
+		if owner == nil || owner.Kind != "Website" {
+			return nil
+		}
+		return []string{owner.Name}
+	})
+}
+
+checked func (r *Reconciler) children(ctx context.Context, key types.NamespacedName) (int, error)
+	requires reads(r)
+{
+	var pods corev1.PodList
+	if err := r.List(ctx, &pods, client.InNamespace(key.Namespace), client.MatchingFields{ownerKey: key.Name}); err != nil {
+		return 0, err
+	}
+	return len(pods.Items), nil
+}
+
+checked func main() {}

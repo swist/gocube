@@ -1,0 +1,58 @@
+package informers
+
+// Written by controllers/gen.
+
+import (
+	"context"
+	"k8s.io/client-go/informers"
+	"k8s.io/client-go/informers/apps"
+	"k8s.io/client-go/informers/autoscaling"
+	"k8s.io/client-go/informers/batch"
+	"k8s.io/client-go/informers/coordination"
+	"k8s.io/client-go/informers/core"
+	"k8s.io/client-go/informers/discovery"
+	"k8s.io/client-go/informers/networking"
+	"k8s.io/client-go/informers/policy"
+	"k8s.io/client-go/informers/rbac"
+	"k8s.io/client-go/informers/storage"
+	"k8s.io/client-go/kubernetes"
+	"time"
+)
+
+// Start gives the goroutines that fill the cache something that says when to stop, and comes
+// back at once.
+trusted type informers.SharedInformerFactory interface {
+	Start(stopCh <-chan struct{})
+		requires ends(stopCh)
+	StartWithContext(ctx context.Context)
+		requires ends(ctx)
+	Shutdown()
+	Apps() apps.Interface
+		ensures result != nil
+	Autoscaling() autoscaling.Interface
+		ensures result != nil
+	Batch() batch.Interface
+		ensures result != nil
+	Coordination() coordination.Interface
+		ensures result != nil
+	Core() core.Interface
+		ensures result != nil
+	Discovery() discovery.Interface
+		ensures result != nil
+	Networking() networking.Interface
+		ensures result != nil
+	Policy() policy.Interface
+		ensures result != nil
+	Rbac() rbac.Interface
+		ensures result != nil
+	Storage() storage.Interface
+		ensures result != nil
+	...
+}
+trusted func informers.NewSharedInformerFactory(client kubernetes.Interface, defaultResync time.Duration) informers.SharedInformerFactory
+	requires client != nil
+	ensures result != nil
+trusted func informers.WithNamespace(namespace string) informers.SharedInformerOption
+trusted func informers.NewSharedInformerFactoryWithOptions(client kubernetes.Interface, defaultResync time.Duration, options ...informers.SharedInformerOption) informers.SharedInformerFactory
+	requires client != nil
+	ensures result != nil

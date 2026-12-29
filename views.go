@@ -35,6 +35,8 @@ type alias struct {
 	path []hop  // from there
 	dead string // why it can't be used any more
 	name string // of the variable
+
+	fixed Value // the type of ptr, if nobody ever writes there
 }
 
 // pointed is a pointer into something.
@@ -66,6 +68,9 @@ func (c Ctx) viewOf(e Expr) (*alias, Value) {
 		p := eval(c.Env, t)
 		if v := c.pointedAt(p); v != nil {
 			return v.view, v.elem
+		}
+		if isFixed(ty) {
+			return &alias{ptr: p, fixed: ty, name: c.show(p)}, ty.(VPrim).Args[0]
 		}
 		i := c.find(p)
 		if i < 0 {
@@ -207,6 +212,9 @@ func (c Ctx) root(at token.Pos, v *alias) (val, ty Value) {
 		}
 		return c.Env[i], c.Locals[i].Type
 	}
+	if v.fixed != nil {
+		return c.readFixed(at, v.ptr, v.fixed), v.fixed.(VPrim).Args[0]
+	}
 	i := c.find(v.ptr)
 	if i < 0 {
 		c.notHeld(at, v.ptr, "that "+v.name+" may be read here")
@@ -305,6 +313,9 @@ func (c Ctx) changed(at token.Pos, val, ty Value, path []hop, new Value) Value {
 // setView puts new where v leads to.
 func (c Ctx) setView(at token.Pos, v *alias, new Value) Ctx {
 	val, ty := c.root(at, v)
+	if v.fixed != nil {
+		c.noFixedWrite(at, v.ptr)
+	}
 	if v.ptr != nil {
 		i := c.owned(&Known{At: at}, v.ptr, ty)
 		c.growsAlong(at, false, v.path)

@@ -1,0 +1,51 @@
+//go:build ignore
+
+package main
+
+import (
+	corev1 "k8s.io/api/core/v1"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/client-go/tools/cache"
+	"k8s.io/client-go/util/workqueue"
+)
+
+pure type Controller struct {
+	queue workqueue.TypedRateLimitingInterface[string]
+} requires queue != nil
+
+checked func (c *Controller) enqueue(obj any)
+	requires reads(c)
+{
+	key, err := cache.MetaNamespaceKeyFunc(obj)
+	if err != nil {
+		utilruntime.HandleError(err)
+		return
+	}
+	c.queue.Add(key)
+}
+
+checked func (c *Controller) register(informer cache.SharedIndexInformer) error
+	requires frozen(c) && informer != nil
+{
+	_, err := informer.AddEventHandler(cache.ResourceEventHandlerFuncs{
+		AddFunc: c.enqueue,
+		UpdateFunc: func(old, new any) {
+			oldPod, ok1 := old.(*corev1.Pod)
+			newPod, ok2 := new.(*corev1.Pod)
+			if !ok1 || !ok2 || oldPod.ResourceVersion == newPod.ResourceVersion {
+				return
+			}
+			c.enqueue(new)
+		},
+		DeleteFunc: func(obj any) {
+			if d, ok := obj.(cache.DeletedFinalStateUnknown); ok {
+				c.queue.Add(d.Key)
+				return
+			}
+			c.enqueue(obj)
+		},
+	})
+	return err
+}
+
+checked func main() {}

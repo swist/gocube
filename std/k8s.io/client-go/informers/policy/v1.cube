@@ -1,0 +1,29 @@
+package v1
+
+// Written by controllers/gen.
+
+import (
+	v1 "k8s.io/client-go/informers/policy/v1"
+	listerspolicyv1 "k8s.io/client-go/listers/policy/v1"
+	"k8s.io/client-go/tools/cache"
+)
+
+trusted type v1.PodDisruptionBudgetInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listerspolicyv1.PodDisruptionBudgetLister
+		ensures result != nil
+}
+
+trusted type v1.TypedPodDisruptionBudgetInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listerspolicyv1.PodDisruptionBudgetLister
+		ensures result != nil
+	...
+}
+
+trusted type v1.Interface interface {
+	PodDisruptionBudgets() v1.TypedPodDisruptionBudgetInformer
+		ensures result != nil
+}

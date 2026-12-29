@@ -1,0 +1,14 @@
+package record
+
+import (
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/record"
+)
+
+trusted type record.EventRecorder interface {
+	Event(object runtime.Object, eventtype, reason, message string)
+		requires object != nil && reads(object)
+	Eventf(object runtime.Object, eventtype, reason, messageFmt string, args ...any)
+		requires object != nil && reads(object)
+	...
+}

@@ -102,7 +102,7 @@ func (ck *Checker) alias(d *Decl) {
 
 // withName gives a type a name of its own, if it's one that can have one.
 func withName(ty Value, name string) Value {
-	if p, ok := ty.(VPrim); ok && p.Op != "*" {
+	if p, ok := ty.(VPrim); ok && !isPointer(p) {
 		p.Name = name
 		return p
 	}

@@ -1,0 +1,6 @@
+package healthz
+
+import "sigs.k8s.io/controller-runtime/pkg/healthz"
+
+trusted var healthz.Ping healthz.Checker
+	ensures healthz.Ping != nil

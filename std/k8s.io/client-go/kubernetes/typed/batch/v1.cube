@@ -1,0 +1,76 @@
+package v1
+
+// Written by controllers/gen.
+
+import (
+	"context"
+	batchv1 "k8s.io/api/batch/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/watch"
+	v1 "k8s.io/client-go/kubernetes/typed/batch/v1"
+)
+
+trusted type v1.CronJobInterface interface {
+	Create(ctx context.Context, cronJob *batchv1.CronJob, opts metav1.CreateOptions) (*batchv1.CronJob, error)
+		requires reads(cronJob)
+		ensures err != nil || owns(result)
+	Delete(ctx context.Context, name string, opts metav1.DeleteOptions) error
+	DeleteCollection(ctx context.Context, opts metav1.DeleteOptions, listOpts metav1.ListOptions) error
+	Get(ctx context.Context, name string, opts metav1.GetOptions) (*batchv1.CronJob, error)
+		ensures err != nil || owns(result)
+	List(ctx context.Context, opts metav1.ListOptions) (*batchv1.CronJobList, error)
+		ensures err != nil || owns(result)
+	Patch(ctx context.Context, name string, pt types.PatchType, data []byte, opts metav1.PatchOptions, subresources ...string) (result *batchv1.CronJob, err error)
+		requires reads(data)
+		ensures err != nil || owns(result)
+	Update(ctx context.Context, cronJob *batchv1.CronJob, opts metav1.UpdateOptions) (*batchv1.CronJob, error)
+		requires reads(cronJob)
+		ensures err != nil || owns(result)
+	UpdateStatus(ctx context.Context, cronJob *batchv1.CronJob, opts metav1.UpdateOptions) (*batchv1.CronJob, error)
+		requires reads(cronJob)
+		ensures err != nil || owns(result)
+	Watch(ctx context.Context, opts metav1.ListOptions) (watch.Interface, error)
+		ensures err != nil || result != nil
+	...
+}
+
+trusted type v1.CronJobsGetter interface {
+	CronJobs(namespace string) v1.CronJobInterface
+		ensures result != nil
+}
+
+trusted type v1.JobInterface interface {
+	Create(ctx context.Context, job *batchv1.Job, opts metav1.CreateOptions) (*batchv1.Job, error)
+		requires reads(job)
+		ensures err != nil || owns(result)
+	Delete(ctx context.Context, name string, opts metav1.DeleteOptions) error
+	DeleteCollection(ctx context.Context, opts metav1.DeleteOptions, listOpts metav1.ListOptions) error
+	Get(ctx context.Context, name string, opts metav1.GetOptions) (*batchv1.Job, error)
+		ensures err != nil || owns(result)
+	List(ctx context.Context, opts metav1.ListOptions) (*batchv1.JobList, error)
+		ensures err != nil || owns(result)
+	Patch(ctx context.Context, name string, pt types.PatchType, data []byte, opts metav1.PatchOptions, subresources ...string) (result *batchv1.Job, err error)
+		requires reads(data)
+		ensures err != nil || owns(result)
+	Update(ctx context.Context, job *batchv1.Job, opts metav1.UpdateOptions) (*batchv1.Job, error)
+		requires reads(job)
+		ensures err != nil || owns(result)
+	UpdateStatus(ctx context.Context, job *batchv1.Job, opts metav1.UpdateOptions) (*batchv1.Job, error)
+		requires reads(job)
+		ensures err != nil || owns(result)
+	Watch(ctx context.Context, opts metav1.ListOptions) (watch.Interface, error)
+		ensures err != nil || result != nil
+	...
+}
+
+trusted type v1.JobsGetter interface {
+	Jobs(namespace string) v1.JobInterface
+		ensures result != nil
+}
+
+trusted type v1.BatchV1Interface interface {
+	v1.CronJobsGetter
+	v1.JobsGetter
+	...
+}

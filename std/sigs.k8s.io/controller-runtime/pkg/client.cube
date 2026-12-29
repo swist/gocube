@@ -1,0 +1,96 @@
+package client
+
+import (
+	"context"
+	"k8s.io/apimachinery/pkg/runtime"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+trusted type client.Object interface {
+	metav1.Object
+	runtime.Object
+}
+trusted type client.ObjectList interface {
+	runtime.Object
+	...
+}
+
+// Everybody may use a client at the same time. Get, List and the others write what the
+// server says to obj, also if they return an error.
+trusted type client.Reader interface {
+	Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error
+		requires obj != nil
+		preserves owns(obj)
+	List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error
+		requires list != nil
+		preserves owns(list)
+}
+trusted type client.Writer interface {
+	Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error
+		requires obj != nil
+		preserves owns(obj)
+	Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error
+		requires obj != nil
+		preserves owns(obj)
+	Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error
+		requires obj != nil && reads(obj)
+	Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error
+		requires obj != nil && patch != nil
+		preserves owns(obj)
+	DeleteAllOf(ctx context.Context, obj client.Object, opts ...client.DeleteAllOfOption) error
+		requires obj != nil && reads(obj)
+	...
+}
+trusted type client.StatusClient interface {
+	Status() client.SubResourceWriter
+		ensures result != nil
+}
+trusted type client.SubResourceWriter interface {
+	Update(ctx context.Context, obj client.Object, opts ...client.SubResourceUpdateOption) error
+		requires obj != nil
+		preserves owns(obj)
+	Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error
+		requires obj != nil && patch != nil
+		preserves owns(obj)
+	...
+}
+trusted type client.Client interface {
+	client.Reader
+	client.Writer
+	client.StatusClient
+	Scheme() *runtime.Scheme
+		ensures result != nil
+	...
+}
+
+trusted pure func client.IgnoreNotFound(err error) error
+	ensures err != nil || result == nil
+	ensures result == nil || result == err
+trusted pure func client.IgnoreAlreadyExists(err error) error
+	ensures err != nil || result == nil
+	ensures result == nil || result == err
+trusted func client.ObjectKeyFromObject(obj client.Object) client.ObjectKey
+	requires obj != nil && reads(obj)
+
+// The patch is what differs from obj, and that is looked at later. So nobody may change obj
+// any more.
+trusted func client.MergeFrom(obj client.Object) client.Patch
+	requires obj != nil && frozen(obj)
+	ensures result != nil
+trusted func client.StrategicMergeFrom(obj client.Object, opts ...client.MergeFromOption) client.Patch
+	requires obj != nil && frozen(obj)
+	ensures result != nil
+trusted var client.Apply client.Patch
+	ensures client.Apply != nil
+trusted var client.Merge client.Patch
+	ensures client.Merge != nil
+
+trusted type client.FieldIndexer interface {
+	IndexField(ctx context.Context, obj client.Object, field string, extractValue client.IndexerFunc) error
+		requires obj != nil && reads(obj) && extractValue != nil
+		requires keeps(extractValue, func(obj client.Object) bool { return obj != nil && frozen(obj) })
+}
+
+// These only make sense for client.Apply.
+trusted var client.ForceOwnership client.PatchOption

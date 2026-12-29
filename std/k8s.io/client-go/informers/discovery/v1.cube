@@ -1,0 +1,29 @@
+package v1
+
+// Written by controllers/gen.
+
+import (
+	v1 "k8s.io/client-go/informers/discovery/v1"
+	listersdiscoveryv1 "k8s.io/client-go/listers/discovery/v1"
+	"k8s.io/client-go/tools/cache"
+)
+
+trusted type v1.EndpointSliceInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersdiscoveryv1.EndpointSliceLister
+		ensures result != nil
+}
+
+trusted type v1.TypedEndpointSliceInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersdiscoveryv1.EndpointSliceLister
+		ensures result != nil
+	...
+}
+
+trusted type v1.Interface interface {
+	EndpointSlices() v1.TypedEndpointSliceInformer
+		ensures result != nil
+}

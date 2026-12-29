@@ -1,0 +1,31 @@
+//go:build ignore
+
+package main
+
+import (
+	"context"
+	"golang.org/x/sync/errgroup"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+pure type Reconciler struct {
+	client.Client
+	Scheme *runtime.Scheme
+} requires Client != nil && Scheme != nil
+
+checked func (r *Reconciler) deleteAll(ctx context.Context, pods []corev1.Pod) error
+	requires reads(r) && reads(pods)
+{
+	g, ctx := errgroup.WithContext(ctx)
+	g.SetLimit(5)
+	for _, pod := range pods {
+		g.Go(func() error {
+			return client.IgnoreNotFound(r.Delete(ctx, &pod))
+		})
+	}
+	return g.Wait()
+}
+
+checked func main() {}

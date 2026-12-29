@@ -22,7 +22,9 @@ package main
 
 import (
 	"go/token"
+	"maps"
 	"slices"
+	"strings"
 )
 
 var mutexType = VPrim{Op: "sync.Mutex"}
@@ -68,6 +70,63 @@ func (c Ctx) share(ptr, ty, unless Value) Ctx {
 	n := len(c.Shared)
 	c.Shared = append(c.Shared[:n:n], share{ptr, ty, unless})
 	return c
+}
+
+// steadyFields finds the fields that everybody may read without the mutex. It's what Go code does:
+// the mutex guards what comes after it. Here a field above it also has to be one that nobody
+// ever writes to once the struct is made, and one that holds no memory of its own.
+func (c Ctx) steadyFields(d *Data, first int) {
+	if d.Mutex == "" {
+		return
+	}
+	for i, n := range d.Names {
+		if n == d.Mutex {
+			break
+		}
+		ty := c.Locals[first+i].Type
+		p, ok := ty.(VPrim)
+		if !ok || c.Touched[n] || lends(ty) || p.Op == "array" || isIface(ty) && !isFixed(ty) && !c.isFree(ifaceName(ty)) {
+			continue
+		}
+		if name, ok := strings.CutPrefix(p.Op, opaque); ok && slices.ContainsFunc(slices.Collect(maps.Values(c.Globals)), func(g *Global) bool {
+			return g.Decl != nil && g.Decl.Method && strings.HasPrefix(g.Decl.Name, name+".") && isPointerTo(g.Decl)
+		}) {
+			continue
+		}
+		d.Steady = append(d.Steady, i)
+	}
+}
+
+func isPointerTo(d *Decl) bool {
+	_, ok := d.Params[0].Type.(*Deref)
+	return ok
+}
+
+// steadyOnly reports whether a condition is only about such fields.
+func (d *Data) steadyOnly(e Expr) bool {
+	for i, n := range d.Names {
+		if !slices.Contains(d.Steady, i) && mentionsIdent(e, n) {
+			return false
+		}
+	}
+	return true
+}
+
+// steadyField reads x.F without the mutex of x, if that's one of those. What it gives is the
+// field of frozenValue(ptr), and whoever has x knows that it's the same, see hold.
+func (c Ctx) steadyField(e *Sel, ptr, elem Value) (Term, Value) {
+	d, ok := elem.(VData)
+	if !ok || !d.D.Struct || d.D.Mutex == "" || !c.Owner || c.Later {
+		return nil, nil
+	}
+	k := d.D.field(e.Name)
+	if !slices.Contains(d.D.Steady, k) || c.find(ptr) >= 0 {
+		return nil, nil
+	}
+	if _, ok := c.isShared(ptr); !ok {
+		return nil, nil
+	}
+	return c.quote(structField(d.D, d.Args, k, frozenValue(ptr))), eval(d.Args, d.D.Cons[0].Fields[k])
 }
 
 func (c Ctx) isShared(ptr Value) (share, bool) {
@@ -151,7 +210,7 @@ func (c Ctx) mutexMethod(e Expr) (name string, at token.Pos, ptr, elem Value) {
 	}
 	c.promote(method)
 	mu, ok := method.X.(*Sel)
-	if !ok || !c.Owner {
+	if !ok || !c.Owner || c.qualified(mu) != nil {
 		return
 	}
 	t, ty := c.infer(mu.X)

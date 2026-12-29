@@ -1,0 +1,97 @@
+package v1
+
+// Written by controllers/gen.
+
+import (
+	v1 "k8s.io/client-go/informers/apps/v1"
+	listersappsv1 "k8s.io/client-go/listers/apps/v1"
+	"k8s.io/client-go/tools/cache"
+)
+
+trusted type v1.ControllerRevisionInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersappsv1.ControllerRevisionLister
+		ensures result != nil
+}
+
+trusted type v1.DaemonSetInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersappsv1.DaemonSetLister
+		ensures result != nil
+}
+
+trusted type v1.DeploymentInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersappsv1.DeploymentLister
+		ensures result != nil
+}
+
+trusted type v1.ReplicaSetInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersappsv1.ReplicaSetLister
+		ensures result != nil
+}
+
+trusted type v1.StatefulSetInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersappsv1.StatefulSetLister
+		ensures result != nil
+}
+
+trusted type v1.TypedControllerRevisionInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersappsv1.ControllerRevisionLister
+		ensures result != nil
+	...
+}
+
+trusted type v1.TypedDaemonSetInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersappsv1.DaemonSetLister
+		ensures result != nil
+	...
+}
+
+trusted type v1.TypedDeploymentInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersappsv1.DeploymentLister
+		ensures result != nil
+	...
+}
+
+trusted type v1.TypedReplicaSetInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersappsv1.ReplicaSetLister
+		ensures result != nil
+	...
+}
+
+trusted type v1.TypedStatefulSetInformer interface {
+	Informer() cache.SharedIndexInformer
+		ensures result != nil
+	Lister() listersappsv1.StatefulSetLister
+		ensures result != nil
+	...
+}
+
+trusted type v1.Interface interface {
+	ControllerRevisions() v1.TypedControllerRevisionInformer
+		ensures result != nil
+	DaemonSets() v1.TypedDaemonSetInformer
+		ensures result != nil
+	Deployments() v1.TypedDeploymentInformer
+		ensures result != nil
+	ReplicaSets() v1.TypedReplicaSetInformer
+		ensures result != nil
+	StatefulSets() v1.TypedStatefulSetInformer
+		ensures result != nil
+}

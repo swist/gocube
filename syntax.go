@@ -187,6 +187,8 @@ type (
 		Name *Ident
 		Type Expr
 		As   *Assign // see mutexVar
+
+		ErrGroup bool // see errgroup.go
 	}
 	Assert struct { // assert x > 0, which is erased
 		At token.Pos
@@ -263,6 +265,7 @@ type Decl struct {
 	Params  []Param
 	Result  Expr    // nil for a checked func without one, or with several
 	Results []Param // of a checked func
+	Shared  bool    // trusted type T shared: it sees to it itself that several goroutines can use it
 	Method  bool    // the first of Params is the receiver, and Name is Type.Method
 	Sort    string  // func, type or var, for something trusted
 	Pure    bool    // for a trusted func: it always gives the same answer
@@ -277,9 +280,14 @@ type Decl struct {
 
 	Fields []Field // of a bundle or a value, see bundle.go
 
-	toks []tok // of its file, which First and the like are about
-	Std  bool  // it's from std, see std.go
-	X    Expr  // the value of a variable, see vars.go
+	toks  []tok // of its file, which First and the like are about
+	Std   bool  // it's from std, see std.go
+	Alias bool  // trusted type A = B
+	Whole bool  // a trusted struct that has no other fields
+
+	Stop     int  // one past the end of an interface, where Last is only about its name
+	Template bool // it's a trusted type with parameters, or a method of one, see templates.go
+	X        Expr // the value of a variable, see vars.go
 
 	Changes bool // it's a variable that funcs write to, see globals.go
 
@@ -318,7 +326,8 @@ type parser struct {
 	unnamed map[string]*Decl // structs without a name
 	elem    bool             // in the T of []T(x), which isn't T(x)
 
-	anyValue bool // any is an interface here, see interfaces.go
+	generic  map[string]string // the [T comparable] of each trusted type
+	anyValue bool              // any is an interface here, see interfaces.go
 }
 
 type Error struct {
@@ -421,7 +430,7 @@ func parseWith(file *token.File, src []byte, cons map[string]*Con, rename func(s
 				start := p.i
 				decls = append(decls, p.interfaceDecl(d)...)
 				if strings.Contains(d.Name, ".") {
-					p.checkInterface(from, start)
+					p.checkInterface(from, start, d.Iface.Open)
 				}
 				continue
 			}
@@ -1655,7 +1664,7 @@ func (p *parser) vars(at token.Pos) (out []Stmt) {
 		}
 		if !p.got(token.ASSIGN) {
 			for _, id := range ids {
-				out = append(out, &Var{at, id, typ, nil})
+				out = append(out, &Var{at, id, typ, nil, false})
 			}
 			return
 		}

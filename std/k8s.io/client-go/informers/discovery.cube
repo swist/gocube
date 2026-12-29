@@ -1,0 +1,14 @@
+package discovery
+
+// Written by controllers/gen.
+
+import (
+	"k8s.io/client-go/informers/discovery"
+	"k8s.io/client-go/informers/discovery/v1"
+)
+
+trusted type discovery.Interface interface {
+	V1() v1.Interface
+		ensures result != nil
+	...
+}

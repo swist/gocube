@@ -1,0 +1,9 @@
+package cacheapi
+
+import (
+	"sigs.k8s.io/controller-runtime/pkg/cache/cacheapi"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+trusted type cacheapi.Object = client.Object
+trusted type cacheapi.FieldIndexer = client.FieldIndexer

@@ -1,0 +1,67 @@
+package v1
+
+// Written by controllers/gen.
+
+import (
+	storagev1 "k8s.io/api/storage/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	v1 "k8s.io/client-go/listers/storage/v1"
+)
+
+// What a lister gives is in the cache, and others read it at the same time.
+trusted type v1.CSIDriverLister interface {
+	Get(name string) (*storagev1.CSIDriver, error)
+		ensures err != nil || frozen(result)
+	List(selector labels.Selector) (ret []*storagev1.CSIDriver, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *storagev1.CSIDriver) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.CSINodeLister interface {
+	Get(name string) (*storagev1.CSINode, error)
+		ensures err != nil || frozen(result)
+	List(selector labels.Selector) (ret []*storagev1.CSINode, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *storagev1.CSINode) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.CSIStorageCapacityLister interface {
+	CSIStorageCapacities(namespace string) v1.CSIStorageCapacityNamespaceLister
+		ensures result != nil
+	List(selector labels.Selector) (ret []*storagev1.CSIStorageCapacity, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *storagev1.CSIStorageCapacity) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.CSIStorageCapacityNamespaceLister interface {
+	Get(name string) (*storagev1.CSIStorageCapacity, error)
+		ensures err != nil || frozen(result)
+	List(selector labels.Selector) (ret []*storagev1.CSIStorageCapacity, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *storagev1.CSIStorageCapacity) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.StorageClassLister interface {
+	Get(name string) (*storagev1.StorageClass, error)
+		ensures err != nil || frozen(result)
+	List(selector labels.Selector) (ret []*storagev1.StorageClass, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *storagev1.StorageClass) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.VolumeAttachmentLister interface {
+	Get(name string) (*storagev1.VolumeAttachment, error)
+		ensures err != nil || frozen(result)
+	List(selector labels.Selector) (ret []*storagev1.VolumeAttachment, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *storagev1.VolumeAttachment) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.VolumeAttributesClassLister interface {
+	Get(name string) (*storagev1.VolumeAttributesClass, error)
+		ensures err != nil || frozen(result)
+	List(selector labels.Selector) (ret []*storagev1.VolumeAttributesClass, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *storagev1.VolumeAttributesClass) bool { return x != nil && frozen(x) })
+	...
+}

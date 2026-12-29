@@ -1,0 +1,21 @@
+package handler
+
+import (
+	"context"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+)
+
+trusted type handler.EventHandler interface {
+	...
+}
+trusted type handler.EnqueueRequestForObject struct {
+}
+
+// obj comes from the cache, which others read too.
+trusted func handler.EnqueueRequestsFromMapFunc(fn handler.MapFunc) handler.EventHandler
+	requires fn != nil
+	requires keeps(fn, func(ctx context.Context, obj client.Object) bool { return obj != nil && frozen(obj) })
+	ensures result != nil
+trusted type handler.MapFunc = func(ctx context.Context, obj client.Object) []reconcile.Request

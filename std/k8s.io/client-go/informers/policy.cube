@@ -1,0 +1,14 @@
+package policy
+
+// Written by controllers/gen.
+
+import (
+	"k8s.io/client-go/informers/policy"
+	"k8s.io/client-go/informers/policy/v1"
+)
+
+trusted type policy.Interface interface {
+	V1() v1.Interface
+		ensures result != nil
+	...
+}

@@ -1,0 +1,59 @@
+package v1
+
+// Written by controllers/gen.
+
+import (
+	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	v1 "k8s.io/client-go/listers/rbac/v1"
+)
+
+// What a lister gives is in the cache, and others read it at the same time.
+trusted type v1.ClusterRoleBindingLister interface {
+	Get(name string) (*rbacv1.ClusterRoleBinding, error)
+		ensures err != nil || frozen(result)
+	List(selector labels.Selector) (ret []*rbacv1.ClusterRoleBinding, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *rbacv1.ClusterRoleBinding) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.ClusterRoleLister interface {
+	Get(name string) (*rbacv1.ClusterRole, error)
+		ensures err != nil || frozen(result)
+	List(selector labels.Selector) (ret []*rbacv1.ClusterRole, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *rbacv1.ClusterRole) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.RoleBindingLister interface {
+	List(selector labels.Selector) (ret []*rbacv1.RoleBinding, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *rbacv1.RoleBinding) bool { return x != nil && frozen(x) })
+	RoleBindings(namespace string) v1.RoleBindingNamespaceLister
+		ensures result != nil
+	...
+}
+trusted type v1.RoleBindingNamespaceLister interface {
+	Get(name string) (*rbacv1.RoleBinding, error)
+		ensures err != nil || frozen(result)
+	List(selector labels.Selector) (ret []*rbacv1.RoleBinding, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *rbacv1.RoleBinding) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.RoleLister interface {
+	List(selector labels.Selector) (ret []*rbacv1.Role, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *rbacv1.Role) bool { return x != nil && frozen(x) })
+	Roles(namespace string) v1.RoleNamespaceLister
+		ensures result != nil
+	...
+}
+trusted type v1.RoleNamespaceLister interface {
+	Get(name string) (*rbacv1.Role, error)
+		ensures err != nil || frozen(result)
+	List(selector labels.Selector) (ret []*rbacv1.Role, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *rbacv1.Role) bool { return x != nil && frozen(x) })
+	...
+}

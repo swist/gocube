@@ -1,0 +1,46 @@
+package workqueue
+
+import (
+	"k8s.io/client-go/util/workqueue"
+	"time"
+)
+
+// Many goroutines may use a queue at the same time. Get waits until there is something, or
+// until somebody calls ShutDown. That somebody does isn't checked: see the ends(result) below.
+trusted type workqueue.TypedInterface[T comparable] interface {
+	Add(item T)
+	Len() int
+		ensures 0 <= result
+	Get() (item T, shutdown bool)
+		ensures shutdown || !ended(self)
+	Done(item T)
+	ShutDown()
+	ShutDownWithDrain()
+	ShuttingDown() bool
+}
+trusted type workqueue.TypedDelayingInterface[T comparable] interface {
+	workqueue.TypedInterface[T]
+	AddAfter(item T, duration time.Duration)
+}
+trusted type workqueue.TypedRateLimitingInterface[T comparable] interface {
+	workqueue.TypedDelayingInterface[T]
+	AddRateLimited(item T)
+	Forget(item T)
+	NumRequeues(item T) int
+		ensures 0 <= result
+}
+trusted type workqueue.TypedRateLimiter[T comparable] interface {
+	When(item T) time.Duration
+	Forget(item T)
+	NumRequeues(item T) int
+		ensures 0 <= result
+}
+trusted func workqueue.DefaultTypedControllerRateLimiter[T comparable]() workqueue.TypedRateLimiter[T]
+	ensures result != nil
+trusted func workqueue.NewTypedRateLimitingQueue[T comparable](rateLimiter workqueue.TypedRateLimiter[T]) workqueue.TypedRateLimitingInterface[T]
+	requires rateLimiter != nil
+	ensures result != nil && ends(result)
+trusted func workqueue.NewTypedItemExponentialFailureRateLimiter[T comparable](baseDelay time.Duration, maxDelay time.Duration) workqueue.TypedRateLimiter[T]
+	ensures result != nil
+trusted func workqueue.NewTypedItemFastSlowRateLimiter[T comparable](fastDelay, slowDelay time.Duration, maxFastAttempts int) workqueue.TypedRateLimiter[T]
+	ensures result != nil

@@ -143,7 +143,7 @@ func TestRealGoReject(t *testing.T) {
 	for name, c := range map[string]struct{ src, want string }{
 		// Trusted declarations
 		"asked twice":        {`checked func F(ctx context.Context) error ensures err != nil { if ctx.Err() != nil { return ctx.Err() }; return errFull }`, "can't prove"},
-		"not trusted":        {`checked func F() { errors.Join(errFull) }`, "errors"},
+		"not trusted":        {`checked func F() { fmt.Appendln(nil, errFull) }`, "undefined: fmt.Appendln"},
 		"wrong signature":    {`trusted func errors.Unwrap(err error) int; checked func F() { }`, "errors.Unwrap"},
 		"other way around":   {`checked func F(err error) ensures err == errFull { if !errors.Is(err, errFull) { return }; }`, "can't"},
 		"error text of nil":  {`checked func F(err error) string { return err.Error() }`, "isn't nil"},

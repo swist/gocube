@@ -1,0 +1,8 @@
+package equality
+
+import (
+	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/conversion"
+)
+
+trusted var equality.Semantic conversion.Equalities

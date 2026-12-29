@@ -1,0 +1,43 @@
+package v1
+
+// Written by controllers/gen.
+
+import (
+	batchv1 "k8s.io/api/batch/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	v1 "k8s.io/client-go/listers/batch/v1"
+)
+
+// What a lister gives is in the cache, and others read it at the same time.
+trusted type v1.CronJobLister interface {
+	CronJobs(namespace string) v1.CronJobNamespaceLister
+		ensures result != nil
+	List(selector labels.Selector) (ret []*batchv1.CronJob, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *batchv1.CronJob) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.CronJobNamespaceLister interface {
+	Get(name string) (*batchv1.CronJob, error)
+		ensures err != nil || frozen(result)
+	List(selector labels.Selector) (ret []*batchv1.CronJob, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *batchv1.CronJob) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.JobLister interface {
+	Jobs(namespace string) v1.JobNamespaceLister
+		ensures result != nil
+	List(selector labels.Selector) (ret []*batchv1.Job, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *batchv1.Job) bool { return x != nil && frozen(x) })
+	...
+}
+trusted type v1.JobNamespaceLister interface {
+	Get(name string) (*batchv1.Job, error)
+		ensures err != nil || frozen(result)
+	List(selector labels.Selector) (ret []*batchv1.Job, err error)
+		requires selector != nil
+		ensures err != nil || every(ret, func(i int, x *batchv1.Job) bool { return x != nil && frozen(x) })
+	...
+}

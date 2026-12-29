@@ -126,7 +126,7 @@ func (p *parser) selectStmt() Stmt {
 		}
 		p.want(token.COLON)
 		for t := p.peek().kind; t != token.CASE && t != token.DEFAULT && t != token.RBRACE; t = p.peek().kind {
-			k.Body.List = append(k.Body.List, p.stmt())
+			k.Body.List = flat(k.Body.List, p.stmt())
 			if !p.got(token.SEMICOLON) {
 				break
 			}
@@ -218,7 +218,7 @@ func (c Ctx) carries(at token.Pos, ty Value) []Expr {
 	}
 	switch t := ty.(type) {
 	case VPrim:
-		if t.Op == "*" && hasMutex(t.Args[0]) {
+		if isPointer(t) && hasMutex(t.Args[0]) {
 			return about("shared")
 		} else if t.Op == "*" {
 			return about("owns")

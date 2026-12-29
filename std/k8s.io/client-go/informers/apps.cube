@@ -1,0 +1,14 @@
+package apps
+
+// Written by controllers/gen.
+
+import (
+	"k8s.io/client-go/informers/apps"
+	"k8s.io/client-go/informers/apps/v1"
+)
+
+trusted type apps.Interface interface {
+	V1() v1.Interface
+		ensures result != nil
+	...
+}

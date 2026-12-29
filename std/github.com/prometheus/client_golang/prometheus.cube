@@ -1,0 +1,56 @@
+package prometheus
+
+import "github.com/prometheus/client_golang/prometheus"
+
+// All of these can be used by many goroutines. WithLabelValues panics if there aren't as many
+// values as there are labels, and MustRegister panics if something is registered twice. That
+// isn't checked.
+trusted type prometheus.Counter interface {
+	Inc()
+	Add(v float64)
+		requires 0 <= v
+	...
+}
+trusted type prometheus.Gauge interface {
+	Set(v float64)
+	Inc()
+	Dec()
+	Add(v float64)
+	Sub(v float64)
+	...
+}
+trusted type prometheus.Observer interface { Observe(v float64) }
+trusted type prometheus.Histogram interface {
+	Observe(v float64)
+	...
+}
+trusted type prometheus.Registerer interface {
+	Register(c prometheus.Collector) error
+		requires c != nil
+	MustRegister(cs ...prometheus.Collector)
+	Unregister(c prometheus.Collector) bool
+		requires c != nil
+}
+trusted type prometheus.CounterVec shared
+trusted type prometheus.GaugeVec shared
+trusted type prometheus.HistogramVec shared
+trusted func prometheus.NewCounter(opts prometheus.CounterOpts) prometheus.Counter
+	ensures result != nil
+trusted func prometheus.NewGauge(opts prometheus.GaugeOpts) prometheus.Gauge
+	ensures result != nil
+trusted func prometheus.NewHistogram(opts prometheus.HistogramOpts) prometheus.Histogram
+	ensures result != nil
+trusted func prometheus.NewCounterVec(opts prometheus.CounterOpts, labelNames []string) *prometheus.CounterVec
+	ensures result != nil
+trusted func prometheus.NewGaugeVec(opts prometheus.GaugeOpts, labelNames []string) *prometheus.GaugeVec
+	ensures result != nil
+trusted func prometheus.NewHistogramVec(opts prometheus.HistogramOpts, labelNames []string) *prometheus.HistogramVec
+	ensures result != nil
+trusted func (v *prometheus.CounterVec) WithLabelValues(lvs ...string) prometheus.Counter
+	ensures result != nil
+trusted func (v *prometheus.GaugeVec) WithLabelValues(lvs ...string) prometheus.Gauge
+	ensures result != nil
+trusted func (v *prometheus.HistogramVec) WithLabelValues(lvs ...string) prometheus.Observer
+	ensures result != nil
+trusted func (v *prometheus.CounterVec) DeleteLabelValues(lvs ...string) bool
+trusted func (v *prometheus.GaugeVec) DeleteLabelValues(lvs ...string) bool

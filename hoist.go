@@ -38,7 +38,7 @@ func (c Ctx) hoists(e Expr) bool {
 	case *Recv, *TypeAssert:
 		return true
 	case *FuncLit, *Routine:
-		return !c.pureLit(e)
+		return !c.pureLit(e) || c.Promised[asLit(e)] != nil
 	case *Not:
 		return any(e.X)
 	case *Unary:
@@ -188,7 +188,9 @@ func (c Ctx) hoist(e Expr, top bool, then func(Ctx, Expr) Term) Term {
 		})
 	case *Call:
 		if s, ok := e.Fn.(*Sel); ok && c.hoists(s.X) {
+			first := c.First
 			return c.hoist(s.X, false, func(c Ctx, x Expr) Term {
+				c.First = first // what is in front of the dot runs before the call anyway
 				return c.hoist(&Call{&Sel{x, s.At, s.Name}, e.Args, e.Bracket, e.End, e.Spread}, top, then)
 			})
 		}
@@ -242,6 +244,15 @@ func (c Ctx) hoistArgs(e *Call, then func(Ctx, []Expr) Term) Term {
 		if k := i + len(args) - len(es); g != nil && !e.Spread && k >= 0 && k < len(args) {
 			if lit, _ := c.calledArg(g, args, k); lit != nil {
 				stay[i], es[i] = es[i], &Num{es[i].Pos(), 0}
+			} else if says := keepsOf(g.Decl, g.param(args, k)); says != nil && !isNil(es[i]) {
+				lit := c.litOf(es[i])
+				if lit == nil {
+					fail(es[i].Pos(), "%s says which arguments this func can rely on, so write a func right here, or the name of a checked one", shortName(g.Decl.Name))
+				}
+				if c.Promised == nil {
+					c.Promised = map[*FuncLit]*FuncLit{}
+				}
+				es[i], c.Promised[lit] = lit, says.Args[1].(*FuncLit)
 			}
 		}
 	}
@@ -280,9 +291,11 @@ func (c Ctx) isFixed(e Expr) bool {
 	if _, ok := c.isConst(e); ok {
 		return true
 	}
-	switch e.(type) {
+	switch e := e.(type) {
 	case *Known:
 		return true
+	case *StructLit:
+		return !slices.ContainsFunc(e.Values, func(x Expr) bool { return !c.isFixed(x) })
 	}
 	return isIdent(e, "nil")
 }

@@ -1,0 +1,38 @@
+//go:build ignore
+
+package main
+
+import (
+	"context"
+	"github.com/swist/gocube/controllers/api"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
+)
+
+pure type Reconciler struct {
+	client.Client
+	Scheme *runtime.Scheme
+} requires Client != nil && Scheme != nil
+
+checked func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error)
+	requires reads(r)
+{
+	logger := log.FromContext(ctx).WithValues("website", req.NamespacedName)
+	site := &api.Website{}
+	err := r.Get(ctx, req.NamespacedName, site)
+	if apierrors.IsNotFound(err) {
+		logger.Info("gone")
+		return ctrl.Result{}, nil
+	}
+	if err != nil {
+		logger.Error(err, "unable to fetch")
+		return ctrl.Result{}, err
+	}
+	logger.V(1).Info("reconciling", "image", site.Spec.Image, "hosts", len(site.Spec.Hosts))
+	return ctrl.Result{}, nil
+}
+
+checked func main() {}

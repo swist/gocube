@@ -1,0 +1,14 @@
+package rbac
+
+// Written by controllers/gen.
+
+import (
+	"k8s.io/client-go/informers/rbac"
+	"k8s.io/client-go/informers/rbac/v1"
+)
+
+trusted type rbac.Interface interface {
+	V1() v1.Interface
+		ensures result != nil
+	...
+}

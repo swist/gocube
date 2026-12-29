@@ -1,0 +1,36 @@
+package controllerutil
+
+import (
+	"context"
+	"k8s.io/apimachinery/pkg/runtime"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+)
+
+trusted func controllerutil.ContainsFinalizer(o client.Object, finalizer string) bool
+	requires o != nil && reads(o)
+trusted func controllerutil.AddFinalizer(o client.Object, finalizer string) (finalizersUpdated bool)
+	requires o != nil
+	preserves owns(o)
+trusted func controllerutil.RemoveFinalizer(o client.Object, finalizer string) (finalizersUpdated bool)
+	requires o != nil
+	preserves owns(o)
+trusted func controllerutil.SetControllerReference(owner, controlled metav1.Object, scheme *runtime.Scheme, opts ...controllerutil.OwnerReferenceOption) error
+	requires owner != nil && controlled != nil && scheme != nil
+	requires reads(owner)
+	preserves owns(controlled)
+trusted func controllerutil.SetOwnerReference(owner, object metav1.Object, scheme *runtime.Scheme, opts ...controllerutil.OwnerReferenceOption) error
+	requires owner != nil && object != nil && scheme != nil
+	requires reads(owner)
+	preserves owns(object)
+
+// They call f at most once.
+trusted func controllerutil.CreateOrUpdate(ctx context.Context, c client.Client, obj client.Object, f controllerutil.MutateFn) (controllerutil.OperationResult, error)
+	requires c != nil && obj != nil
+	requires calls(f, owns(obj))
+	preserves owns(obj)
+trusted func controllerutil.CreateOrPatch(ctx context.Context, c client.Client, obj client.Object, f controllerutil.MutateFn) (controllerutil.OperationResult, error)
+	requires c != nil && obj != nil
+	requires calls(f, owns(obj))
+	preserves owns(obj)

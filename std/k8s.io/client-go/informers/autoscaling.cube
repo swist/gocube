@@ -1,0 +1,17 @@
+package autoscaling
+
+// Written by controllers/gen.
+
+import (
+	"k8s.io/client-go/informers/autoscaling"
+	"k8s.io/client-go/informers/autoscaling/v1"
+	"k8s.io/client-go/informers/autoscaling/v2"
+)
+
+trusted type autoscaling.Interface interface {
+	V1() v1.Interface
+		ensures result != nil
+	V2() v2.Interface
+		ensures result != nil
+	...
+}

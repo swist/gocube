@@ -1,0 +1,128 @@
+//go:build ignore
+
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"sync"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/client-go/informers"
+	"k8s.io/client-go/kubernetes"
+	listerscorev1 "k8s.io/client-go/listers/core/v1"
+	"k8s.io/client-go/tools/cache"
+	"k8s.io/client-go/util/workqueue"
+	ctrl "sigs.k8s.io/controller-runtime"
+)
+
+pure type Controller struct {
+	lister listerscorev1.ConfigMapLister
+	synced cache.InformerSynced
+	queue  workqueue.TypedRateLimitingInterface[string]
+} requires lister != nil && synced != nil && queue != nil
+
+checked func NewController(factory informers.SharedInformerFactory) (*Controller, error)
+	requires factory != nil
+	ensures err != nil || owns(result)
+{
+	maps := factory.Core().V1().ConfigMaps()
+	queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]())
+	enqueue := func(obj any) {
+		key, err := cache.MetaNamespaceKeyFunc(obj)
+		if err != nil {
+			utilruntime.HandleError(err)
+			return
+		}
+		queue.Add(key)
+	}
+	_, err := maps.Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
+		AddFunc:    enqueue,
+		UpdateFunc: func(_, obj any) { enqueue(obj) },
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &Controller{lister: maps.Lister(), synced: maps.Informer().HasSynced, queue: queue}, nil
+}
+
+checked func (c *Controller) Run(ctx context.Context, workers int) error
+	requires frozen(c) && ends(ctx)
+{
+	defer c.queue.ShutDown()
+	if !cache.WaitForCacheSync(ctx.Done(), c.synced) {
+		return fmt.Errorf("the cache didn't fill")
+	}
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for c.next(ctx) until ended(c.queue) {
+			}
+		})
+	}
+	<-ctx.Done()
+	c.queue.ShutDown()
+	wg.Wait()
+	return nil
+}
+
+checked func (c *Controller) next(ctx context.Context) bool
+	requires reads(c)
+	ensures !result || !ended(c.queue)
+{
+	key, shutdown := c.queue.Get()
+	if shutdown {
+		return false
+	}
+	defer c.queue.Done(key)
+	if err := c.sync(ctx, key); err != nil {
+		utilruntime.HandleError(fmt.Errorf("%s: %w", key, err))
+		c.queue.AddRateLimited(key)
+		return true
+	}
+	c.queue.Forget(key)
+	return true
+}
+
+checked func (c *Controller) sync(ctx context.Context, key string) error
+	requires reads(c)
+{
+	namespace, name, err := cache.SplitMetaNamespaceKey(key)
+	if err != nil {
+		return nil
+	}
+	var config *corev1.ConfigMap
+	config, err = c.lister.ConfigMaps(namespace).Get(name)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Println(config.Name, len(config.Data))
+	return nil
+}
+
+checked func main() {
+	ctx := ctrl.SetupSignalHandler()
+	clientset, err := kubernetes.NewForConfig(ctrl.GetConfigOrDie())
+	if err != nil {
+		fmt.Println(err)
+		os.Exit(1)
+	}
+	factory := informers.NewSharedInformerFactory(clientset, 30*time.Second)
+	c, err := NewController(factory)
+	if err != nil {
+		fmt.Println(err)
+		os.Exit(1)
+	}
+	factory.Start(ctx.Done())
+	if err := c.Run(ctx, 2); err != nil {
+		fmt.Println(err)
+		os.Exit(1)
+	}
+}

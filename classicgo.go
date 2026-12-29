@@ -35,6 +35,7 @@ func (ck *Checker) classicGo(d *Decl) {
 		return
 	}
 	d.Classic = true
+	ck.errGroups(d)
 	k := &classic{}
 	lists := []*[]Stmt{&d.Body.List}
 	visit(d.Body, func(n any) {

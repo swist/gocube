@@ -18,3 +18,9 @@ trusted func errors.As[T any](err error, target *T) bool
 	preserves owns(target)
 	ensures result || *target == old(*target)
 	ensures !result || err != nil
+
+// Those that are nil are left out.
+trusted func errors.Join(errs ...error) error
+	requires reads(errs)
+	ensures err == nil || len(errs) > 0
+	ensures err != nil || every(errs, func(i int, e error) bool { return e == nil })

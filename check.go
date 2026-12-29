@@ -59,6 +59,11 @@ var builtin = map[string]bool{
 type Checker struct {
 	File           *token.File // for messages that mention another line
 	Globals        map[string]*Global
+	Templates      map[string]*template
+	ForAll         map[string]bool   // trusted types that anybody may use at any time
+	Paths          map[string]string // what each package in the file is, see gotypes.go
+	Dir            string            // where the go command has to run
+	Files          *token.FileSet
 	Bundles        map[string]*Bundle
 	Build          bool                    // Build is used in code that is kept
 	Missing        map[token.Pos]string    // type arguments that were left out, see infer.go
@@ -79,6 +84,7 @@ type Checker struct {
 	Axioms         []Fact                  // what is trusted about variables, see trusted.go
 	Grows          map[string]bool         // the names of fields that are appended to, or that hold a map that is written to
 	Replaced       map[string]bool         // the names of fields that are assigned to
+	Touched        map[string]bool         // and of those where a part is, or that something points to
 	Answers        map[asked][]Fact        // what was proved or not before
 	Logs           map[string]*funcLog     // who waits for what, see hangs.go
 	Enders         map[string]bool         // the trusted types whose values may end, see cancel.go
@@ -87,20 +93,21 @@ type Checker struct {
 
 	// For interfaces, see interfaces.go.
 	Ifaces    map[string]*Iface
-	Roomy     map[string]bool      // channels that surely have room for all, see classicgo.go
-	Methods   map[Stmt][]Stmt      // what goes before a statement with x.M in it
-	Lists     [][][]given          // see newList
-	Embeds    bool                 // some struct has an embedded field
-	InIfaces  []Value              // the types of what is in some interface
-	AskedFor  []Value              // the interfaces that one is asked for, as in x.(Stringer)
-	AskedAt   map[string]token.Pos // and where
-	Fulfilled map[string]bool      // which types keep the contracts of which interfaces
-	Printed   token.Pos            // where an interface is printed
-	Compares  token.Pos            // where two interfaces are compared
-	Vars      map[string]bool      // the variables that never change, see vars.go
-	Frozen    []cell               // and what they point to
-	Changing  []global             // the variables that do change, see globals.go
-	Everybody []share              // and those that everybody may lock
+	Roomy     map[string]bool       // channels that surely have room for all, see classicgo.go
+	Promised  map[*FuncLit]*FuncLit // see keepsOf
+	Methods   map[Stmt][]Stmt       // what goes before a statement with x.M in it
+	Lists     [][][]given           // see newList
+	Embeds    bool                  // some struct has an embedded field
+	InIfaces  []Value               // the types of what is in some interface
+	AskedFor  []Value               // the interfaces that one is asked for, as in x.(Stringer)
+	AskedAt   map[string]token.Pos  // and where
+	Fulfilled map[string]bool       // which types keep the contracts of which interfaces
+	Printed   token.Pos             // where an interface is printed
+	Compares  token.Pos             // where two interfaces are compared
+	Vars      map[string]bool       // the variables that never change, see vars.go
+	Frozen    []cell                // and what they point to
+	Changing  []global              // the variables that do change, see globals.go
+	Everybody []share               // and those that everybody may lock
 }
 
 type Ctx struct {
@@ -172,9 +179,13 @@ func (c Ctx) bind(name string, typ Value) Ctx {
 // ---- Declarations
 
 func (ck *Checker) decl(d *Decl) {
+	if d.Template {
+		return
+	}
 	if ck.Globals[d.Name] != nil {
 		fail(d.At, "%s is already declared", d.Name)
 	}
+	onlyTrusted(d)
 	switch d.Kind {
 	case "data":
 		ck.data(d)
@@ -215,6 +226,7 @@ func (ck *Checker) decl(d *Decl) {
 	}
 	// func F[A any](x A) B { return e } is one curried function whose first
 	// arguments happen to be types.
+	d.fixElems()
 	c := ck.newCtx(d)
 	if g := ck.Globals[strings.TrimSuffix(d.Name, "."+shortName(d.Name))]; d.Method && g != nil && g.Decl != nil && len(g.Decl.TParams) == len(d.TParams) {
 		d.TParams = append([]Param(nil), d.TParams...)
@@ -413,6 +425,9 @@ func (c Ctx) check(e Expr, want Value) Term {
 		c.noMutex(e.Pos(), eval(c.Env, t))
 		c.fulfilsBound(e.Pos(), eval(c.Env, t), u.Bound)
 	}
+	if isFixed(got) || isFixed(want) {
+		return c.fitTo(e, t, got, want)
+	}
 	c.fits(e, got, want)
 	return t
 }
@@ -559,7 +574,7 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 			fail(e.At, "%s has to be called right here, as in %s(...)", e.Name, e.Name)
 		case "nil":
 			fail(e.At, "nil has no type of its own, so it can only be used where a pointer is needed")
-		case "owns", "reads", "sends", "receives", "shared", "frozen", "old", "owed", "coming", "drained", "arrives", "ends", "ended":
+		case "owns", "reads", "sends", "receives", "shared", "frozen", "volatile", "old", "owed", "coming", "drained", "arrives", "ends", "ended":
 			fail(e.At, "%s needs one argument, as in %s(p)", e.Name, e.Name)
 		case "Interval":
 			fail(e.At, "Interval is only allowed as the type of a parameter")
@@ -650,6 +665,10 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 	case *ArrayType:
 		return c.arrayType(e)
 
+	case *Fixed:
+		t, ty := c.deref(e.X)
+		return fix(t), ty
+
 	case *Slice:
 		t, l := c.typ(e.Elem)
 		return TPrim{Op: "[]", Args: []Term{t}}, VUniv{Level: l}
@@ -680,6 +699,9 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 		return c.check(e, ty), ty
 
 	case *Call:
+		if id := c.instance(e); id != nil {
+			return c.infer(id)
+		}
 		e = c.method(e)
 		if t, ty, ok := c.special(e); ok {
 			return t, ty
@@ -1273,6 +1295,8 @@ func show(names []string, v Value) string {
 		switch {
 		case v.Name != "":
 			return v.Name
+		case v.Op == fixedPtr:
+			return "*" + args[0]
 		case v.Op == "boxed":
 			return strings.Join(args[1:], "")
 		case v.Op == "unboxed":

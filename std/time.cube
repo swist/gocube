@@ -84,3 +84,16 @@ trusted pure func (d time.Duration) Hours() float64
 trusted pure func (d time.Duration) String() string
 trusted pure func (d time.Weekday) String() string
 trusted pure func (m time.Month) String() string
+
+// Nobody closes ticker.C. Something comes every d, unless there is no room for it.
+trusted type time.Ticker struct {
+	C <-chan time.Time
+}
+trusted func time.NewTicker(d time.Duration) *time.Ticker
+	requires 0 < d
+	ensures owns(result)
+trusted func (t *time.Ticker) Stop()
+	preserves owns(t)
+trusted func (t *time.Ticker) Reset(d time.Duration)
+	requires 0 < d
+	preserves owns(t)
