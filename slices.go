@@ -160,6 +160,12 @@ func (c Ctx) zero(ty Value) Value {
 		if isNum(t) {
 			return VLit{int64(0)}
 		}
+		if isFloat(t) {
+			return VLit{0.0}
+		}
+		if isComplex(t) {
+			return VLit{complex(0, 0)}
+		}
 		switch t.Op {
 		case "map":
 			return prim("none", t.Args[0])
@@ -168,7 +174,7 @@ func (c Ctx) zero(ty Value) Value {
 		case "string":
 			return VLit{""}
 		case "[]":
-			return VPrim{"build", []Value{VLit{int64(0)}, VLam{"i", func(Value) Value { return prim("zero", t.Args[0]) }}}}
+			return VPrim{Op: "build", Args: []Value{VLit{int64(0)}, VLam{"i", func(Value) Value { return prim("zero", t.Args[0]) }}}}
 		case "*", "error", "chan", "<-chan", "chan<-":
 			return null(ty)
 		case "sync.Mutex", "sync.RWMutex":
@@ -238,12 +244,12 @@ func (c Ctx) makeSlice(e *Call) (Term, Value) {
 		room := eval(c.Env, c.index(e.Args[2]))
 		c.mustProve(e.Args[2].Pos(), "that this capacity is at least the length", prim("<=", nv, room))
 	}
-	return c.quote(VPrim{"build", []Value{nv, VLam{"i", func(Value) Value { return elem }}}}), ty
+	return c.quote(VPrim{Op: "build", Args: []Value{nv, VLam{"i", func(Value) Value { return elem }}}}), ty
 }
 
 func appendValue(xs, x Value) Value {
 	n := prim("len", xs)
-	return VPrim{"build", []Value{prim("+", n, VLit{int64(1)}), VLam{"i", func(i Value) Value {
+	return VPrim{Op: "build", Args: []Value{prim("+", n, VLit{int64(1)}), VLam{"i", func(i Value) Value {
 		return choose(prim("<", i, n), func() Value { return prim("at", xs, i) }, func() Value { return x })
 	}}}}
 }
@@ -265,14 +271,17 @@ func (c Ctx) appendCall(e *Call) (Term, Value) {
 }
 
 func (c Ctx) sliceLit(e *SliceLit) (Term, Value) {
-	t, _ := c.typ(e.Type)
-	ty := eval(c.Env, t)
+	ty := e.Ty
+	if ty == nil {
+		t, _ := c.typ(e.Type)
+		ty = eval(c.Env, t)
+	}
 	elem := ty.(VPrim).Args[0]
 	var vals []Value
 	for _, x := range e.Vals {
 		vals = append(vals, eval(c.Env, c.check(x, elem)))
 	}
-	return c.quote(VPrim{"build", []Value{VLit{int64(len(vals))}, VLam{"i", func(i Value) Value {
+	return c.quote(VPrim{Op: "build", Args: []Value{VLit{int64(len(vals))}, VLam{"i", func(i Value) Value {
 		out := prim("zero", elem)
 		for k := len(vals) - 1; k >= 0; k-- {
 			rest := out
@@ -290,6 +299,9 @@ func isNew(e Expr) bool {
 	case *Ident:
 		return e.Name == "nil"
 	case *Call:
+		if _, ok := e.Fn.(*Slice); ok && !e.Bracket { // []byte(s), which copies a string
+			return true
+		}
 		id, ok := e.Fn.(*Ident)
 		return ok && !e.Bracket && id.Name == "make"
 	}
@@ -532,7 +544,7 @@ func borrowed(d *Decl, name string) string {
 
 // replaced is the slice xs with x at place i.
 func replaced(xs, i, x Value) Value {
-	return VPrim{"build", []Value{prim("len", xs), VLam{"j", func(j Value) Value {
+	return VPrim{Op: "build", Args: []Value{prim("len", xs), VLam{"j", func(j Value) Value {
 		return choose(prim("==", j, i), func() Value { return x }, func() Value { return prim("at", xs, j) })
 	}}}}
 }
@@ -575,7 +587,7 @@ func (c Ctx) copyCall(e *Call, next func(Ctx) Term) Term {
 	if c.proves(prim("==", prim("len", to), prim("len", from))) {
 		return c.newValue(k, from, next)
 	}
-	return c.newValue(k, VPrim{"build", []Value{prim("len", to), VLam{"i", func(i Value) Value {
+	return c.newValue(k, VPrim{Op: "build", Args: []Value{prim("len", to), VLam{"i", func(i Value) Value {
 		return choose(prim("<", i, prim("len", from)), func() Value { return prim("at", from, i) }, func() Value { return prim("at", to, i) })
 	}}}}, next)
 }
@@ -630,7 +642,8 @@ func children(n any, f func(any)) {
 			}
 		}
 	}
-	if _, ok := n.(*Known); ok || n == nil {
+	switch n.(type) {
+	case *Known, *Lit, *assume, *computed, nil:
 		return
 	}
 	v := reflect.ValueOf(n)

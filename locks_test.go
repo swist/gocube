@@ -110,7 +110,7 @@ func TestLocksReject(t *testing.T) {
 		"shared without one": {`checked func F(p *Account) requires shared(p) { }`, "sync.Mutex"},
 		"another lock":       {`pure type T struct { a sync.Once }`, "isn't supported"},
 		"TryLock":            {shared + `c.mu.TryLock() }`, "only Lock and Unlock"},
-		"defer something":    {shared + `defer Get(c) }`, "only works for unlocking"},
+		"defer it too late":  {shared + `defer c.mu.Unlock(); defer Get(c); c.mu.Lock() }`, "locked"},
 		"pure lock":          {`pure func F(c *Counter) int { c.mu.Lock(); return 1 }`, "only a checked func"},
 		"shared in the body": {shared + `x := shared(c) }`, "contract of a checked func"},
 		"undefined":          {`checked func F() { Nope() }`, "undefined"},

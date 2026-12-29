@@ -307,11 +307,12 @@ func (c Ctx) start(at token.Pos, body *Block, literal, waited bool, group string
 // routineBody runs a body that has no result, up to each place where it can end.
 // held is what it started with.
 func (c Ctx) routineBody(b *Block, held []cell, then func(Ctx) Term) Term {
-	c.Want, c.Break, c.Continue, c.Rec, c.Deferred = noResult, nil, nil, nil, nil
+	c.Want, c.Break, c.Continue, c.Labels, c.Rec, c.Deferred = noResult, nil, nil, nil, nil, nil
 	end := func(c Ctx, at token.Pos) Term {
-		c = c.runDeferred(at)
-		c.settled(at, held)
-		return then(c)
+		return c.runDeferred(at, func(c Ctx) Term {
+			c.settled(at, held)
+			return then(c)
+		})
 	}
 	c.Return = func(c Ctx, e Expr) Term {
 		if e != nil {
@@ -367,7 +368,7 @@ func (c Ctx) wait(at token.Pos, group int, next func(Ctx) Term) Term {
 		in.Thread = nil
 		return in.routineBody(r.body, r.cells, func(c2 Ctx) Term {
 			out := c2.unframe(c)
-			out.Want, out.Return, out.Break, out.Continue, out.Rec, out.Scope = c.Want, c.Return, c.Break, c.Continue, c.Rec, c.Scope
+			out.Want, out.Return, out.Break, out.Continue, out.Labels, out.Rec, out.Scope = c.Want, c.Return, c.Break, c.Continue, c.Labels, c.Rec, c.Scope
 			out.Again, out.Started, out.Uses = c.Again, c.Started, c.Uses
 			out.Outer, out.Locks, out.Deferred = c.Outer, c.Locks, c.Deferred
 			out.Outside, out.WaitsFor, out.Handed, out.Drains, out.Shut = c.Outside, c.WaitsFor, c.Handed, c.Drains, c.Shut

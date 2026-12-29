@@ -36,6 +36,10 @@ func (c Ctx) hoists(e Expr) bool {
 		return true
 	case *Not:
 		return any(e.X)
+	case *Unary:
+		return any(e.X)
+	case *Part:
+		return any(e.X, e.From, e.To, e.Max)
 	case *Deref:
 		return any(e.X)
 	case *AddressOf:
@@ -100,14 +104,20 @@ func (c Ctx) hoist(e Expr, top bool, then func(Ctx, Expr) Term) Term {
 		})
 	case *Not:
 		return c.hoist(e.X, false, func(c Ctx, x Expr) Term { return then(c, &Not{e.At, x}) })
+	case *Unary:
+		return c.hoist(e.X, false, func(c Ctx, x Expr) Term { return then(c, &Unary{e.At, e.Op, x}) })
 	case *Deref:
 		return c.hoist(e.X, false, func(c Ctx, x Expr) Term { return then(c, &Deref{e.At, x}) })
+	case *Part:
+		return c.hoist(e.X, false, func(c Ctx, x Expr) Term {
+			return c.hoistAll([]Expr{e.From, e.To, e.Max}, func(c Ctx, es []Expr) Term { return then(c, &Part{x, e.At, es[0], es[1], es[2]}) })
+		})
 	case *AddressOf:
 		return c.hoist(e.X, false, func(c Ctx, x Expr) Term { return then(c, &AddressOf{e.At, x}) })
 	case *StructLit:
 		return c.hoistAll(e.Values, func(c Ctx, es []Expr) Term { return then(c, &StructLit{e.Type, e.Names, es, e.End}) })
 	case *SliceLit:
-		return c.hoistAll(e.Vals, func(c Ctx, es []Expr) Term { return then(c, &SliceLit{e.Type, es}) })
+		return c.hoistAll(e.Vals, func(c Ctx, es []Expr) Term { return then(c, &SliceLit{e.Type, es, e.Ty}) })
 	case *MapLit:
 		var all []Expr // in the order in which they run
 		for i := range e.Keys {
@@ -141,16 +151,16 @@ func (c Ctx) hoist(e Expr, top bool, then func(Ctx, Expr) Term) Term {
 	case *Call:
 		if s, ok := e.Fn.(*Sel); ok && c.hoists(s.X) {
 			return c.hoist(s.X, false, func(c Ctx, x Expr) Term {
-				return c.hoist(&Call{&Sel{x, s.At, s.Name}, e.Args, e.Bracket, e.End}, top, then)
+				return c.hoist(&Call{&Sel{x, s.At, s.Name}, e.Args, e.Bracket, e.End, e.Spread}, top, then)
 			})
 		}
 		if f, ok := e.Fn.(*Call); ok && c.hoists(f) {
 			return c.hoist(f, false, func(c Ctx, f Expr) Term {
-				return c.hoist(&Call{f, e.Args, e.Bracket, e.End}, top, then)
+				return c.hoist(&Call{f, e.Args, e.Bracket, e.End, e.Spread}, top, then)
 			})
 		}
 		return c.hoistAll(e.Args, func(c Ctx, args []Expr) Term {
-			e := &Call{e.Fn, args, e.Bracket, e.End}
+			e := &Call{e.Fn, args, e.Bracket, e.End, e.Spread}
 			if call, ty := c.makesChan(e); call != nil && !top {
 				return c.makeChan(call, ty, func(c Ctx, t Term, ty Value) Term {
 					return then(c, &Known{e.Pos(), eval(c.Env, t), ty})
@@ -208,11 +218,17 @@ func (c Ctx) capCall(e *Call, then func(Ctx, Expr) Term) Term {
 	if len(e.Args) != 1 {
 		fail(e.Pos(), "cap needs one argument")
 	}
-	t, ty := c.peek(e.Args[0])
-	if !isSlice(ty) {
-		fail(e.Args[0].Pos(), "cap needs a slice, but this has type %s", c.show(ty))
-	}
+	in := c
+	in.Named = true
+	t, ty := in.peek(e.Args[0])
 	xs := eval(c.Env, t)
+	if isChan(ty) { // it always gives the same
+		n := prim(opaque+"cap", xs)
+		return then(c.assume(prim("<=", VLit{int64(0)}, n), true), &Known{e.Pos(), n, vInt})
+	}
+	if !isSlice(ty) {
+		fail(e.Args[0].Pos(), "cap needs a slice or a channel, but this has type %s", c.show(ty))
+	}
 	c = c.hidden("cap("+c.show(xs)+")", vInt)
 	v := c.Env[c.level()-1]
 	return then(c.assume(prim("<=", prim("len", xs), v), true), &Known{e.Pos(), v, vInt})

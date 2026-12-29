@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -273,6 +274,7 @@ type randomPrograms struct {
 	used   string   // names the variables, because Go wants all of them to be used
 	look   []string // what to look at in the end: ints
 	stmt   func(r *rand.Rand, none string) string
+	steps  int // how many statements to try, or 0 for 20
 }
 
 // each calls f with 0 up to n, on a few threads.
@@ -308,7 +310,7 @@ func (p randomPrograms) run(t *testing.T, programs int) {
 		r := rand.New(rand.NewPCG(uint64(i+seed), 9))
 		// Keep what the checker accepts.
 		body := p.start
-		for range 20 {
+		for range cmp.Or(p.steps, 20) {
 			if next := body + p.stmt(r, none) + "; "; check(next, none, "") == nil {
 				body = next
 			}
@@ -451,7 +453,7 @@ func TestRealGoRandom(t *testing.T) {
 			return "if " + expr() + " < " + expr() + pick("", " && "+expr()+" != "+expr()) + " { " + stmt(depth-1) + " } else { " + stmt(depth-1) + " }"
 		}
 		return stmt(2)
-	}}.run(t, 24)
+	}, 0}.run(t, 24)
 }
 
 // TestPartsRandom starts goroutines that use the parts of a struct. A program is fine

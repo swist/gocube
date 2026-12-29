@@ -1,0 +1,13 @@
+//go:build ignore
+
+package main
+
+import "fmt"
+
+pure var pow = []int{1, 2, 4, 8, 16, 32, 64, 128}
+
+checked func main() {
+	for i, v := range pow {
+		fmt.Printf("2**%d = %d\n", i, v)
+	}
+}

@@ -1,0 +1,55 @@
+package math
+
+import "math"
+
+trusted const math.E = 2.71828182845904523536028747135266249775724709369995957496696763
+trusted const math.Pi = 3.14159265358979323846264338327950288419716939937510582097494459
+trusted const math.Phi = 1.61803398874989484820458683436563811772030917980576286213544862
+trusted const math.Sqrt2 = 1.41421356237309504880168872420969807856967187537694807317667974
+trusted const math.Ln2 = 0.693147180559945309417232121458176568075500134360255254120680009
+trusted const math.Ln10 = 2.30258509299404568401799145468436420760110148862877297603332790
+trusted const math.MaxInt8 = 1<<7 - 1
+trusted const math.MinInt8 = -1 << 7
+trusted const math.MaxInt16 = 1<<15 - 1
+trusted const math.MinInt16 = -1 << 15
+trusted const math.MaxInt32 = 1<<31 - 1
+trusted const math.MinInt32 = -1 << 31
+trusted const math.MaxInt64 = 1<<63 - 1
+trusted const math.MinInt64 = -1 << 63
+trusted const math.MaxUint8 = 1<<8 - 1
+trusted const math.MaxUint16 = 1<<16 - 1
+trusted const math.MaxUint32 = 1<<32 - 1
+trusted const math.MaxUint64 = 1<<64 - 1
+
+trusted pure func math.Sqrt(x float64) float64
+	ensures !(x >= 0) || result >= 0
+trusted pure func math.Abs(x float64) float64
+	ensures !(x <= x) || result >= 0
+trusted pure func math.Pow(x, y float64) float64
+trusted pure func math.Floor(x float64) float64
+	ensures !(x <= x) || result <= x
+trusted pure func math.Ceil(x float64) float64
+	ensures !(x <= x) || x <= result
+trusted pure func math.Round(x float64) float64
+trusted pure func math.Trunc(x float64) float64
+trusted pure func math.Mod(x, y float64) float64
+trusted pure func math.Max(x, y float64) float64
+	ensures !(x <= x) || !(y <= y) || x <= result && y <= result
+trusted pure func math.Min(x, y float64) float64
+	ensures !(x <= x) || !(y <= y) || result <= x && result <= y
+trusted pure func math.Exp(x float64) float64
+trusted pure func math.Log(x float64) float64
+trusted pure func math.Log2(x float64) float64
+trusted pure func math.Log10(x float64) float64
+trusted pure func math.Sin(x float64) float64
+trusted pure func math.Cos(x float64) float64
+trusted pure func math.Tan(x float64) float64
+trusted pure func math.Atan(x float64) float64
+trusted pure func math.Atan2(y, x float64) float64
+trusted pure func math.Hypot(p, q float64) float64
+trusted pure func math.Cbrt(x float64) float64
+trusted pure func math.Inf(sign int) float64
+trusted pure func math.NaN() float64
+trusted pure func math.IsNaN(f float64) bool
+	ensures result == !(f <= f)
+trusted pure func math.IsInf(f float64, sign int) bool

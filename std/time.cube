@@ -1,0 +1,77 @@
+package time
+
+import "time"
+
+trusted type time.Duration int64
+trusted type time.Month int
+trusted type time.Weekday int
+trusted type time.Location
+trusted type time.Time
+
+trusted const time.Nanosecond time.Duration = 1
+trusted const time.Microsecond time.Duration = 1000
+trusted const time.Millisecond time.Duration = 1000000
+trusted const time.Second time.Duration = 1000000000
+trusted const time.Minute time.Duration = 60000000000
+trusted const time.Hour time.Duration = 3600000000000
+
+trusted const time.January time.Month = 1
+trusted const time.February time.Month = 2
+trusted const time.March time.Month = 3
+trusted const time.April time.Month = 4
+trusted const time.May time.Month = 5
+trusted const time.June time.Month = 6
+trusted const time.July time.Month = 7
+trusted const time.August time.Month = 8
+trusted const time.September time.Month = 9
+trusted const time.October time.Month = 10
+trusted const time.November time.Month = 11
+trusted const time.December time.Month = 12
+
+trusted const time.Sunday time.Weekday = 0
+trusted const time.Monday time.Weekday = 1
+trusted const time.Tuesday time.Weekday = 2
+trusted const time.Wednesday time.Weekday = 3
+trusted const time.Thursday time.Weekday = 4
+trusted const time.Friday time.Weekday = 5
+trusted const time.Saturday time.Weekday = 6
+
+trusted const time.RFC3339 = "2006-01-02T15:04:05Z07:00"
+
+trusted func time.Sleep(d time.Duration)
+trusted func time.Now() time.Time
+trusted func time.Since(t time.Time) time.Duration
+trusted func time.Until(t time.Time) time.Duration
+trusted pure func time.Unix(sec int64, nsec int64) time.Time
+
+trusted pure func (t time.Time) Add(d time.Duration) time.Time
+trusted pure func (t time.Time) Sub(u time.Time) time.Duration
+trusted pure func (t time.Time) After(u time.Time) bool
+trusted pure func (t time.Time) Before(u time.Time) bool
+	ensures result == u.After(t)
+trusted pure func (t time.Time) Equal(u time.Time) bool
+	ensures t != u || result
+trusted pure func (t time.Time) IsZero() bool
+	ensures t != (time.Time{}) || result
+trusted pure func (t time.Time) Unix() int64
+trusted pure func (t time.Time) UnixNano() int64
+trusted pure func (t time.Time) Year() int
+trusted pure func (t time.Time) Month() time.Month
+	ensures 1 <= result && result <= 12
+trusted pure func (t time.Time) Day() int
+	ensures 1 <= result && result <= 31
+trusted pure func (t time.Time) Hour() int
+	ensures 0 <= result && result <= 23
+trusted pure func (t time.Time) Minute() int
+	ensures 0 <= result && result <= 59
+trusted pure func (t time.Time) Second() int
+	ensures 0 <= result && result <= 59
+trusted pure func (t time.Time) Weekday() time.Weekday
+	ensures 0 <= result && result <= 6
+trusted pure func (t time.Time) Format(layout string) string
+trusted pure func (t time.Time) String() string
+trusted pure func (d time.Duration) Seconds() float64
+trusted pure func (d time.Duration) Milliseconds() int64
+trusted pure func (d time.Duration) String() string
+trusted pure func (d time.Weekday) String() string
+trusted pure func (m time.Month) String() string

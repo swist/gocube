@@ -196,6 +196,9 @@ func (c Ctx) follows(facts []Fact, goal Value) bool {
 	todo := append(facts[:len(facts):len(facts)], Fact{goal, false})
 	// int has 32 or 64 bits depending on the machine: it must hold on both.
 	for _, bits := range []uint{32, 64} {
+		if wide && bits == 32 {
+			continue
+		}
 		cases := 5000
 		if !refute(c.level(), todo, nil, bits, &cases) {
 			return false
@@ -404,6 +407,9 @@ func refute(level int, todo, atoms []Fact, bits uint, cases *int) bool {
 					todo = append(todo, Fact{e, f.Is})
 					continue
 				}
+			}
+			if s := scaled(v, bits); s != nil && !slices.ContainsFunc(atoms, func(a Fact) bool { return equal(level, a.V, v) }) {
+				todo = append(todo, Fact{s, true})
 			}
 			if v.Op == "==" && !f.Is {
 				split = append(split, f)
@@ -619,7 +625,7 @@ func cancel(level int, eq VPrim) (Value, bool) {
 			if total == nil {
 				total = v
 			} else {
-				total = VPrim{"+", []Value{total, v}}
+				total = VPrim{Op: "+", Args: []Value{total, v}}
 			}
 		}
 		if total == nil {
@@ -667,7 +673,7 @@ func conflict(level int, atoms []Fact, old int, bits uint) bool {
 			}
 		}
 	}
-	return aliases && aliasConflict(level, atoms) || compares && compareConflict(level, atoms, bits)
+	return aliases && aliasConflict(level, atoms) || floatConflict(level, atoms) || compares && compareConflict(level, atoms, bits)
 }
 
 // compareConflict looks at the comparisons among the atoms.
@@ -833,4 +839,48 @@ func cycle(n int, bounds []bound) bool {
 		}
 	}
 	return true
+}
+
+// scaled says what x*k <= c means for x, where k and c are constants, as in
+// d*time.Second <= time.Minute. linear.go does this for a small k.
+func scaled(p VPrim, bits uint) Value {
+	if p.Op != "<" && p.Op != "<=" {
+		return nil
+	}
+	for side := range 2 {
+		c, ok1 := p.Args[1-side].(VLit)
+		m, ok2 := p.Args[side].(VPrim)
+		if !ok1 || !ok2 {
+			continue
+		}
+		x, k, ok := multiple(m)
+		if !ok || k < 1<<10 {
+			continue
+		}
+		n, isInt := c.V.(int64)
+		if !isInt {
+			continue
+		}
+		down := func(n int64) int64 { // n / k, rounded down
+			q := n / k
+			if n%k != 0 && n < 0 {
+				q--
+			}
+			return q
+		}
+		most := (int64(1)<<(bits-1) - 1) / k // then x*k is exact
+		var small Value
+		switch { // x*k <= n, x*k < n, n <= x*k, n < x*k
+		case side == 0 && p.Op == "<=":
+			small = prim("<=", x, VLit{down(n)})
+		case side == 0:
+			small = prim("<", x, VLit{-down(-n)})
+		case p.Op == "<=":
+			small = prim("<=", VLit{-down(-n)}, x)
+		default:
+			small = prim("<", VLit{down(n)}, x)
+		}
+		return implies(both(prim("<=", VLit{-most}, x), prim("<=", x, VLit{most})), sameKey(vBool, p, small))
+	}
+	return nil
 }

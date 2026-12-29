@@ -95,6 +95,16 @@ How checked code deals with memory that changes. Lessons 10 to 17 work today. **
 - **Who ends a context is found, not written.** A contract with `ends` on every func would say it for each caller, but `defer cancel()` can't prove it at the time of the call. So it's part of the second check. The price is that ordinary Go that calls such a func isn't warned.
 - **Waiting for a value isn't waiting for the end.** Somebody who sends in every round makes a receiver happy, but not a `range`. Treating the two alike in the graph lets a sender and a `range` keep each other busy for ever.
 
+## Choices made for ordinary Go
+
+- **Constants are kept apart from values.** They have no size, so `1 << 100 >> 98` is worked out with Go's own `go/constant`, and only the result becomes a value of some type.
+- **Floats are opaque, except for constants and order.** Go's float operations run in the checker if both sides are known. Nothing is assumed about the rest but how `<` and `<=` go together, and that NaN is outside of that. Real numbers would prove more, and it would be wrong.
+- **`x*y + z` is unknown**, because the Go spec allows a fused operation, and the compiler takes it on some machines.
+- **`==` in contracts is identity**, also for floats. Without that, `result == x` couldn't be used to replace one with the other.
+- **`int64` turns off the proof for 32 bits.** The checker runs each proof for ints of 32 and of 64 bits. With an `int64` as well, each needs its own size, and the prover has one. The generated code refuses to compile for 32 bits, so this can't be missed.
+- **`xs[i:j]` is a value.** It can be read and handed on, and the original can't change while it's in use. Parts that can be written to need to split the ownership, which is for later.
+- **A package variable that nobody assigns to is a constant**, and finding out is a search through the syntax. The word `pure` is there because that's a promise about code that isn't written yet.
+
 ## Later
 
 **What a channel says about all its values.** The count is there now. The next step is which values they are, for example all of `nums`, in any order. Also a `done` channel that gives memory back when it is closed.

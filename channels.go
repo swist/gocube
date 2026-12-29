@@ -160,7 +160,7 @@ func (c Ctx) chanType(e *ChanType) (Term, Value) {
 	if l > 0 || !smallType(eval(c.Env, t)) {
 		fail(e.Elem.Pos(), "a channel can only carry an ordinary type")
 	}
-	return TPrim{e.Op, []Term{t}}, VUniv{0}
+	return TPrim{Op: e.Op, Args: []Term{t}}, VUniv{0}
 }
 
 // makesChan recognises make(chan T), and gives its type.
@@ -495,7 +495,7 @@ func (c Ctx) rangeChan(s *Range, over Value, ty Value, next func(Ctx) Term) Term
 	body := *loop.Body
 	body.List = []Stmt{
 		&Assign{At: at, Define: true, Names: []*Ident{v, name("·ok")}, Values: []Expr{recv}},
-		&If{At: at, Cond: &Not{at, name("·ok")}, Then: &Block{List: []Stmt{&Jump{at, token.BREAK}}, End: at}},
+		&If{At: at, Cond: &Not{at, name("·ok")}, Then: &Block{List: []Stmt{&Jump{At: at, Go: token.BREAK}}, End: at}},
 		loop.Body,
 	}
 	loop.Body = &body
@@ -505,14 +505,38 @@ func (c Ctx) rangeChan(s *Range, over Value, ty Value, next func(Ctx) Term) Term
 // leaves reports whether statements may end the loop around them early.
 func leaves(list []Stmt) bool {
 	found := false
-	visit(&Block{List: list}, func(n any) {
+	var walk func(n any, inside bool, labels []string)
+	walk = func(n any, inside bool, labels []string) {
+		label := ""
 		switch n := n.(type) {
 		case *Return:
 			found = true
 		case *Jump:
-			found = found || n.Go == token.BREAK
+			if n.Label != "" {
+				found = found || !slices.Contains(labels, n.Label)
+			} else {
+				found = found || n.Go == token.BREAK && !inside
+			}
+		case *Range:
+			inside, label = true, n.Loop.Label
+		case *For:
+			inside, label = true, n.Label
+		case *Breakable:
+			label = n.Label
+			inside = inside || label == ""
+		case *Select:
+			inside = true
+		case *Routine, *FuncLit:
+			return
 		}
-	})
+		if label != "" {
+			labels = append(labels[:len(labels):len(labels)], label)
+		}
+		children(n, func(n any) { walk(n, inside, labels) })
+	}
+	for _, s := range list {
+		walk(s, false, nil)
+	}
 	return found
 }
 
@@ -543,7 +567,7 @@ func (c Ctx) selects(s *Select, next func(Ctx) Term) Term {
 			case *Do:
 				do, es = []Stmt{&Do{&Recv{At: d.Call.Pos(), X: es[0], Chosen: true}}}, es[1:]
 			case *Assign:
-				do, es = []Stmt{&Assign{d.At, d.Define, d.Names, []Expr{&Recv{At: d.Values[0].Pos(), X: es[0], Chosen: true}}}}, es[1:]
+				do, es = []Stmt{&Assign{At: d.At, Define: d.Define, Names: d.Names, Values: []Expr{&Recv{At: d.Values[0].Pos(), X: es[0], Chosen: true}}}}, es[1:]
 			case *Store:
 				do, es = []Stmt{&Store{d.At, d.Place, &Recv{At: d.Value.Pos(), X: es[0], Chosen: true}}}, es[1:]
 			}

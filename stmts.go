@@ -12,7 +12,7 @@ import "go/token"
 
 // body checks the body of a function. ret checks what is returned.
 func (c Ctx) body(b *Block, want Value, ret func(Ctx, Expr) Term) Term {
-	c.Return, c.Want, c.Break, c.Continue, c.Body = ret, want, nil, nil, b
+	c.Return, c.Want, c.Break, c.Continue, c.Labels, c.Body = ret, want, nil, nil, nil, b
 	return c.stmts(b.List, func(c Ctx) Term {
 		if c.Owner {
 			return ret(c, nil)
@@ -60,6 +60,22 @@ func (c Ctx) stmt(list []Stmt, then func(Ctx) Term) Term {
 	case *Assign:
 		return c.assign(s, next)
 
+	case *Const:
+		return next(c.constStmt(s))
+
+	case *assume:
+		return next(c.assume(s.V(c), true))
+
+	case *Breakable:
+		in := c.inner()
+		out := func(c2 Ctx) Term { return next(c2.leave(c)) }
+		if s.Label != "" {
+			in.Labels = append(c.Labels[:len(c.Labels):len(c.Labels)], label{s.Label, out, nil})
+		} else {
+			in.Break = out
+		}
+		return in.stmts(s.Body.List, out)
+
 	case *Store:
 		return c.store(s, next)
 
@@ -85,6 +101,19 @@ func (c Ctx) stmt(list []Stmt, then func(Ctx) Term) Term {
 		jump := c.Break
 		if s.Go == token.CONTINUE {
 			jump = c.Continue
+		}
+		if s.Label != "" {
+			jump = nil
+			for _, l := range c.Labels {
+				if l.name == s.Label && s.Go == token.CONTINUE {
+					jump = l.next
+				} else if l.name == s.Label {
+					jump = l.end
+				}
+			}
+			if jump == nil {
+				fail(s.At, "there is no loop around this that is called %s", s.Label)
+			}
 		}
 		if jump == nil {
 			fail(s.At, "%s outside a loop", s.Go)
@@ -136,6 +165,20 @@ func (c Ctx) stmt(list []Stmt, then func(Ctx) Term) Term {
 	panic("stmts")
 }
 
+// label is a name for a loop, a switch or a select.
+type label struct {
+	name      string
+	end, next func(Ctx) Term
+}
+
+// labelled notes what break and continue do with the label of a loop.
+func (c Ctx) labelled(name string) Ctx {
+	if name != "" {
+		c.Labels = append(c.Labels[:len(c.Labels):len(c.Labels)], label{name, c.Break, c.Continue})
+	}
+	return c
+}
+
 func prefix(s Stmt) []Stmt {
 	if s == nil {
 		return nil
@@ -159,7 +202,7 @@ func (c Ctx) leave(outer Ctx) Ctx {
 			c.Locals[i].Hidden = true
 		}
 	}
-	c.Scope, c.Break, c.Continue = outer.Scope, outer.Break, outer.Continue
+	c.Scope, c.Break, c.Continue, c.Labels = outer.Scope, outer.Break, outer.Continue, outer.Labels
 	return c
 }
 
@@ -173,13 +216,13 @@ func (c Ctx) assign(s *Assign, next func(Ctx) Term) Term {
 		if len(s.Values) == 1 {
 			return c.hoist(s.Values[0], true, func(c Ctx, x Expr) Term {
 				if _, known := x.(*Known); !known && c.effectful(x) {
-					return c.assignEffect(&Assign{s.At, s.Define, s.Names, []Expr{x}}, next)
+					return c.assignEffect(&Assign{s.At, s.Define, s.Names, []Expr{x}, s.Type}, next)
 				}
-				return c.assignPlain(&Assign{s.At, s.Define, s.Names, []Expr{x}}, next)
+				return c.assignPlain(&Assign{s.At, s.Define, s.Names, []Expr{x}, s.Type}, next)
 			})
 		}
 		return c.hoistAll(s.Values, func(c Ctx, es []Expr) Term {
-			return c.assignPlain(&Assign{s.At, s.Define, s.Names, es}, next)
+			return c.assignPlain(&Assign{s.At, s.Define, s.Names, es, s.Type}, next)
 		})
 	}
 	if c.Owner && len(s.Values) == 1 && c.effectful(s.Values[0]) {
@@ -201,8 +244,13 @@ func (c Ctx) assignPlain(s *Assign, next func(Ctx) Term) Term {
 	var vals []Term
 	for i, id := range s.Names {
 		if id.Name == "_" {
-			c.infer(s.Values[i])
-			fail(id.At, "_ isn't supported here")
+			if s.Type != nil {
+				t, _ := c.typ(s.Type)
+				c.check(s.Values[i], eval(c.Env, t))
+			} else {
+				c.peek(s.Values[i])
+			}
+			continue
 		}
 		v := c.target(id, s.Define)
 		value := c.named(s.Values[i])
@@ -215,7 +263,13 @@ func (c Ctx) assignPlain(s *Assign, next func(Ctx) Term) Term {
 		var t Term
 		if s.Define {
 			v.ID = out.level()
-			t, v.Type = c.infer(value)
+			if s.Type != nil {
+				ty, _ := c.typ(s.Type)
+				v.Type = eval(c.Env, ty)
+				t = c.check(value, v.Type)
+			} else {
+				t, v.Type = c.infer(value)
+			}
 		} else {
 			t = c.check(value, v.Type)
 		}
@@ -364,6 +418,10 @@ func assigned(list []Stmt, params ...string) (ids []*Ident) {
 					}
 				}
 			}
+		case *Const:
+			declared[s.Name.Name] = true
+		case *Breakable:
+			ids = append(ids, assigned(s.Body.List)...)
 		case *Block:
 			ids = append(ids, assigned(s.List)...)
 		case *Select:
@@ -507,6 +565,7 @@ func (c Ctx) loop(s *For, after func(Ctx) Term) Term {
 		return c2.leave(top).stmts(prefix(s.Post), again)
 	}
 	round.Break = func(c2 Ctx) Term { return after(c2.leave(top)) }
+	round = round.labelled(s.Label)
 
 	step := TIf{cond, round.stmts(s.Body.List, round.Continue), after(top.assume(cv, false))}
 
@@ -559,9 +618,12 @@ func (c Ctx) rangeLoop(s *Range, next func(Ctx) Term) Term {
 	if isMap(ty) {
 		return c.rangeMap(s, next)
 	}
-	if !equal(c.level(), ty, vInt) {
+	if isString(ty) {
+		return c.rangeString(s, eval(c.Env, t), next)
+	}
+	if !isNum(ty) {
 		if p, ok := ty.(VPrim); !ok || p.Op != "[]" {
-			fail(s.Over.Pos(), "range needs a slice, a map, a channel or an int, but this has type %s", c.show(ty))
+			fail(s.Over.Pos(), "range needs a slice, a map, a string, a channel or an int, but this has type %s", c.show(ty))
 		}
 		end = &Call{Fn: id("len"), Args: []Expr{over}}
 		if c.lookup("len") >= 0 {
@@ -577,7 +639,11 @@ func (c Ctx) rangeLoop(s *Range, next func(Ctx) Term) Term {
 	} else if s.Value != nil {
 		fail(s.Value.At, "ranging over an int gives only one value")
 	}
-	loop.Init = &Assign{At: at, Define: true, Names: []*Ident{over, key}, Values: []Expr{&Known{s.Over.Pos(), eval(c.Env, t), ty}, zero}}
+	var from Expr = zero
+	if isNum(ty) {
+		from = &Known{at, VLit{int64(0)}, ty} // the key has the same type
+	}
+	loop.Init = &Assign{At: at, Define: true, Names: []*Ident{over, key}, Values: []Expr{&Known{s.Over.Pos(), eval(c.Env, t), ty}, from}}
 	loop.Cond = bin(key, token.LSS, end)
 	loop.Post = &Assign{At: at, Names: []*Ident{key}, Values: []Expr{bin(key, token.ADD, &Num{at, 1})}}
 	loop.Invariants = append([]Expr{bin(bin(zero, token.LEQ, key), token.LAND,

@@ -1,0 +1,127 @@
+//go:build ignore
+
+package main
+
+import (
+	"errors"
+	"fmt"
+	"math"
+	"strings"
+	"time"
+)
+
+// ---- 1. Constants are worked out exactly, as Go does it
+
+const (
+	KB = 1 << (10 * (iota + 1))
+	MB
+)
+
+const Huge = 1 << 100 // fits in no type, but parts of it do
+
+checked func Sizes() {
+	assert MB == 1024*KB
+	assert Huge>>98 == 4
+}
+
+// ---- 2. Ordinary package variables, if nobody changes them
+
+pure var ErrEmpty = errors.New("empty")
+pure var Primes = []int{2, 3, 5, 7}
+
+// ---- 3. Bits
+
+// Slot never looks outside, because & 15 is at most 15.
+checked func Slot(table []string, hash uint32) string
+	requires len(table) == 16 && reads(table)
+{
+	return table[hash&15]
+}
+
+// ---- 4. Strings
+
+checked func Scheme(url string) (string, error)
+	ensures err == nil || err == ErrEmpty
+	ensures len(result) <= len(url)
+{
+	if url == "" {
+		return "", ErrEmpty
+	}
+	if strings.HasPrefix(url, "https://") {
+		return url[:5], nil
+	}
+	return url[:0], nil
+}
+
+// ---- 5. Floats, with NaN and with rounding
+
+checked func Clamp(x, low, high float64) float64
+	requires low <= high
+	ensures low <= result && result <= high
+{
+	if x >= low && x <= high {
+		return x
+	}
+	if x > high {
+		return high
+	}
+	return low // too low, or NaN
+}
+
+// ---- 6. Defer, with the results that it changes
+
+checked func Wrapped(n int) (out int, err error)
+	ensures err == nil || out == 0
+{
+	defer func() {
+		if err != nil {
+			out = 0
+		}
+	}()
+	if n < 0 {
+		return n, ErrEmpty
+	}
+	return n, nil
+}
+
+// ---- 7. Several places at once, labels, switch
+
+checked func Swap(xs []int, i, j int)
+	requires 0 <= i && i < len(xs) && 0 <= j && j < len(xs)
+	preserves owns(xs)
+	ensures xs[i] == old(xs[j]) && xs[j] == old(xs[i])
+{
+	xs[i], xs[j] = xs[j], xs[i]
+}
+
+checked func Find(rows, cols, want int) (int, int) {
+	r, c := -1, -1
+search:
+	for i := range rows {
+		for j := range cols {
+			switch {
+			case i > 1000:
+				break search
+			case j > 1000:
+				continue search
+			case float64(i)*float64(j) == float64(want):
+				r, c = i, j
+				break search
+			}
+		}
+	}
+	return r, c
+}
+
+checked func main() {
+	Sizes()
+	defer fmt.Println("done")
+	scheme, err := Scheme("https://go.dev")
+	fmt.Println(scheme, err, Primes[3], Clamp(math.NaN(), 0, 1))
+	out, err := Wrapped(-3)
+	fmt.Println(out, err)
+	xs := []int{1, 2}
+	Swap(xs, 0, 1)
+	r, c := Find(5, 5, 12)
+	fmt.Println(xs, r, c, 90*time.Second)
+}

@@ -1,0 +1,13 @@
+package errors
+
+import "errors"
+
+trusted func errors.New(text string) error
+	ensures err != nil
+	ensures err.Error() == text
+trusted pure func errors.Is(err, target error) bool
+	ensures err != target || result
+	ensures err != nil || result == (target == nil)
+	ensures target != nil || result == (err == nil)
+trusted pure func errors.Unwrap(err error) error
+	ensures err != nil || result == nil

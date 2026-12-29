@@ -29,7 +29,7 @@ proof NotNot(b bool) Not(Not(b)) == b {
 ## This is an experiment
 
 - **The checker isn't proved sound.** It has tests for false claims that it must refuse, but it may still accept a wrong proof. Don't rely on it for anything that matters.
-- **It covers a small part of Go**: pure, terminating functions over ints, bools, slices, maps, structs and its own data types. Funcs and methods that change memory through pointers can be checked too, and so can goroutines with `sync.WaitGroup`, `sync.Mutex`, `sync.RWMutex` and channels. Maps work too. It refuses programs that may wait or loop for ever, but not a func that keeps calling itself. Code that isn't checked, such as Go's own library, can be used if you write down what you believe about it.
+- **It covers a part of Go**: pure, terminating functions over numbers, strings, bools, slices, maps, structs and its own data types. Funcs and methods that change memory through pointers can be checked too, and so can goroutines with `sync.WaitGroup`, `sync.Mutex`, `sync.RWMutex` and channels. Maps work too. It refuses programs that may wait or loop for ever, but not a func that keeps calling itself. 45 of the 94 programs in A Tour of Go pass, see [`tour/`](tour). Code that isn't checked can be used if you write down what you believe about it, and for parts of Go's library that has been done.
 - **Ordinary Go isn't checked.** If it calls a checked function without meeting its `requires`, nothing stops it.
 - **Claude, Anthropic's AI model, wrote the code and the lessons**, directed by [swist](https://github.com/swist), as a way to learn cubical type theory.
 
@@ -81,8 +81,9 @@ They assume that you know Go and have seen a little Lean. Many end with an exerc
 18. [Loops that end](LESSON-18.md)
 19. [Who calls cancel](LESSON-19.md)
 20. [Many workers, and leaving early](LESSON-20.md)
+21. [The Go that everybody writes](LESSON-21.md)
 
-[DESIGN-MEMORY.md](DESIGN-MEMORY.md) explains the choices behind lessons 10 to 19, and what could come next.
+[DESIGN-MEMORY.md](DESIGN-MEMORY.md) explains the choices behind lessons 10 to 21, and what could come next.
 
 There are also functors and other generics over generics, erased to one plain copy per use, in [`examples/functor.cube`](examples/functor.cube).
 

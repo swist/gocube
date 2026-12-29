@@ -357,9 +357,14 @@ func (c Ctx) closer(cond Expr, value func(c Ctx, l, r Expr) (Value, Value, Value
 		return
 	}
 	lo, ro, ty := value(c, l, r)
+	if !isNum(ty) && !isFloat(ty) {
+		return
+	}
 	less := func(op string, a, b Value) Value {
 		if isUnsigned(ty) {
 			op = "u" + op
+		} else if isFloat(ty) { // there are finitely many of those too
+			op = "f" + op
 		}
 		return prim(op, a, b)
 	}

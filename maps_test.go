@@ -25,6 +25,7 @@ checked func (b *Box) Put(k, v int) preserves owns(b) requires b.m != nil ensure
 func TestMaps(t *testing.T) {
 	for name, src := range map[string]string{
 		"old at a key":     `checked func F(m map[string]int, k string) preserves owns(m) requires m != nil ensures m[k] == old(m)[k] + 1 { m[k]++ }`,
+		"lend to ...any":   `checked func F(k []byte, b *Box) error requires reads(k) && reads(b) { return fmt.Errorf("%s %v", k, b) }`,
 		"put at a key":     `checked func F(m map[int]int, k, j int) requires k != j ensures put(m, k, 1)[j] == m[j] && delete(m, k)[j] == m[j] { }`,
 		"same but for k":   `checked func F(m, n map[int]int, k, j int) requires delete(m, k) == delete(n, k) && j != k ensures m[j] == n[j] { }`,
 		"there and back":   `checked func F(m map[int]int, k int) preserves owns(m) requires m != nil && every(m, func(i, v int) bool { return v != 0 }) ensures m == old(m) { v := m[k]; m[k] = 1; if v == 0 { delete(m, k) } else { m[k] = v } }`,
@@ -241,16 +242,15 @@ func TestMapsReject(t *testing.T) {
 		"smallest int":       {`checked func F(x int) int ensures 0 <= result { if x < 0 { return -x }; return x }`, "can't prove"},
 		"uint8 sum":          {`checked func F(x, y uint8) uint8 ensures x <= result { return x + y }`, "can't prove"},
 		"uint32 as int":      {`checked func F(h uint32) int ensures 0 <= result { return int(h) }`, "can't prove"},
-		"int64":              {`checked func F(n int64) { }`, "isn't supported"},
+		"int64 to int32":     {`checked func F(n int64) int32 ensures int64(result) == n { return int32(n) }`, "can't prove"},
 		"half of a negative": {`checked func F(a int) int ensures result <= a { return a / 2 }`, "can't prove"},
 
 		// nil, and ...any
 		"empty isn't nil":   {`checked func F(xs []int) requires len(xs) == 0 { if xs != nil { panic("no") } }`, "panic"},
-		"lend to ...any":    {`checked func F(k []byte) error requires reads(k) { return fmt.Errorf("%s", k) }`, "borrowed"},
+		"nobody lent it":    {`checked func F(b *Box) error { return fmt.Errorf("%v", b) }`, "could look at what this points to"},
 		"pointer to ...any": {`checked func F(b *Box) error { return fmt.Errorf("%v", b) }`, "points to"},
 		"no format":         {`checked func F() error { return fmt.Errorf() }`, "argument"},
-		"pure ...any":       {`trusted pure func fmt.Sprintf(format string, args ...any) string`, "isn't pure"},
-		"dots in a checked": {`checked func F(xs ...int) { }`, "trusted func"},
+		"pure ...any":       {`trusted pure func fmt.Sprintf(format string, args ...any) string`, "a pure func"},
 	} {
 		err := goCheck(mapsGo + c.src)
 		if err == nil || unused(err) {
@@ -388,5 +388,5 @@ func TestMapsRandom(t *testing.T) {
 			return "if " + cond() + " { " + stmt(depth-1) + " } else { " + stmt(depth-1) + " }"
 		}
 		return stmt(2)
-	}}.run(t, 12)
+	}, 0}.run(t, 12)
 }

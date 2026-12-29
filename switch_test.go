@@ -50,17 +50,16 @@ func TestSwitch(t *testing.T) {
 
 func TestSwitchReject(t *testing.T) {
 	for name, c := range map[string]struct{ src, want string }{
-		"forgets a value":    {`checked func F(n int) int ensures result != 0 { switch n { case 1: return 5; case 2: return 6 }; return 0 }`, "can't prove"},
-		"unknown value":      {`checked func F(c Color) int ensures result != 0 { switch c { case Red: return 1; case Blue: return 2 }; return 0 }`, "can't prove"},
-		"earlier case wins":  {`checked func F(n int) int ensures result == 2 || n != 1 { switch { case n < 5: return 1; case n == 1: return 2 }; return 0 }`, "can't prove"},
-		"break":              {`checked func F(n int) int { for { switch n { case 1: break } } }`, "only leaves the switch"},
-		"break in an if":     {`checked func F(n int) int { for { switch n { case 1: if n == 1 { break } } } }`, "only leaves the switch"},
-		"fallthrough":        {`checked func F(n int) int { switch n { case 1: fallthrough; case 2: return 1 }; return 0 }`, "expected"},
-		"call":               {`checked func G() int { return 1 }; checked func F(n int) int { switch G() { case 1: return 1 }; return 0 }`, "a name first"},
-		"two defaults":       {`checked func F(n int) int { switch n { default: return 1; default: return 0 } }`, "a default already"},
-		"other type":         {`checked func F(n int) int { switch n { case "a": return 1 }; return 0 }`, ""},
-		"every but the last": {`checked func F(xs []int) bool ensures !result || every(xs, func(i, x int) bool { return x == 1 }) { for i, x := range xs invariant every(xs, func(j, x int) bool { return j >= i || x == 1 }) { if x != 1 { break } }; return true }`, "can't prove"},
-		"one too many":       {`checked func F(xs []int) bool { for i, x := range xs invariant every(xs, func(j, x int) bool { return j > i || x == 1 }) { if x != 1 { return false } }; return true }`, "can't prove"},
+		"forgets a value":      {`checked func F(n int) int ensures result != 0 { switch n { case 1: return 5; case 2: return 6 }; return 0 }`, "can't prove"},
+		"unknown value":        {`checked func F(c Color) int ensures result != 0 { switch c { case Red: return 1; case Blue: return 2 }; return 0 }`, "can't prove"},
+		"earlier case wins":    {`checked func F(n int) int ensures result == 2 || n != 1 { switch { case n < 5: return 1; case n == 1: return 2 }; return 0 }`, "can't prove"},
+		"break only leaves it": {`checked func F(n int) int { for { switch n { case 1: break } } }`, "may never end"},
+		"falls through":        {`checked func F(n int) int ensures result == 1 || n != 1 { switch n { case 1: fallthrough; case 2: return 2 }; return 0 }`, "can't prove"},
+		"nothing below":        {`checked func F(n int) int { switch n { case 1: fallthrough; n++; case 2: return 1 }; return 0 }`, "last statement of a case"},
+		"two defaults":         {`checked func F(n int) int { switch n { default: return 1; default: return 0 } }`, "a default already"},
+		"other type":           {`checked func F(n int) int { switch n { case "a": return 1 }; return 0 }`, ""},
+		"every but the last":   {`checked func F(xs []int) bool ensures !result || every(xs, func(i, x int) bool { return x == 1 }) { for i, x := range xs invariant every(xs, func(j, x int) bool { return j >= i || x == 1 }) { if x != 1 { break } }; return true }`, "can't prove"},
+		"one too many":         {`checked func F(xs []int) bool { for i, x := range xs invariant every(xs, func(j, x int) bool { return j > i || x == 1 }) { if x != 1 { return false } }; return true }`, "can't prove"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, _, err := process("t.cube", []byte(switchGo+c.src))

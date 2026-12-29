@@ -115,6 +115,9 @@ type gone struct {
 	sent     bool
 	read     bool  // for a deferred RUnlock
 	chanType Value // for a deferred close
+	// For any other deferred call: what it does, and where the defer was.
+	body  []Stmt
+	scope *Ctx
 }
 
 // checked reports whether g can change memory, or give another answer every time.
@@ -187,7 +190,7 @@ func (ck *Checker) checked(d *Decl, c Ctx, doms []Term, kinds []kind) {
 	if len(outs) == 1 {
 		typ = outs[0]
 	} else if len(outs) > 1 {
-		typ = TPrim{"results", outs}
+		typ = TPrim{Op: "results", Args: outs}
 	}
 	want := eval(c.Env, typ)
 	types := results(want)
@@ -223,6 +226,7 @@ func (ck *Checker) bodyOf(d *Decl, c Ctx, names []string, want Value, types []Va
 	}
 	c.Owner = true
 	c.More = d.Ensures
+	c.Held = ck.Frozen
 	c = c.give(d.Requires, "")
 	c.More = nil
 	entry := c.Held
@@ -263,7 +267,7 @@ func (ck *Checker) bodyOf(d *Decl, c Ctx, names []string, want Value, types []Va
 	c = c.watches(d.Ensures)
 	c.Assigned = map[string]bool{} // once more, because now it's known what calls write to
 	c.note(d.Body.List, append(d.Params[:len(d.Params):len(d.Params)], d.Results...))
-	named := false // whether the results are variables
+	var vars []int // the results that are variables
 	for i, r := range d.Results {
 		if r.Name == "_" {
 			continue
@@ -272,7 +276,7 @@ func (ck *Checker) bodyOf(d *Decl, c Ctx, names []string, want Value, types []Va
 		if z == nil {
 			fail(r.Type.Pos(), "a result with a name starts as zero, and that isn't allowed or not known here")
 		}
-		named = true
+		vars = append(vars, c.level())
 		c = c.add(Local{Name: r.Name, Type: types[i], ID: c.level(), At: r.Type.Pos(), Result: true}, z)
 	}
 
@@ -281,7 +285,7 @@ func (ck *Checker) bodyOf(d *Decl, c Ctx, names []string, want Value, types []Va
 		if e != nil {
 			at = e.Pos()
 		}
-		if e == nil && named {
+		if e == nil && len(vars) > 0 {
 			var list []Expr
 			for _, r := range d.Results {
 				list = append(list, &Ident{At: at, Name: r.Name})
@@ -309,7 +313,6 @@ func (ck *Checker) bodyOf(d *Decl, c Ctx, names []string, want Value, types []Va
 			for i, v := range out {
 				f = f.add(Local{Name: names[i], Type: types[i], ID: f.level()}, v)
 			}
-			c = c.runDeferred(at)
 			c.settled(at, nil)
 			c.returned(at, d, names, types, out)
 			f.Held, f.Gone, f.Facts = c.Held, c.Gone, c.Facts
@@ -328,10 +331,25 @@ func (ck *Checker) bodyOf(d *Decl, c Ctx, names []string, want Value, types []Va
 			c.ended(at, out)
 			return done
 		}
-		if e == nil {
-			return finish(c, nil)
+		returns := func(c Ctx, out []Value) Term {
+			if len(vars) == 0 {
+				return c.runDeferred(at, func(c Ctx) Term { return finish(c, out) })
+			}
+			for i, id := range vars { // what is deferred can still change these
+				c = c.add(c.Locals[id], out[i])
+			}
+			return c.runDeferred(at, func(c Ctx) Term {
+				out := slices.Clone(out)
+				for i, id := range vars {
+					out[i] = c.Env[c.current(id)]
+				}
+				return finish(c, out)
+			})
 		}
-		return c.values(e, types, finish)
+		if e == nil {
+			return returns(c, nil)
+		}
+		return c.values(e, types, returns)
 	})
 }
 
@@ -1008,7 +1026,7 @@ func (c Ctx) find(ptr Value) int {
 
 // onLine says where something else happened that matters for an error.
 func (c Ctx) onLine(at token.Pos) string {
-	if c.File == nil {
+	if n := int(at); c.File == nil || n < c.File.Base() || n > c.File.Base()+c.File.Size() {
 		return ""
 	}
 	return fmt.Sprintf(" on line %d", c.File.Position(at).Line)
@@ -1079,7 +1097,7 @@ func (c Ctx) deref(e *Deref) (Term, Value) {
 		if u.Level > 0 || !smallType(eval(c.Env, t)) && !hasMutex(eval(c.Env, t)) {
 			fail(e.At, "a pointer can only point to an ordinary type")
 		}
-		return TPrim{"*", []Term{t}}, VUniv{0}
+		return TPrim{Op: "*", Args: []Term{t}}, VUniv{0}
 	}
 	if isPointer(ty) && hasMutex(ty.(VPrim).Args[0]) {
 		fail(e.At, "this would copy the mutex too, so use the fields one by one")
@@ -1314,9 +1332,7 @@ func (c Ctx) effects(e Expr, want []Value, then func(Ctx, []Value) Term) Term {
 func (c Ctx) call(e *Call, g *Global, id *Ident, args []argument, need Value) (Ctx, []Value, []Value) {
 	if g.Decl.Any && len(args) > g.Arity {
 		for _, a := range args[g.Arity:] {
-			if _, ty := c.infer(a.Expr); isPointer(ty) {
-				fail(a.Pos(), "%s could look at what this points to, and nothing says that it may", id.Name)
-			}
+			c.shown(a, id)
 		}
 		args = args[:g.Arity]
 	}
@@ -1460,6 +1476,27 @@ func (c Ctx) call(e *Call, g *Global, id *Ident, args []argument, need Value) (C
 	return f, out, types
 }
 
+// shown checks an argument for ...any. The func looks at it while it runs, and doesn't
+// keep it. It may also call its method String or Error. If that panics, fmt says so in the
+// text, so it doesn't matter what the method requires, but it can't change memory.
+func (c Ctx) shown(a argument, id *Ident) {
+	t, ty := c.peek(a.Expr)
+	if isPointer(ty) {
+		p := eval(c.Env, t)
+		if !c.proves(prim("same", p, null(ty))) {
+			if err := try(func() { c.load(a.Expr, p, ty) }); err != nil {
+				err.Msg = id.Name + " could look at what this points to: " + err.Msg
+				panic(err)
+			}
+		}
+	}
+	for _, m := range []string{"String", "Error"} {
+		if g := c.Globals[typeName(ty)+"."+m]; g != nil && g.checked() && g.changes() {
+			fail(a.Pos(), "%s could call %s here, which changes memory", id.Name, m)
+		}
+	}
+}
+
 // ---- Statements
 
 func (c Ctx) do(s *Do, next func(Ctx) Term) Term {
@@ -1512,6 +1549,11 @@ func (c Ctx) do(s *Do, next func(Ctx) Term) Term {
 func (c Ctx) assignEffect(s *Assign, next func(Ctx) Term) Term {
 	targets := make([]Local, len(s.Names))
 	fresh := false
+	var want Value
+	if s.Type != nil {
+		t, _ := c.typ(s.Type)
+		want = eval(c.Env, t)
+	}
 	for i, id := range s.Names {
 		if id.Name == "_" {
 			continue
@@ -1522,8 +1564,11 @@ func (c Ctx) assignEffect(s *Assign, next func(Ctx) Term) Term {
 		}
 		fresh = true
 		targets[i] = c.target(id, s.Define)
+		if want != nil {
+			targets[i].Type, targets[i].ID = want, -1
+		}
 	}
-	if s.Define && !fresh {
+	if s.Define && !fresh && s.Type == nil && len(s.Names) > 1 {
 		fail(s.At, "there is no new variable on the left, so use = instead")
 	}
 	set := func(c Ctx, vals, types []Value) Term {
@@ -1546,6 +1591,9 @@ func (c Ctx) assignEffect(s *Assign, next func(Ctx) Term) Term {
 				}
 			} else {
 				c.fits(s.Values[0], types[i], v.Type)
+				if v.ID < 0 {
+					v.ID = c.level()
+				}
 			}
 			c = c.add(v, val)
 		}
@@ -1767,7 +1815,7 @@ func (c Ctx) ownerLoop(s *For, after func(Ctx) Term) Term {
 	if c.loopCalls(s.Cond) {
 		// The call runs every round, so it belongs inside.
 		body := *s.Body
-		stop := &If{At: s.At, Cond: &Not{s.Cond.Pos(), s.Cond}, Then: &Block{List: []Stmt{&Jump{s.At, token.BREAK}}, End: s.At}}
+		stop := &If{At: s.At, Cond: &Not{s.Cond.Pos(), s.Cond}, Then: &Block{List: []Stmt{&Jump{At: s.At, Go: token.BREAK}}, End: s.At}}
 		body.List = append([]Stmt{stop}, body.List...)
 		loop := *s
 		loop.Cond, loop.Body = &Ident{At: s.At, Name: "true"}, &body
@@ -2020,6 +2068,7 @@ func (c Ctx) rounds(s *For, drop map[dropped]bool, after func(Ctx) Term) Term {
 	in := round.inner()
 	in.Continue = func(c2 Ctx) Term { return c2.leave(top).stmts(prefix(s.Post), again) }
 	in.Break = func(c2 Ctx) Term { return after(c2.leave(top).dutiesAsBefore(c.Held)) }
+	in = in.labelled(s.Label)
 	in.stmts(s.Body.List, in.Continue)
 	ends.surely(top)
 	if endless {

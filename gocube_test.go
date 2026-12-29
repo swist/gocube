@@ -23,7 +23,7 @@ proof Stay[A any](x A) Path(A, x, x) { return func(i Interval) A { return x } }
 `
 
 func TestLessons(t *testing.T) {
-	for _, name := range []string{"lesson1.cube", "lesson2.cube", "lesson3.cube", "lesson4.cube", "lesson5.cube", "lesson6.cube", "lesson9.cube", "lesson10.cube", "lesson11.cube", "lesson12.cube", "lesson15.cube", "lesson16.cube", "lesson17.cube", "lesson18.cube", "lesson19.cube", "lesson20.cube"} {
+	for _, name := range []string{"lesson1.cube", "lesson2.cube", "lesson3.cube", "lesson4.cube", "lesson5.cube", "lesson6.cube", "lesson9.cube", "lesson10.cube", "lesson11.cube", "lesson12.cube", "lesson15.cube", "lesson16.cube", "lesson17.cube", "lesson18.cube", "lesson19.cube", "lesson20.cube", "lesson21.cube"} {
 		t.Run(name, func(t *testing.T) { testLesson(t, name) })
 	}
 }
@@ -37,7 +37,7 @@ func testLesson(t *testing.T, name string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(string(out), "\n") != strings.Count(string(src), "\n") {
+	if strings.Count(strings.TrimSuffix(string(out), onlyWide), "\n") != strings.Count(string(src), "\n") {
 		t.Error("erasure moved lines")
 	}
 	fset := token.NewFileSet()
@@ -221,7 +221,7 @@ func TestProverSound(t *testing.T) {
 	term := func() Value {
 		v := vars[r.IntN(3)]
 		for r.IntN(3) == 0 {
-			v = VPrim{"+", []Value{v, VLit{r.Int64N(8) - 4}}}
+			v = VPrim{Op: "+", Args: []Value{v, VLit{r.Int64N(8) - 4}}}
 		}
 		if r.IntN(5) == 0 {
 			return VLit{r.Int64N(8) - 4}

@@ -1,0 +1,13 @@
+//go:build ignore
+
+package main
+
+import "fmt"
+
+checked func main() {
+	sum := 1
+	for sum < 1000 invariant 0 < sum {
+		sum += sum
+	}
+	fmt.Println(sum)
+}

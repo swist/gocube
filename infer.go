@@ -463,6 +463,9 @@ func (c Ctx) typeText(v Value) (string, bool) {
 	case VVar:
 		return v.Name, v.Level >= 0 && c.lookup(v.Name) == v.Level
 	case VPrim:
+		if v.Name != "" {
+			return v.Name, c.lookup(v.Name) < 0
+		}
 		if v.Op == "[]" {
 			s, ok := c.typeText(v.Args[0])
 			return "[]" + s, ok
@@ -480,7 +483,7 @@ func (c Ctx) typeText(v Value) (string, bool) {
 			s, ok := c.typeText(v.Args[0])
 			return v.Op + " (" + s + ")", ok
 		}
-		return v.Op, (isNum(v) || v.Op == "bool" || v.Op == "string" || v.Op == "byte" || v.Op == "error" || v.Op == emptyStruct.Op) && c.lookup(v.Op) < 0
+		return v.Op, (isNum(v) || v.Op == "bool" || v.Op == "string" || isFloat(v) || isComplex(v) || v.Op == "error" || v.Op == emptyStruct.Op) && c.lookup(v.Op) < 0
 	case VData:
 		if c.lookup(v.D.Name) >= 0 {
 			return "", false

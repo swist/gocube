@@ -200,7 +200,7 @@ func typedSame(v, elem Value) Value {
 	case VIf:
 		return choose(v.Cond, func() Value { return typedSame(v.Then, elem) }, func() Value { return typedSame(v.Else, elem) })
 	case VPrim:
-		return VPrim{v.Op, append(v.Args[:2:2], elem)}
+		return VPrim{Op: v.Op, Args: append(v.Args[:2:2], elem)}
 	}
 	return v
 }
@@ -240,7 +240,7 @@ func (c Ctx) mapType(e *MapType) (Term, Value) {
 	if !isKey(eval(c.Env, k)) {
 		fail(e.Key.Pos(), "%s can't be the type of a key here. Only numbers, bools, strings, pointers and structs of those can", c.show(eval(c.Env, k)))
 	}
-	return TPrim{"map", []Term{k, v}}, VUniv{l}
+	return TPrim{Op: "map", Args: []Term{k, v}}, VUniv{l}
 }
 
 // isKey reports whether Go's == on this type is that of the theory. An error doesn't
@@ -248,7 +248,7 @@ func (c Ctx) mapType(e *MapType) (Term, Value) {
 func isKey(ty Value) bool {
 	switch t := ty.(type) {
 	case VPrim:
-		return isNum(t) || t.Op == "bool" || t.Op == "string" || t.Op == "byte" || t.Op == "*"
+		return isNum(t) || t.Op == "bool" || t.Op == "string" || t.Op == "*"
 	case VData:
 		if !t.D.Struct || t.D.Mutex != "" {
 			return false
@@ -634,7 +634,7 @@ func (c Ctx) every(e *Call) Term {
 	k := in.Env[c.level()]
 	in = in.assume(isElement(isMap(ty), xs, k, key), true)
 	in = in.assume(prim("same", in.Env[c.level()+1], element(isMap(ty), xs, k, key)), true)
-	return TPrim{"every", []Term{t, TLam{f.Type.Params[0].Name, TLam{f.Type.Params[1].Name, in.check(ret.X, vBool)}}, c.quote(key), TLit{isMap(ty)}}}
+	return TPrim{Op: "every", Args: []Term{t, TLam{f.Type.Params[0].Name, TLam{f.Type.Params[1].Name, in.check(ret.X, vBool)}}, c.quote(key), TLit{isMap(ty)}}}
 }
 
 // isElement says that k is a key of the map xs, or an index of the slice xs.

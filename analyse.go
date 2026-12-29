@@ -72,24 +72,19 @@ func analyse(dir string, files []*source, taken map[string]bool) (a analysis) {
 		report(e, false)
 		return a
 	}
-	ck := newChecker()
-	ck.File = file
-	ck.Taken = taken
-	ck.growing(decls)
-	ck.replacing(decls)
-	ck.ending(decls)
+	ck, ordered := prepare(fset, file, decls, p, taken)
 	for _, d := range decls {
 		a.places = append(a.places, p.places(d, fset)...)
 	}
 	failed := map[string]bool{}
-	for _, d := range usedFirst(decls, p.toks) {
+	for _, d := range ordered {
 		names := []string{d.Name, shortName(d.Name)}
 		for _, c := range d.Cons {
 			names = append(names, c.Name)
 		}
 		// Something that uses a failed declaration would only fail again.
 		uses := ""
-		for _, t := range p.toks[d.NameTok+1 : d.Last] {
+		for _, t := range d.toks[d.NameTok+1 : d.Last] {
 			if t.kind == token.IDENT && failed[t.lit] {
 				uses = t.lit
 				break

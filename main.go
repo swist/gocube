@@ -14,6 +14,7 @@ import (
 	goparser "go/parser"
 	"go/token"
 	"os"
+	"runtime/debug"
 )
 
 // posError is an error at a place in a file.
@@ -60,16 +61,14 @@ func pass(name string, src []byte, taken map[string]bool, again bool) (decls []*
 		}
 	}()
 	decls, p := parseFile(file, src, map[string]*Con{})
-	ck := newChecker()
-	ck.File = file
-	ck.Taken = taken
+	ck, ordered := prepare(fset, file, decls, p, taken)
 	if again { // it passed once already
 		note = "with its type arguments written out, this fails, which is a bug in gocube: "
 	}
-	ck.growing(decls)
-	ck.replacing(decls)
-	ck.ending(decls)
-	for _, d := range usedFirst(decls, p.toks) {
+	for _, d := range ordered {
+		if d.Std {
+			decls = append(decls, d)
+		}
 		ck.decl(d)
 	}
 	for _, body := range ck.Bodies {
@@ -91,9 +90,15 @@ func pass(name string, src []byte, taken map[string]bool, again bool) (decls []*
 		if err := checkErased(cmp.Or(f.name, name), []byte(f.text), ck.Build, ck.Sync); err != nil {
 			return decls, nil, nil, err
 		}
+		if err := unchanged(cmp.Or(f.name, name), []byte(f.text), ck.Vars); err != nil {
+			return decls, nil, nil, err
+		}
 	}
 	if ck.Build {
 		pieces[0].text += buildFunc
+	}
+	if wide {
+		pieces[0].text += onlyWide
 	}
 	return decls, joinFiles(pieces), nil, nil
 }
@@ -101,7 +106,7 @@ func pass(name string, src []byte, taken map[string]bool, again bool) (decls []*
 // usedFirst puts declarations after the ones that they use, as Go doesn't mind the
 // order. Those that use each other stay as they are, and then only the bodies of
 // checked funcs can do that.
-func usedFirst(decls []*Decl, toks []tok) (out []*Decl) {
+func usedFirst(decls []*Decl, consts map[string]*constDecl) (out []*Decl) {
 	names := map[string][]*Decl{}
 	full := map[string]bool{}
 	for _, d := range decls {
@@ -110,15 +115,22 @@ func usedFirst(decls []*Decl, toks []tok) (out []*Decl) {
 		full[d.Name] = true
 	}
 	seen := map[*Decl]bool{}
+	known := map[*constDecl]bool{}
 	var add func(d *Decl)
-	add = func(d *Decl) {
-		if seen[d] {
-			return
-		}
-		seen[d] = true
-		for i := d.First; i < d.Last; i++ {
+	variable := false // it's for a variable, which may be what a checked func gives
+	var look func(toks []tok, from, to int)
+	look = func(toks []tok, from, to int) {
+		for i := from; i < to; i++ {
 			if toks[i].kind != token.IDENT {
 				continue
+			}
+			name := toks[i].lit
+			if i > 1 && toks[i-1].kind == token.PERIOD {
+				name = toks[i-2].lit + "." + name
+			}
+			if k := consts[name]; k != nil && !known[k] { // its type has to be there
+				known[k] = true
+				look(k.toks, k.first, k.last)
 			}
 			exact := ""
 			if i > 1 && toks[i-1].kind == token.PERIOD && full[toks[i-2].lit+"."+toks[i].lit] {
@@ -131,13 +143,22 @@ func usedFirst(decls []*Decl, toks []tok) (out []*Decl) {
 				if after := toks[max(i-1, 0)].kind == token.PERIOD; after && !u.Method && u.Kind != "trusted" {
 					continue // a field
 				}
-				if u.Kind == "checked" {
+				if u.Kind == "checked" && !variable {
 					continue // only bodies can use it, and those come last
 				}
 				add(u)
 			}
 		}
-		out = append(out, d)
+	}
+	add = func(d *Decl) {
+		if !seen[d] {
+			seen[d] = true
+			old := variable
+			variable = d.Kind == "var" || d.Kind == "value"
+			look(d.toks, d.First, d.Last)
+			variable = old
+			out = append(out, d)
+		}
 	}
 	for _, d := range decls {
 		add(d)
@@ -190,6 +211,9 @@ func checkSync(name string, f *ast.File) error {
 }
 
 func main() {
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(400) // proofs make a lot of garbage
+	}
 	err := run(os.Args[1:])
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -221,6 +245,9 @@ func run(args []string) error {
 		return err
 	}
 	for _, d := range decls {
+		if d.Std {
+			continue
+		}
 		fmt.Printf("ok  %-5s %s\n", d.Kind, d.Name)
 	}
 	return nil
