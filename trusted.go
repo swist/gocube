@@ -56,6 +56,19 @@ func (p *parser) trusted(d *Decl, from int) {
 		d.Name = p.qualifiedName()
 		d.NameTok = p.i - 1
 		check = "var _ " + d.Name
+		if p.got(token.STRUCT) {
+			// Go has to agree about the fields that are written down. It may have more.
+			erased := len(p.erase)
+			p.bundle(d)
+			p.erase = p.erase[:erased]
+			d.Kind, d.Sort = "trusted", "struct"
+			check = "func _(x " + d.Name + ") { "
+			for _, f := range d.Fields {
+				check += "var _ *" + f.Text + " = &x." + f.Name + "; "
+			}
+			p.erase = append(p.erase, span{from, p.endOf(d.Last), check + "}; "})
+			return
+		}
 		if t := p.peek(); t.kind != token.SEMICOLON && t.kind != token.EOF { // Go has to agree that it's that
 			at := p.i
 			d.Result = p.typ()
@@ -104,7 +117,7 @@ func (p *parser) trusted(d *Decl, from int) {
 		written := d.Params
 		if n := len(d.Params); n > 0 {
 			if e, ok := d.Params[n-1].Type.(*Ellipsis); ok {
-				if id, ok := e.Elem.(*Ident); ok && id.Name == "any" {
+				if id, ok := e.Elem.(*Ident); ok && (id.Name == "any" || id.Name == anyName) {
 					if d.Pure {
 						fail(e.At, "a pure func can't end with ...any for now")
 					}
@@ -128,6 +141,10 @@ func (p *parser) trusted(d *Decl, from int) {
 			short = short[strings.LastIndex(short, ".")+1:]
 		}
 		check = "var _ func(" + strings.Join(ins, ", ") + ") (" + strings.Join(outs, ", ") + ") = " + recv + short
+		if d.Method && d.Pure && !strings.HasPrefix(ins[0], "*") { // it may need a pointer in Go
+			x := strings.Join(ins[1:], ", ")
+			check = "func _(x " + ins[0] + ") { var _ func(" + x + ") (" + strings.Join(outs, ", ") + ") = x." + short + " }"
+		}
 		if len(d.TParams) > 0 {
 			check = "func _" + brackets + "() { " + check + " }"
 			// A call says as much, and lets sort.Slice, which takes an any, have a []T.
@@ -167,8 +184,10 @@ func (p *parser) between(i int) string {
 }
 
 // lastEnd is the offset just after the last token.
-func (p *parser) lastEnd() int {
-	t := p.toks[p.i-1]
+func (p *parser) lastEnd() int { return p.endOf(p.i - 1) }
+
+func (p *parser) endOf(i int) int {
+	t := p.toks[i]
 	if t.lit != "" {
 		return p.file.Offset(t.pos) + len(t.lit)
 	}
@@ -199,6 +218,16 @@ func (p *parser) receiver(d *Decl) {
 	x := d.Params[0].Type
 	if ptr, ok := x.(*Deref); ok {
 		x = ptr.X
+	}
+	if call, ok := x.(*Call); ok && call.Bracket { // (s *Stack[T]), and T is declared by that
+		for _, a := range call.Args {
+			id, ok := a.(*Ident)
+			if !ok {
+				fail(a.Pos(), "this has to be a new name for the type")
+			}
+			d.TParams = append(d.TParams, Param{Name: id.Name, Type: &Ident{At: id.At, Name: "any"}})
+		}
+		x = call.Fn
 	}
 	switch x := x.(type) {
 	case *Ident:
@@ -256,14 +285,27 @@ func resultNames(d *Decl) []string {
 
 // trust adds a type or a variable that is only believed.
 func (ck *Checker) trust(d *Decl) {
+	if d.Sort == "struct" {
+		ck.structure(d)
+		ck.Globals[d.Name].Data.Partial = true
+		return
+	}
 	c := ck.newCtx(d)
 	if d.Sort == "type" && d.Result != nil {
 		t, l := c.typ(d.Result)
-		ck.Globals[d.Name] = &Global{Type: VUniv{l}, Val: withName(eval(nil, t), d.Name), Decl: d}
+		ck.Globals[d.Name] = &Global{Type: VUniv{Level: l}, Val: withName(eval(nil, t), d.Name), Decl: d}
+		return
+	}
+	if d.Iface != nil {
+		if ck.Ifaces == nil {
+			ck.Ifaces = map[string]*Iface{}
+		}
+		ck.Ifaces[d.Name] = d.Iface
+		ck.Globals[d.Name] = &Global{Type: VUniv{Level: 0}, Val: VPrim{Op: ifacePrefix + d.Name}, Decl: d}
 		return
 	}
 	if d.Sort == "type" {
-		ck.Globals[d.Name] = &Global{Type: VUniv{0}, Val: VPrim{Op: opaque + d.Name}, Decl: d}
+		ck.Globals[d.Name] = &Global{Type: VUniv{Level: 0}, Val: VPrim{Op: opaque + d.Name}, Decl: d}
 		return
 	}
 	t, _ := c.typ(d.Result)
@@ -291,7 +333,7 @@ func isNilable(ty Value) bool {
 		return true
 	}
 	p, ok := ty.(VPrim)
-	return ok && (p.Op == "*" || isChan(ty) || p.Op == "error" || strings.HasPrefix(p.Op, opaque))
+	return ok && (p.Op == "*" || isChan(ty) || isIface(p) || strings.HasPrefix(p.Op, opaque))
 }
 
 // qualified recognises errors.Is and time.Time, if they are declared as trusted.
@@ -319,6 +361,9 @@ func typeName(ty Value) string {
 	case VPrim:
 		if t.Name != "" {
 			return t.Name
+		}
+		if isIface(t) {
+			return ifaceName(t)
 		}
 		if name, ok := strings.CutPrefix(t.Op, opaque); ok {
 			return name
@@ -403,17 +448,18 @@ func (c Ctx) resolve(e *Call) *Call {
 	if sel.Name != "Error" && !c.hasMethod(sel.Name) {
 		return e
 	}
+	c.promote(sel)
 	if m, ok := sel.X.(*Sel); ok && c.isMutexField(m) {
 		return e
 	}
 	quiet := c
 	quiet.Uses, quiet.Need = nil, nil
 	x, ty := quiet.peek(sel.X)
-	name := typeName(ty) + "." + sel.Name
-	g := c.Globals[name]
-	if g == nil || g.Decl == nil || !g.Decl.Method {
+	g := c.ownMethod(ty, sel.Name)
+	if g == nil {
 		return e
 	}
+	name := g.Decl.Name
 	if name == "error.Error" {
 		c.mustProve(sel.At, "that this error isn't nil", negate(prim("same", eval(c.Env, x), null(ty))))
 	}

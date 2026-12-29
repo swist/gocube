@@ -1,0 +1,15 @@
+package log
+
+import "log"
+
+trusted func log.Print(args ...any)
+trusted func log.Println(args ...any)
+trusted func log.Printf(format string, args ...any)
+trusted func log.Fatal(args ...any)
+	ensures false
+trusted func log.Fatalln(args ...any)
+	ensures false
+trusted func log.Fatalf(format string, args ...any)
+	ensures false
+trusted func log.SetFlags(flag int)
+trusted func log.SetPrefix(prefix string)

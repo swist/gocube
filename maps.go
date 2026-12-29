@@ -238,10 +238,10 @@ func equalMaps(level int, a, b Value) bool {
 func (c Ctx) mapType(e *MapType) (Term, Value) {
 	k, _ := c.typ(e.Key)
 	v, l := c.typ(e.Elem)
-	if !isKey(eval(c.Env, k)) {
+	if !isKey(eval(c.Env, k)) && c.bound(eval(c.Env, k)) != comparable {
 		fail(e.Key.Pos(), "%s can't be the type of a key here. Only numbers, bools, strings, pointers and structs of those can", c.show(eval(c.Env, k)))
 	}
-	return TPrim{Op: "map", Args: []Term{k, v}}, VUniv{l}
+	return TPrim{Op: "map", Args: []Term{k, v}}, VUniv{Level: l}
 }
 
 // isKey reports whether Go's == on this type is that of the theory. An error doesn't
@@ -251,7 +251,7 @@ func isKey(ty Value) bool {
 	case VPrim:
 		return isNum(t) || t.Op == "bool" || t.Op == "string" || t.Op == "*"
 	case VData:
-		if !t.D.Struct || t.D.Mutex != "" {
+		if !t.D.Struct || t.D.Mutex != "" || t.D.Partial {
 			return false
 		}
 		for _, f := range t.D.Cons[0].Fields {
@@ -325,7 +325,12 @@ func (c Ctx) commaOk(s *Assign, call *Call, next func(Ctx) Term) Term {
 		c.infer(call) // makes sure that the value may be taken out
 		has, v = c.lookUp(eval(c.Env, t), ty.(VPrim), call.Args[0])
 	}
-	vals, types := []Value{v, has}, []Value{ty.(VPrim).Args[1], vBool}
+	return c.commaPair(s, v, has, ty.(VPrim).Args[1], next)
+}
+
+// commaPair goes on after v, ok := e. If the first name is _, v may be nil.
+func (c Ctx) commaPair(s *Assign, v, ok, ty Value, next func(Ctx) Term) Term {
+	vals, types := []Value{v, ok}, []Value{ty, vBool}
 	out, fresh := c, false
 	var terms []Term
 	for i, id := range s.Names {

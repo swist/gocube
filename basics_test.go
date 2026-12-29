@@ -136,7 +136,7 @@ func TestBasicsReject(t *testing.T) {
 		"point to a pure var":  {`func F() *Point { return &Origin }`, "nothing may change it"},
 		"wrong about one":      {`checked func F() { assert Primes[0] == 3 }`, "can't prove"},
 		"wrong trusted const":  {`trusted const time.Second = 5; checked func F() { }`, "duplicate"},
-		"no library func":      {`checked func F() { fmt.Fprintln(3) }`, "undefined"},
+		"no library func":      {`checked func F() { fmt.Sscanln("3") }`, "undefined"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := goCheck(basicsGo + c.src)

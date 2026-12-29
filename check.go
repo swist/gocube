@@ -84,13 +84,26 @@ type Checker struct {
 	Enders         map[string]bool         // the trusted types whose values may end, see cancel.go
 	Bodies         []func()                // the bodies of checked funcs, which may use each other
 	Consts         map[string]*constDecl
-	Vars           map[string]bool // the variables that never change, see vars.go
-	Frozen         []cell          // and what they point to
-	Changing       []global        // the variables that do change, see globals.go
-	Everybody      []share         // and those that everybody may lock
+
+	// For interfaces, see interfaces.go.
+	Ifaces    map[string]*Iface
+	Methods   map[Stmt][]Stmt      // what goes before a statement with x.M in it
+	Lists     [][][]given          // see newList
+	Embeds    bool                 // some struct has an embedded field
+	InIfaces  []Value              // the types of what is in some interface
+	AskedFor  []Value              // the interfaces that one is asked for, as in x.(Stringer)
+	AskedAt   map[string]token.Pos // and where
+	Fulfilled map[string]bool      // which types keep the contracts of which interfaces
+	Printed   token.Pos            // where an interface is printed
+	Compares  token.Pos            // where two interfaces are compared
+	Vars      map[string]bool      // the variables that never change, see vars.go
+	Frozen    []cell               // and what they point to
+	Changing  []global             // the variables that do change, see globals.go
+	Everybody []share              // and those that everybody may lock
 }
 
 type Ctx struct {
+	First bool // nothing of this expression ran yet, so a call may change memory, see hoist
 	*Checker
 	Locals []Local
 	Env    Env
@@ -202,6 +215,12 @@ func (ck *Checker) decl(d *Decl) {
 	// func F[A any](x A) B { return e } is one curried function whose first
 	// arguments happen to be types.
 	c := ck.newCtx(d)
+	if g := ck.Globals[strings.TrimSuffix(d.Name, "."+shortName(d.Name))]; d.Method && g != nil && g.Decl != nil && len(g.Decl.TParams) == len(d.TParams) {
+		d.TParams = append([]Param(nil), d.TParams...)
+		for i, p := range g.Decl.TParams {
+			d.TParams[i].Type = p.Type // [T comparable] is only written there
+		}
+	}
 	all := append(append([]Param(nil), d.TParams...), d.Params...)
 	doms := make([]Term, len(all))
 	var kinds []kind
@@ -315,6 +334,9 @@ func (c Ctx) telescope(ps []Param, result Expr) (Term, int) {
 // domain is typ, except that Interval is allowed too. It is not an ordinary type: you
 // can take a dimension as a parameter, but not return one or compare two.
 func (c Ctx) domain(e Expr) (Term, int) {
+	if b := boundOf(e); b != "" {
+		return TUniv{Bound: b}, 1
+	}
 	if id, ok := e.(*Ident); ok && c.lookup(id.Name) < 0 {
 		if id.Name == "Interval" && !c.Pure {
 			return TInterval{}, 0
@@ -326,10 +348,15 @@ func (c Ctx) domain(e Expr) (Term, int) {
 // ---- Checking against a known type
 
 func (c Ctx) check(e Expr, want Value) Term {
-	if k, ok := c.isConst(e); ok {
+	if k, ok := c.isConst(e); ok && !isIface(want) {
 		if _, isType := want.(VUniv); !isType {
 			return c.converted(e, k, want).term()
 		}
+	}
+	if isIface(want) && !isIdent(e, "nil") {
+		c.Need = nil
+		t, got := c.infer(e)
+		return c.fitTo(e, t, got, want)
 	}
 	if f, ok := e.(*FuncLit); ok {
 		return c.checkFunc(f.Type.Params, f.Type.Result, f.Body, want, f.Pos())
@@ -369,7 +396,7 @@ func (c Ctx) check(e Expr, want Value) Term {
 		// Where a type is needed, x == y is one: that of the paths from x to y.
 		if b, ok := e.(*Binary); ok && b.Op == token.EQL {
 			t, l := c.equation(b.At, b.L, b.R)
-			c.fits(e, VUniv{l}, u)
+			c.fits(e, VUniv{Level: l}, u)
 			return t
 		}
 	}
@@ -381,8 +408,9 @@ func (c Ctx) check(e Expr, want Value) Term {
 	t, got := in.infer(e)
 	c.Need = nil
 	t, got = c.instantiate(e, t, got, want)
-	if _, ok := want.(VUniv); ok {
+	if u, ok := want.(VUniv); ok {
 		c.noMutex(e.Pos(), eval(c.Env, t))
+		c.fulfilsBound(e.Pos(), eval(c.Env, t), u.Bound)
 	}
 	c.fits(e, got, want)
 	return t
@@ -513,13 +541,15 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 		}
 		switch e.Name {
 		case "any":
-			return TUniv{0}, VUniv{1}
+			return TUniv{Level: 0}, VUniv{Level: 1}
+		case anyName:
+			return quote(0, vAny), VUniv{Level: 0}
 		case "byte":
-			return TPrim{Op: "uint8"}, VUniv{0}
+			return TPrim{Op: "uint8"}, VUniv{Level: 0}
 		case "rune":
-			return TPrim{Op: "int32"}, VUniv{0}
+			return TPrim{Op: "int32"}, VUniv{Level: 0}
 		case "int", "bool", "string", "error", "uint", "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64", "float32", "float64", "complex64", "complex128":
-			return TPrim{Op: e.Name}, VUniv{0}
+			return TPrim{Op: e.Name}, VUniv{Level: 0}
 		case "true", "false":
 			return TLit{e.Name == "true"}, vBool
 		case "Build":
@@ -528,7 +558,7 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 			fail(e.At, "%s has to be called right here, as in %s(...)", e.Name, e.Name)
 		case "nil":
 			fail(e.At, "nil has no type of its own, so it can only be used where a pointer is needed")
-		case "owns", "reads", "sends", "receives", "shared", "old", "owed", "coming", "drained", "arrives", "ends", "ended":
+		case "owns", "reads", "sends", "receives", "shared", "frozen", "old", "owed", "coming", "drained", "arrives", "ends", "ended":
 			fail(e.At, "%s needs one argument, as in %s(p)", e.Name, e.Name)
 		case "Interval":
 			fail(e.At, "Interval is only allowed as the type of a parameter")
@@ -544,6 +574,10 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 
 	case *Known:
 		return c.quote(e.V), e.Ty
+
+	case *TypeAssert:
+		_, v, ty := c.asserted(e)
+		return c.quote(v), ty
 
 	case *computed:
 		v, ty := e.F(c)
@@ -601,7 +635,7 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 		if e.Value {
 			return c.quote(c.zero(emptyStruct)), emptyStruct
 		}
-		return TPrim{Op: emptyStruct.Op}, VUniv{0}
+		return TPrim{Op: emptyStruct.Op}, VUniv{Level: 0}
 
 	case *MapType:
 		return c.mapType(e)
@@ -617,7 +651,7 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 
 	case *Slice:
 		t, l := c.typ(e.Elem)
-		return TPrim{Op: "[]", Args: []Term{t}}, VUniv{l}
+		return TPrim{Op: "[]", Args: []Term{t}}, VUniv{Level: l}
 
 	case *Unary:
 		return c.unary(e)
@@ -634,10 +668,10 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 	case *FuncType:
 		if len(e.Params) == 0 {
 			t, l := c.typ(e.Result)
-			return TPrim{Op: nullary, Args: []Term{t}}, VUniv{l}
+			return TPrim{Op: nullary, Args: []Term{t}}, VUniv{Level: l}
 		}
 		t, l := c.telescope(e.Params, e.Result)
-		return t, VUniv{l}
+		return t, VUniv{Level: l}
 
 	case *FuncLit:
 		t, _ := c.telescope(e.Type.Params, e.Type.Result)
@@ -658,14 +692,14 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 		if id, ok := e.Fn.(*Ident); ok && id.Name == "Path" && c.lookup("Path") < 0 && !c.Pure {
 			if len(e.Args) == 2 {
 				t, l := c.equation(id.At, e.Args[0], e.Args[1])
-				return t, VUniv{l}
+				return t, VUniv{Level: l}
 			}
 			if len(e.Args) != 3 {
 				fail(id.At, "Path needs its two ends: Path(from, to), or Path(Type, from, to)")
 			}
 			a, l := c.typ(e.Args[0])
 			av := eval(c.Env, a)
-			return TPath{a, c.check(e.Args[1], av), c.check(e.Args[2], av)}, VUniv{l}
+			return TPath{a, c.check(e.Args[1], av), c.check(e.Args[2], av)}, VUniv{Level: l}
 		}
 		if id, ok := e.Fn.(*Ident); ok && id.Name == "Transport" && c.lookup("Transport") < 0 && !c.Pure {
 			if len(e.Args) != 4 {
@@ -673,7 +707,7 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 			}
 			// The only new typing rule of lesson 2. A line of types is a
 			// function from Interval to any.
-			toAny := VPi{"i", VInterval{}, func(Value) Value { return VUniv{0} }}
+			toAny := VPi{"i", VInterval{}, func(Value) Value { return VUniv{Level: 0} }}
 			line := c.check(e.Args[0], toAny)
 			from := c.check(e.Args[1], VInterval{})
 			to := c.check(e.Args[2], VInterval{})
@@ -902,6 +936,9 @@ func (c Ctx) binary(e *Binary) (Term, Value) {
 	if isString(ty) {
 		return c.stringOrder(e, l, r), vBool
 	}
+	if _, isVar := ty.(VVar); isVar {
+		return c.boundOrder(e, l, r, ty)
+	}
 	if isFloat(ty) || isComplex(ty) {
 		switch e.Op {
 		case token.LSS, token.LEQ, token.GTR, token.GEQ:
@@ -1028,8 +1065,16 @@ func (c Ctx) sameTerm(ty Value, l Term, r Expr) Term {
 			return TIf{TPrim{Op: "made", Args: []Term{l}}, TLit{false}, TLit{true}}
 		}
 	}
+	bound := c.bound(ty)
 	switch {
-	case prim && (p.Op == "string" || p.Op == "error"):
+	case bound == comparable, c.Spec && isVar(ty):
+	case bound == ordered:
+		return TPrim{Op: "equal", Args: []Term{c.quote(ty), l, c.check(r, ty)}}
+	case prim && p.Op == "string":
+	case prim && isIface(ty) && (!isNil || p.Op == "error"):
+		if !isNil && !c.Spec {
+			c.comparesIfaces(r.Pos())
+		}
 	case !prim && isNil && isFunc(ty):
 	case prim && isNilable(ty) && (isNil || isPointer(ty) || isChan(ty)):
 	case c.Spec && prim && !isNum(p) && p.Op != "bool" && !isPointer(ty):
@@ -1102,7 +1147,7 @@ func (c Ctx) quote(v Value) Term { return quote(c.level(), v) }
 func quote(n int, v Value) Term {
 	switch v := v.(type) {
 	case VUniv:
-		return TUniv{v.Level}
+		return TUniv(v)
 	case VInterval:
 		return TInterval{}
 	case VEnd:
@@ -1227,6 +1272,16 @@ func show(names []string, v Value) string {
 		switch {
 		case v.Name != "":
 			return v.Name
+		case v.Op == "boxed":
+			return strings.Join(args[1:], "")
+		case v.Op == "unboxed":
+			return args[1] + ".(" + strings.Trim(args[0], "\"") + ")"
+		case v.Op == "kind":
+			return "the type in " + args[0]
+		case v.Op == "frozen":
+			return "*" + args[0]
+		case strings.HasPrefix(v.Op, ifacePrefix):
+			return v.Op[len(ifacePrefix):]
 		case strings.HasPrefix(v.Op, opaque):
 			if name := v.Op[len(opaque):]; len(args) == 0 {
 				return name

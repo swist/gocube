@@ -1,0 +1,23 @@
+package color
+
+import "image/color"
+
+trusted type color.Color interface {
+	RGBA() (r, g, b, a uint32)
+}
+trusted type color.Model interface {
+	Convert(c color.Color) color.Color
+}
+trusted type color.RGBA struct {
+	R, G, B, A uint8
+}
+trusted func (c color.RGBA) RGBA() (r, g, b, a uint32)
+trusted type color.Gray struct {
+	Y uint8
+}
+trusted func (c color.Gray) RGBA() (r, g, b, a uint32)
+
+trusted var color.RGBAModel color.Model
+	ensures color.RGBAModel != nil
+trusted var color.GrayModel color.Model
+	ensures color.GrayModel != nil

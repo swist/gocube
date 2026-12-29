@@ -1,0 +1,28 @@
+package os
+
+import "os"
+
+// Files can be used by several goroutines at once, so nobody has to own one.
+trusted type os.File
+trusted var os.Stdin *os.File
+	ensures os.Stdin != nil
+trusted var os.Stdout *os.File
+	ensures os.Stdout != nil
+trusted var os.Stderr *os.File
+	ensures os.Stderr != nil
+trusted func (f *os.File) Read(b []byte) (n int, err error)
+	requires f != nil
+	preserves owns(b)
+	ensures 0 <= n && n <= len(b)
+trusted func (f *os.File) Write(b []byte) (n int, err error)
+	requires f != nil && reads(b)
+	ensures 0 <= n && n <= len(b) && (n == len(b) || err != nil)
+trusted func (f *os.File) Close() error
+	requires f != nil
+
+trusted var os.Args []string
+trusted func os.Exit(code int)
+	ensures false
+trusted func os.Getenv(key string) string
+trusted func os.LookupEnv(key string) (string, bool)
+trusted func os.ReadFile(name string) ([]byte, error)

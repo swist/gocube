@@ -70,9 +70,9 @@ func (c Ctx) resultsType(e *Results) (Term, Value) {
 		ts = append(ts, t)
 	}
 	if len(ts) == 0 {
-		return TPrim{Op: noResult.Op}, VUniv{0}
+		return TPrim{Op: noResult.Op}, VUniv{Level: 0}
 	}
-	return TPrim{Op: "results", Args: ts}, VUniv{0}
+	return TPrim{Op: "results", Args: ts}, VUniv{Level: 0}
 }
 
 // isFunc reports whether ty is a type of funcs, and not one that says something.
@@ -188,7 +188,7 @@ func (c Ctx) closure(lit *FuncLit, scope *Ctx) *closure {
 
 // onlyCalled reports whether a name only comes up in calls, where it isn't in a contract.
 func (c Ctx) onlyCalled(name string) bool {
-	ok, defined := true, 0
+	ok := true
 	var walk func(any)
 	walk = func(n any) {
 		switch n := n.(type) {
@@ -206,8 +206,9 @@ func (c Ctx) onlyCalled(name string) bool {
 			return
 		case *Assign:
 			for _, id := range n.Names {
-				if id.Name == name {
-					defined++
+				// f := ... alone on the left is always a new variable
+				if id.Name == name && !(n.Define && len(n.Names) == 1) {
+					ok = false
 				}
 			}
 			for _, v := range n.Values {
@@ -238,7 +239,7 @@ func (c Ctx) onlyCalled(name string) bool {
 		children(n, walk)
 	}
 	walk(c.Body)
-	return ok && defined == 1
+	return ok
 }
 
 // localCall finds what a call of such a name runs.

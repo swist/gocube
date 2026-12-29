@@ -51,7 +51,7 @@ func (c Ctx) number(e Expr) (Term, Value) {
 	c.Need = vInt
 	t, ty := c.infer(e)
 	c.Need = nil
-	if t, ty = c.instantiate(e, t, ty, vInt); !isNum(ty) && !isFloat(ty) && !isComplex(ty) && !isString(ty) {
+	if t, ty = c.instantiate(e, t, ty, vInt); !isNum(ty) && !isFloat(ty) && !isComplex(ty) && !isString(ty) && c.bound(ty) == "" {
 		c.fits(e, ty, vInt)
 	}
 	return t, ty

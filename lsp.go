@@ -486,6 +486,7 @@ var builtinDoc = map[string]string{
 	"checked":            "**checked**: a func that may change memory it owns, and is kept in the Go.",
 	"owns":               "**owns(p)**: only whoever has this may write to `*p`, so nobody else is using it. It implies `p != nil`.\n\nIn separation logic: `p ↦ _`.",
 	"reads":              "**reads(p)**: `*p` may be read, and doesn't change. It comes back by itself after the call.",
+	"frozen":             "**frozen(p)**: nobody ever writes to `*p` again, nor to what belongs to it. So everybody may read it, also at the same time.",
 	"sends":              "**sends(ch)**: `ch` is open, and stays open until this func returns. It may send, but not close. For that it needs `owns(ch)`.",
 	"receives":           "**receives(ch)**: may receive from `ch`, and so may others. Only needed for a channel with a promise.",
 	"promise":            "**promise owed(ch) == n**: right after `ch` is made. Exactly `n` values will be sent before it's closed. Erased, so nothing counts when it runs.",

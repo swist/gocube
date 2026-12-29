@@ -88,7 +88,7 @@ func (ck *Checker) alias(d *Decl) {
 	if l > 0 {
 		fail(d.Result.Pos(), "this isn't an ordinary type")
 	}
-	typ := Term(TUniv{0})
+	typ := Term(TUniv{Level: 0})
 	for i := len(doms) - 1; i >= 0; i-- {
 		typ = TPi{d.TParams[i].Name, doms[i], typ}
 		val = TLam{d.TParams[i].Name, val}
@@ -492,7 +492,7 @@ func (e *emitter) checkUse(k int) {
 		t := e.toks[i]
 		if t.kind == token.IDENT && e.globals[t.lit] == nil && !builtin[t.lit] && !bound[t.lit] && e.toks[i-1].kind != token.PERIOD {
 			bound[t.lit] = true
-			c = c.bind(t.lit, VUniv{0})
+			c = c.bind(t.lit, VUniv{Level: 0})
 		}
 	}
 	g := e.globals[e.toks[k].lit]
@@ -504,7 +504,7 @@ func (e *emitter) checkUse(k int) {
 		}
 		if g.Kinds[i] == kindType && r[1] > r[0]+1 && e.toks[r[0]+1].kind == token.PERIOD {
 			// time.Duration, or another type from elsewhere.
-			c = c.bind("_", VUniv{0})
+			c = c.bind("_", VUniv{Level: 0})
 			ty = pi.Cod(c.Env[c.level()-1])
 			continue
 		}

@@ -71,8 +71,8 @@ func pass(name string, src []byte, taken map[string]bool, again bool) (decls []*
 		}
 		ck.decl(d)
 	}
-	for _, body := range ck.Bodies {
-		body()
+	for i := 0; i < len(ck.Bodies); i++ {
+		ck.check(i)
 	}
 	ck.mixed()
 	for _, e := range ck.noHangs() {
@@ -102,6 +102,14 @@ func pass(name string, src []byte, taken map[string]bool, again bool) (decls []*
 		pieces[0].text += onlyWide
 	}
 	return decls, joinFiles(pieces), nil, nil
+}
+
+// check checks one of the bodies. That can add more of them.
+func (ck *Checker) check(i int) {
+	ck.Bodies[i]()
+	if i == len(ck.Bodies)-1 {
+		ck.crossChecks()
+	}
 }
 
 // usedFirst puts declarations after the ones that they use, as Go doesn't mind the

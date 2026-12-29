@@ -106,8 +106,8 @@ func analyse(dir string, files []*source, taken map[string]bool) (a analysis) {
 		}
 	}
 	// Funcs only rely on each other's contracts, so each body can have its own error.
-	for _, body := range ck.Bodies {
-		if e := try(body); e != nil {
+	for i := 0; i < len(ck.Bodies); i++ {
+		if e := try(func() { ck.check(i) }); e != nil {
 			report(e, false)
 		}
 	}

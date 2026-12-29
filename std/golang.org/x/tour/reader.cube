@@ -1,0 +1,12 @@
+package reader
+
+import (
+	"io"
+
+	"golang.org/x/tour/reader"
+)
+
+// Validate says so if r gives something else than A. That isn't checked.
+trusted func reader.Validate(r io.Reader)
+	requires r != nil
+	preserves owns(r)

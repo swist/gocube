@@ -91,6 +91,7 @@ func (c Ctx) viewOf(e Expr) (*alias, Value) {
 	case *Deref:
 		return through(e.X)
 	case *Sel:
+		c.promote(e)
 		v, ty := through(e.X)
 		if v == nil {
 			v, ty = c.viewOf(e.X)
@@ -211,12 +212,26 @@ func (c Ctx) root(at token.Pos, v *alias) (val, ty Value) {
 		c.notHeld(at, v.ptr, "that "+v.name+" may be read here")
 	}
 	m := c.Held[i]
+	if !v.fits(m.Type) { // in code that never runs, all pointers can be proved to be the same
+		c.notHeld(at, v.ptr, "that "+v.name+" may be read here")
+	}
 	c.isThere(at, m, "that "+v.name+" may be read here")
 	if m.ID != v.cell && v.crosses() {
 		fail(at, "this is a part of %s, and somebody else had that since. It may have another slice by now, so look it up again", v.name)
 	}
 	c.used(m, false)
 	return m.Val, m.Type
+}
+
+func (v *alias) fits(ty Value) bool {
+	if len(v.path) == 0 {
+		return true
+	}
+	d, ok := ty.(VData)
+	if f := v.path[0].field; f != "" {
+		return ok && d.D.field(f) >= 0
+	}
+	return !ok
 }
 
 // follow goes along a path. If val is nil, it's only about the type.
@@ -475,6 +490,11 @@ func (c Ctx) viewDecl(s *Assign, next func(Ctx) Term) Term {
 		return nil
 	}
 	id := s.Names[0]
+	if s.Type != nil {
+		if t, _ := c.typ(s.Type); isIface(eval(c.Env, t)) {
+			return nil // a copy goes in the interface
+		}
+	}
 	switch x := s.Values[0].(type) {
 	case *AddressOf:
 		if !isPlace(x.X) {
@@ -893,6 +913,12 @@ func (c Ctx) cutOut(e *Call, id *Ident, args []argument, vals []Value) (Ctx, fun
 		if len(c.Views) == 0 {
 			break
 		}
+		if b, ok := v.(VPrim); ok && b.Op == "boxed" {
+			v = b.Args[1]
+			if c.Gave != nil && slices.ContainsFunc(*c.Gave, func(g given) bool { return equal(c.level(), g.ptr, v) }) {
+				continue // it's not lent, but given away
+			}
+		}
 		p := c.pointedAt(v)
 		if p == nil || slices.ContainsFunc(parts, func(o *pointed) bool { return equal(c.level(), o.ptr, p.ptr) }) {
 			continue
@@ -935,7 +961,7 @@ func (c Ctx) cutOut(e *Call, id *Ident, args []argument, vals []Value) (Ctx, fun
 		news := make([]Value, len(parts))
 		for k, p := range parts {
 			i := slices.IndexFunc(c.Held, func(m cell) bool { return equal(c.level(), m.Ptr, p.ptr) })
-			if i < 0 {
+			if i < 0 || c.Held[i].Frozen {
 				fail(args[from[k]].Pos(), "%s keeps this pointer, or doesn't say that it gives it back. It leads into %s, so that isn't possible", id.Name, p.view.name)
 			}
 			news[k] = c.Held[i].Val

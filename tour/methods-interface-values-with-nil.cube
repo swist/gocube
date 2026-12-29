@@ -1,0 +1,38 @@
+//go:build ignore
+
+package main
+
+import "fmt"
+
+pure type I interface {
+	M()
+}
+
+pure type T struct {
+	S string
+}
+
+checked func (t *T) M() requires t == nil || reads(t) {
+	if t == nil {
+		fmt.Println("<nil>")
+		return
+	}
+	fmt.Println(t.S)
+}
+
+checked func main() {
+	var i I
+
+	var t *T
+	i = t
+	describe(i)
+	i.M()
+
+	i = &T{"hello"}
+	describe(i)
+	i.M()
+}
+
+checked func describe(i I) {
+	fmt.Printf("(%v, %T)\n", i, i)
+}

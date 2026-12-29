@@ -1,0 +1,13 @@
+package tree
+
+import "golang.org/x/tour/tree"
+
+// Nobody writes to a tree once it's there.
+trusted type tree.Tree struct {
+	Left  *tree.Tree
+	Value int
+	Right *tree.Tree
+} requires (Left == nil || frozen(Left)) && (Right == nil || frozen(Right))
+
+trusted func tree.New(k int) *tree.Tree
+	ensures frozen(result)

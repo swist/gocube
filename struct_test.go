@@ -80,7 +80,7 @@ func TestStructsReject(t *testing.T) {
 		"path to nowhere":           {`proof P(n, i int, p i == 9, h Slot) Slot { return Slot{h.Length, p(1)} }`, "what Slot requires"},
 		"nothing from nothing":      {`pure func F(xs []Never, i int) int { if 0 <= i && i < len(xs) && xs[i].X == 0 { return 1 }; return 1 / 0 }`, "divisor"},
 		"nothing from nothing 2":    {`pure func G(xs []Never, i int) int { if 0 <= i && i < len(xs) { return xs[i].X }; return 0 }; pure func F(xs []Never, i int) int { if G(xs, i) == 3 || i == 4 { return 1 / 0 }; return 1 }`, "divisor"},
-		"itself":                    {`pure type Loop struct { X []Loop } requires true`, "undefined"},
+		"itself":                    {`pure type Loop struct { X Loop } requires true`, "can't be part of another one"},
 		"proof field":               {`pure type T struct { X int; P proof(x int) x == x } requires true`, "put the condition in the requires"},
 		"requires a bag":            {`pure func F(a, b Bag) bool { return a == b }`, "or pointers, but this"},
 		"requires that crashes":     {`pure type T struct { X int } requires 1 / X == 1`, "divisor"},

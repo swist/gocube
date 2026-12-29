@@ -49,7 +49,7 @@ func (ck *Checker) data(d *Decl) {
 	var self []Term // the data type applied to its own parameters
 	for _, p := range d.TParams {
 		t, k := c.typeParam(p)
-		if k != kindType {
+		if k != kindType || boundOf(p.Type) != "" {
 			fail(p.Type.Pos(), "a data type's parameters must be ordinary types for now")
 		}
 		c = c.bind(p.Name, eval(c.Env, t))
@@ -63,7 +63,7 @@ func (ck *Checker) data(d *Decl) {
 	// under wraps a type or a term in the parameters.
 	pi := func(t Term) Value {
 		for i := n - 1; i >= 0; i-- {
-			t = TPi{d.TParams[i].Name, TUniv{0}, t}
+			t = TPi{d.TParams[i].Name, TUniv{Level: 0}, t}
 		}
 		return eval(nil, t)
 	}
@@ -75,7 +75,7 @@ func (ck *Checker) data(d *Decl) {
 	}
 
 	added := map[string]*Global{
-		d.Name: {Type: pi(TUniv{0}), Val: lam(TData{data, self}), Arity: n, Kinds: make([]kind, n), Data: data},
+		d.Name: {Type: pi(TUniv{Level: 0}), Val: lam(TData{data, self}), Arity: n, Kinds: make([]kind, n), Data: data},
 	}
 	data.Open = true
 	for _, con := range d.Cons {

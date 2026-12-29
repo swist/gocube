@@ -11,3 +11,10 @@ trusted pure func errors.Is(err, target error) bool
 	ensures target != nil || result == (err == nil)
 trusted pure func errors.Unwrap(err error) error
 	ensures err != nil || result == nil
+
+// target has to point to something that has a method Error, or to an interface. If As finds
+// one, that's in *target, and it's frozen as everything in an error is.
+trusted func errors.As[T any](err error, target *T) bool
+	preserves owns(target)
+	ensures result || *target == old(*target)
+	ensures !result || err != nil

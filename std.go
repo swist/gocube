@@ -160,7 +160,14 @@ func prepare(files *token.FileSet, file *token.File, decls []*Decl, p *parser, t
 	}
 
 	// Which are used?
-	used := map[string]bool{} // time.Duration, and .Seconds
+	used := map[string]bool{".Error": true} // time.Duration, and .Seconds
+	methods := func(d *Decl) { // whatever goes in an interface has to have these
+		if d.Iface != nil {
+			for _, m := range d.Iface.Methods {
+				used["."+m] = true
+			}
+		}
+	}
 	seen := map[*constDecl]bool{}
 	var look func(toks []tok, from, to int)
 	look = func(toks []tok, from, to int) {
@@ -186,6 +193,7 @@ func prepare(files *token.FileSet, file *token.File, decls []*Decl, p *parser, t
 	}
 	for _, d := range decls {
 		look(d.toks, d.First, d.Last)
+		methods(d)
 	}
 	var out []*Decl
 	for more := true; more; {
@@ -199,6 +207,7 @@ func prepare(files *token.FileSet, file *token.File, decls []*Decl, p *parser, t
 			if need {
 				out = append(out, d)
 				look(d.toks, d.First, d.Last)
+				methods(d)
 				used[d.Name] = true
 				more = true
 			}
