@@ -153,9 +153,17 @@ How checked code deals with memory that changes. Lessons 10 to 17 work today. **
 - **`Cluster` is yours**, and not a type with everything in it. So the match can only talk about kinds that you named, and that's also the list of what has to wake the controller.
 - **An object from the server is a deep copy.** What its pointers point to is equal, and the pointers themselves never are.
 
+## Choices made for one child for each item
+
+- **One item stands for all.** `every` in the match becomes a claim about an item that nobody chose. So the prover never has to guess for which item it needs something, which is what makes nested `every`s slow.
+- **Nobody writes invariants for the cluster.** There are few that make sense: a part of the match always holds, or once its turn has come, and an object is as it was until then. The checker tries all of them and drops what doesn't last. What it looks for doesn't depend on your code, so an invariant with another shape is never found.
+- **Owners are checked for each object of the match**, and only if somebody else can break it with that one.
+- **After server-side apply, a zero says nothing.** In Go it can mean "I don't care", so the checker takes it that way.
+- **An error in a list counts as an error.** The checker keeps track of whether something in `errs` isn't nil, and not of how many there are.
+
 ## Later
 
-**Children in a loop.** One object for each item of a list needs an invariant that says which of them are done already.
+**Counting what's left in the cluster.** `decreases` for a controller that deletes one object in each run, or scales up and down by the length of a list, needs the number of objects with some property.
 
 **What a channel says about all its values.** The count is there now. The next step is which values they are, for example all of `nums`, in any order. Also a `done` channel that gives memory back when it is closed.
 

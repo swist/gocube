@@ -240,7 +240,7 @@ func TestProverSound(t *testing.T) {
 	for range 3000 {
 		var facts []Fact
 		for range 2 + r.IntN(4) {
-			facts = append(facts, Fact{cond(), r.IntN(2) == 0})
+			facts = append(facts, Fact{cond(), r.IntN(2) == 0, 0})
 		}
 		possible, cases := false, 5000
 		for n := range int64(512) {

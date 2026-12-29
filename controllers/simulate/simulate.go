@@ -10,6 +10,7 @@ import (
 	"maps"
 	"math/rand/v2"
 	"reflect"
+	"slices"
 	"strconv"
 
 	jsonpatch "github.com/evanphx/json-patch/v5"
@@ -17,6 +18,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -31,6 +33,7 @@ type Program struct {
 	New     func(client.Client, *runtime.Scheme) func(context.Context, ctrl.Request) (ctrl.Result, error)
 	Matches func(api.Website, map[types.NamespacedName]appsv1.Deployment) bool
 	Wakes   string // "Owns" or "Watches", if it has one of those for Deployments
+	Hosts   bool   // whether it has a Deployment for each host, and not just one
 }
 
 type id struct {
@@ -49,6 +52,7 @@ type cluster struct {
 	seen          map[string]int // for each kind, how far its cache is
 	last          int
 	wakes         string
+	children      []types.NamespacedName // what others change
 	queued        bool
 
 	failing, others bool   // whether requests fail and runs stop, and others change things
@@ -160,19 +164,24 @@ func (c *cluster) number() *int32 {
 // other is a change by somebody else.
 func (c *cluster) other() {
 	site, _ := c.now()[id{website, me}].(*api.Website)
-	child := id{deployment, me}
+	child := id{deployment, c.children[c.r.IntN(len(c.children))]}
 	d, _ := c.now()[child].(*appsv1.Deployment)
 	switch what := c.r.IntN(10); {
 	case site == nil:
-		c.create(&api.Website{ObjectMeta: metav1.ObjectMeta{Namespace: me.Namespace, Name: me.Name}, Spec: api.WebsiteSpec{Replicas: c.number(), Paused: c.chance(4)}})
+		c.create(&api.Website{ObjectMeta: metav1.ObjectMeta{Namespace: me.Namespace, Name: me.Name}, Spec: api.WebsiteSpec{Replicas: c.number(), Hosts: c.hosts(), Paused: c.chance(4)}})
 	case what == 0:
 		c.put(id{website, me}, nil)
 	case what < 3:
 		site = site.DeepCopy()
-		site.Spec.Replicas, site.Spec.Paused = c.number(), c.chance(4)
+		site.Spec.Replicas, site.Spec.Hosts, site.Spec.Paused = c.number(), c.hosts(), c.chance(4)
 		c.put(id{website, me}, site)
 	case d == nil:
-		d = &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: me.Namespace, Name: me.Name}}
+		d = &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: child.key.Namespace, Name: child.key.Name}}
+		if site != nil && len(c.children) > 1 && c.chance(2) { // from before some host went away
+			yes := true
+			d.OwnerReferences = []metav1.OwnerReference{{APIVersion: "web.example.com/v1", Kind: website, Name: site.Name, UID: site.UID, Controller: &yes}}
+			d.Labels = map[string]string{"app": me.Name}
+		}
 		d.Spec.Replicas = c.number()
 		c.create(d)
 	case what == 3:
@@ -205,11 +214,28 @@ func (c *cluster) show() string {
 	if o, ok := c.now()[id{website, me}].(*api.Website); ok {
 		s = fmt.Sprintf("site %s paused %v ready %d", n(o.Spec.Replicas), o.Spec.Paused, o.Status.ReadyReplicas)
 	}
-	d, ok := c.now()[id{deployment, me}].(*appsv1.Deployment)
-	if !ok {
-		return s + ", no deployment"
+	if len(c.children) > 1 {
+		if o, ok := c.now()[id{website, me}].(*api.Website); ok {
+			s += fmt.Sprintf(" hosts %v", o.Spec.Hosts)
+		}
 	}
-	return fmt.Sprintf("%s, deployment %s ready %d owners %d", s, n(d.Spec.Replicas), d.Status.ReadyReplicas, len(d.OwnerReferences))
+	for _, key := range c.children {
+		if d, ok := c.now()[id{deployment, key}].(*appsv1.Deployment); ok {
+			s += fmt.Sprintf(", %s has %s ready %d owners %d", key.Name, n(d.Spec.Replicas), d.Status.ReadyReplicas, len(d.OwnerReferences))
+		}
+	}
+	return s
+}
+
+// hosts gives some of a, b and c, and sometimes one of them twice.
+func (c *cluster) hosts() (hosts []string) {
+	if len(c.children) == 1 {
+		return nil
+	}
+	for range c.r.IntN(4) {
+		hosts = append(hosts, string(rune('a'+c.r.IntN(3))))
+	}
+	return hosts
 }
 
 func (c *cluster) matches(p Program) bool {
@@ -242,6 +268,59 @@ func (c *cluster) Get(_ context.Context, key client.ObjectKey, o client.Object, 
 	return nil
 }
 
+func (c *cluster) List(_ context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	c.step()
+	if err := c.fails(); err != nil {
+		return err
+	}
+	var o client.ListOptions
+	o.ApplyOptions(opts)
+	ds := list.(*appsv1.DeploymentList)
+	ds.Items = nil
+	for k, d := range c.history[c.seen[deployment]] {
+		if k.kind == deployment && (o.Namespace == "" || o.Namespace == k.key.Namespace) && (o.LabelSelector == nil || o.LabelSelector.Matches(labels.Set(d.GetLabels()))) {
+			ds.Items = append(ds.Items, *d.DeepCopyObject().(*appsv1.Deployment))
+		}
+	}
+	return nil
+}
+
+// apply is server-side apply. Owner references are told apart by their UID, and the other lists are
+// taken as they are.
+func (c *cluster) apply(o client.Object, opts []client.PatchOption) error {
+	var options client.PatchOptions
+	options.ApplyOptions(opts)
+	if o.GetObjectKind().GroupVersionKind().Kind == "" || options.FieldManager == "" || o.GetResourceVersion() != "" {
+		return errors.New("the server doesn't take this")
+	}
+	return c.change("apply", o, func(k id, have client.Object) error {
+		if have == nil {
+			made := o.DeepCopyObject().(client.Object)
+			clearStatus(made, nil)
+			c.create(made)
+			write(o, c.now()[k])
+			return nil
+		}
+		if options.Force == nil || !*options.Force {
+			return apierrors.NewConflict(schema.GroupResource{Resource: k.kind}, k.key.Name, errors.New("somebody else has set this"))
+		}
+		next, err := patched(have, o, client.Merge)
+		if err != nil {
+			return err
+		}
+		refs := next.GetOwnerReferences()
+		for _, old := range have.GetOwnerReferences() {
+			if !slices.ContainsFunc(refs, func(r metav1.OwnerReference) bool { return r.UID == old.UID }) && (old.Controller == nil || metav1.GetControllerOf(next) == nil) {
+				refs = append(refs, old)
+			}
+		}
+		next.SetOwnerReferences(refs)
+		clearStatus(next, have)
+		c.store(k, have, next, o)
+		return nil
+	})
+}
+
 // change is a request that changes something. If it fails, then the server may have done it anyway.
 func (c *cluster) change(what string, o client.Object, f func(k id, have client.Object) error) error {
 	c.step()
@@ -254,7 +333,7 @@ func (c *cluster) change(what string, o client.Object, f func(k id, have client.
 	have := c.now()[k]
 	var refused error
 	switch version := o.GetResourceVersion(); {
-	case what != "create" && have == nil:
+	case what != "create" && what != "apply" && have == nil:
 		refused = apierrors.NewNotFound(resource, k.key.Name)
 	case what == "create" && version != "":
 		refused = apierrors.NewBadRequest("resourceVersion should not be set on objects to be created")
@@ -337,7 +416,10 @@ func patched(have, o client.Object, p client.Patch) (client.Object, error) {
 	return next, json.Unmarshal(merged, next)
 }
 
-func (c *cluster) Patch(_ context.Context, o client.Object, p client.Patch, _ ...client.PatchOption) error {
+func (c *cluster) Patch(_ context.Context, o client.Object, p client.Patch, opts ...client.PatchOption) error {
+	if p == client.Apply {
+		return c.apply(o, opts)
+	}
 	return c.change("patch", o, func(k id, have client.Object) error {
 		next, err := patched(have, o, p)
 		if err == nil {
@@ -409,6 +491,13 @@ func Try(p Program, seed uint64) (problem error) {
 			problem = fmt.Errorf("seed %d: %w\n%s", seed, problem, joined(c.log))
 		}
 	}()
+	c.children = []types.NamespacedName{me}
+	if p.Hosts {
+		c.children = nil
+		for _, host := range []string{"a", "b", "c", "0", "1"} {
+			c.children = append(c.children, types.NamespacedName{Namespace: me.Namespace, Name: me.Name + "-" + host})
+		}
+	}
 	c.failing, c.others = true, true
 	for range c.r.IntN(25) {
 		c.step1(p)
@@ -422,11 +511,12 @@ func Try(p Program, seed uint64) (problem error) {
 	c.say("calm: %s", c.show())
 	runs, since, reports, calm := 0, 0, c.r.IntN(5), len(c.history)-1
 	for ; runs < 200; runs++ {
-		if d, ok := c.now()[id{deployment, me}].(*appsv1.Deployment); ok && reports > 0 && c.chance(6) {
+		child := id{deployment, c.children[c.r.IntN(len(c.children))]}
+		if d, ok := c.now()[child].(*appsv1.Deployment); ok && reports > 0 && c.chance(6) {
 			// The controller for Deployments goes on, and says how far it is.
 			d = d.DeepCopy()
 			d.Status.ReadyReplicas = int32(c.r.IntN(4))
-			c.put(id{deployment, me}, d)
+			c.put(child, d)
 			c.say("ready: %s", c.show())
 			reports, since, calm = reports-1, runs, len(c.history)-1
 		}

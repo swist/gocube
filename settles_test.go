@@ -127,7 +127,7 @@ func TestSettles(t *testing.T) {
 		return settlesHead + strings.Replace(settlesFunc, "BODY", body, 1) + settlesSetup
 	}
 	manual, util := whole(getThenWrite), whole(createOrUpdate)
-	tests := []struct{ name, text, want string }{
+	runSettles(t, []settlesCase{
 		{"manual", manual, ""},
 		{"util", util, ""},
 		{"retry", changed(t, manual, "return ctrl.Result{}, r.Update(ctx, &have)", `return ctrl.Result{}, retry.RetryOnConflict(retry.DefaultRetry, func() error {
@@ -202,16 +202,24 @@ pure func gone`), "still matches after creating this appsv1.Deployment"},
 		{"one for all", changed(t, util, "Name: site.Name, Namespace: site.Namespace}}\n\t_, err", "Name: \"web\", Namespace: site.Namespace}}\n\t_, err", "types.NamespacedName{Namespace: site.Namespace, Name: site.Name}", "types.NamespacedName{Namespace: site.Namespace, Name: \"web\"}"), "this appsv1.Deployment has the same name for every api.Website"},
 		{"semantic diff", changed(t, manual, "if size(have) == wanted(site) && metav1.IsControlledBy(&have, &site) {", "same := have.DeepCopy()\n\tsame.Spec.Replicas = want.Spec.Replicas\n\tif equality.Semantic.DeepEqual(have.Spec, same.Spec) && metav1.IsControlledBy(&have, &site) {", "\tapierrors \"", "\t\"k8s.io/apimachinery/pkg/api/equality\"\n\tapierrors \""), ""},
 		{"no such func", changed(t, util, "settles upToDate", "settles wanted"), "pure func(site S, c Cluster) bool"},
-	}
+	})
+}
+
+type settlesCase struct{ name, text, want string }
+
+func runSettles(t *testing.T, tests []settlesCase) {
+	t.Helper()
 	gocube := buildGocube(t)
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			file := filepath.Join("controllers", "settles-"+strings.ReplaceAll(test.name, " ", "-")+".tmp.cube")
+			file := filepath.Join("controllers", "settles-"+strings.ReplaceAll(strings.ReplaceAll(t.Name(), "/", "-"), " ", "-")+".tmp.cube")
 			if err := os.WriteFile(file, []byte(test.text), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			defer os.Remove(file)
+			if os.Getenv("KEEP") == "" {
+				defer os.Remove(file)
+			}
 			out, err := exec.Command(gocube, "check", file).CombinedOutput()
 			switch {
 			case test.want == "" && err != nil:

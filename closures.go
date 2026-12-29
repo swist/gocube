@@ -1018,7 +1018,7 @@ func (c Ctx) callValue(call *Call, f, ty Value, then func(Ctx, []Value) Term) Te
 		c.waitsFor(call.Pos(), option{point: anyFunc})
 		var vals []Value
 		for i, r := range outs {
-			name := "result of " + c.text(argument{Expr: call.Fn})
+			name := resultOf + c.text(argument{Expr: call.Fn})
 			if i > 0 {
 				name = "result " + fmt.Sprint(i+1) + strings.TrimPrefix(name, "result")
 			}

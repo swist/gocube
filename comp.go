@@ -201,7 +201,7 @@ func (c Ctx) replace(level int, r Value) Ctx {
 	}
 	facts := make([]Fact, len(c.Facts))
 	for i, f := range c.Facts {
-		facts[i] = Fact{eval(env, quote(n, f.V)), f.Is}
+		facts[i] = Fact{eval(env, quote(n, f.V)), f.Is, 0}
 	}
 	if c.Want != nil {
 		c.Want = eval(env, quote(n, c.Want))

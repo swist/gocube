@@ -79,7 +79,7 @@ func (ck *Checker) throughPointers(decls []*Decl) {
 func (ck *Checker) changing(d *Decl, v, ty Value) {
 	ptr := VPrim{Op: opaque + "&" + d.Name}
 	ck.Globals[d.Name] = &Global{Decl: d, Type: prim("*", ty), Val: ptr}
-	ck.Axioms = append(ck.Axioms, Fact{prim("same", ptr, null(prim("*", ty))), false})
+	ck.Axioms = append(ck.Axioms, Fact{V: prim("same", ptr, null(prim("*", ty))), Is: false})
 	if hasMutex(ty) {
 		ck.Everybody = append(ck.Everybody, share{ptr, ty, nil})
 		return

@@ -1,0 +1,15 @@
+package errors
+
+import utilerrors "k8s.io/apimachinery/pkg/util/errors"
+
+trusted type utilerrors.Aggregate interface {
+	error
+	Errors() []error
+	Is(err error) bool
+}
+
+// Those that are nil are left out.
+trusted func utilerrors.NewAggregate(errlist []error) utilerrors.Aggregate
+	requires reads(errlist)
+	ensures result == nil || len(errlist) > 0
+	ensures result != nil || every(errlist, func(i int, e error) bool { return e == nil })

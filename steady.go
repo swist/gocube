@@ -136,11 +136,24 @@ func (c Ctx) stillSteady(s *For, top cell, now Value, drop map[dropped]bool) dro
 }
 
 // assignedFields lists the fields that get another value in a loop, and "" if a pointer to
-// something else than a struct is written through.
+// something else than a struct is written through. It's a first guess, and stillSteady finds
+// what is missing here. So what a variable of the loop itself points to is left out: most
+// often that's new in each round.
 func assignedFields(s *For) map[string]bool {
 	out := map[string]bool{}
+	inside := map[string]bool{}
 	visit(s, func(n any) {
-		if s, ok := n.(*Store); ok {
+		switch s := n.(type) {
+		case *Var:
+			inside[s.Name.Name] = true
+		case *Assign:
+			for _, l := range s.Names {
+				inside[l.Name] = inside[l.Name] || s.Define
+			}
+		}
+	})
+	visit(s, func(n any) {
+		if s, ok := n.(*Store); ok && !inside[rootOf(s.Place)] {
 			switch p := s.Place.(type) {
 			case *Sel:
 				out[p.Name] = true
@@ -150,6 +163,22 @@ func assignedFields(s *For) map[string]bool {
 		}
 	})
 	return out
+}
+
+// rootOf is d for d.Spec.Replicas.
+func rootOf(e Expr) string {
+	for {
+		switch x := e.(type) {
+		case *Sel:
+			e = x.X
+		case *Deref:
+			e = x.X
+		case *Ident:
+			return x.Name
+		default:
+			return ""
+		}
+	}
 }
 
 // ---- Counters

@@ -168,10 +168,10 @@ Helpers in your package need nothing extra. They are looked at again where they'
 
 - **Pausing.** `if site.Spec.Paused { return }` ends without a match. Say so in `upToDate`, as in `site.Spec.Paused || ...`.
 - **`Owns` for something that should be gone.** If somebody else makes it later, the controller isn't told. Use `Watches`.
-- **Server-side apply, `DeleteAllOf` and `CreateOrPatch`.** `Patch` works with `client.MergeFrom`.
+- **`DeleteAllOf` and `CreateOrPatch`.** `Patch` works with `client.MergeFrom`, and since [lesson 27](LESSON-27.md) with `client.Apply`.
 - **A fixed name such as `"config"`** for what the controller makes. Two `Website`s would fight over it.
 - **`GenerateName`**, and so a ReplicaSet as Kubernetes itself does it. That one counts what it expects to see, in memory.
-- **Writing to the cluster in a loop.** The checker forgets what is there after each round. That rules out one child for each item of a list, which is the largest gap.
+- **Some ways of writing to the cluster in a loop.** One child for each item of a list works since [lesson 27](LESSON-27.md).
 - **The client in a goroutine**, or in a func that is kept for later.
 - **Changing your own Spec.** That's what the user asked for.
 

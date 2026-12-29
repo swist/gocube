@@ -19,6 +19,7 @@ type Self struct {
 	Arity    int
 	Requires bool
 	Types    int // how many of the arguments go in [ ]
+	G        *Global
 }
 
 // Rec says which recursive calls are allowed: argument Arg must be one of the

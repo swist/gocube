@@ -652,7 +652,14 @@ func (c Ctx) loop(s *For, after func(Ctx) Term) Term {
 		}
 		return TLam{"self", body}
 	}
-	var t Term = TLoop{len(vars), lambda(cond), lambda(step)}
+	loop := TLoop{N: len(vars), Cond: lambda(cond), Step: lambda(step)}
+	if c.Self != nil {
+		loop.G = c.Self.G
+		for i := range c.Self.Arity {
+			loop.Of = append(loop.Of, TVar{len(c.Locals) - 1 - i})
+		}
+	}
+	var t Term = loop
 	for _, id := range vars {
 		t = TApp{t, TVar{len(c.Locals) - 1 - c.current(id)}}
 	}
