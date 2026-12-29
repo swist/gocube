@@ -1,4 +1,4 @@
-# Lesson 29: what was true when you looked
+# Lesson 31: what was true when you looked
 
 ```sh
 cd controllers && gocube check patterns/43-still-true.cube
