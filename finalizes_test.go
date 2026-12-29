@@ -173,6 +173,7 @@ func TestCleansUpAll(t *testing.T) {
 		{"all of, and asks the server", live(changed(t, waits, list, all+"\n\t\t"+list)), ""},
 		{"other label", changed(t, usual, `"infra"), owner)`, `"infra"), client.MatchingLabels{"app": site.Name})`), "but not its namespace"},
 		{"each", live(each), ""},
+		{"each, from the cache of another field", changed(t, live(each), "APIReader: mgr.GetAPIReader()", "APIReader: mgr.GetClient()"), "holds when this takes the finalizer off"},
 		{"each, from the cache", each, "holds when this takes the finalizer off"},
 		{"waits", live(waits), ""},
 		{"one at a time", live(one), ""},
