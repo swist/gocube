@@ -168,7 +168,7 @@ proof cleanedUp(site api.Website, c Cluster) bool { return bucketGone(bucketOf(s
 
 `TestSettlesRandom` writes deleting controllers too now, right and wrong ones. The simulated cluster has finalizers, on your object and sometimes on a child. It looks after each write whether something is left that nobody would clean up, and half of the time somebody deletes the object.
 
-Of 156 such controllers, the checker accepted 82, and all 82 cleaned up in 2,000 simulated clusters each. It refused 74, and 53 of them went wrong in the simulation. Most of the other 21 were wrong as well, in a way that has to happen at the wrong moment, but some weren't.
+In the last run, the checker accepted 66 of 100 such controllers, and all 66 cleaned up in 2,000 simulated clusters each. Of the 34 that it refused, 32 went wrong in the simulation, and 2 didn't. While I was working on this, 82 others were accepted and held as well.
 
 I also broke twelve of the new rules on purpose, and the tests noticed seven. For the other five I found no controller that only that rule refuses, so they may not be needed.
 
