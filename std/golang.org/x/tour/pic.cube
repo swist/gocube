@@ -1,0 +1,7 @@
+package pic
+
+import "golang.org/x/tour/pic"
+
+// Show panics if the picture is smaller than what it asks for. That isn't checked.
+trusted func pic.Show(f func(dx, dy int) [][]uint8)
+	requires calls(f, func(dx, dy int) bool { return dx == 256 && dy == 256 })

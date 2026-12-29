@@ -1,0 +1,27 @@
+//go:build ignore
+
+package main
+
+import (
+	"fmt"
+	"math"
+)
+
+pure type Vertex struct {
+	X, Y float64
+}
+
+checked func (v Vertex) Abs() float64 {
+	return math.Sqrt(v.X*v.X + v.Y*v.Y)
+}
+
+checked func (v *Vertex) Scale(f float64) preserves owns(v) {
+	v.X = v.X * f
+	v.Y = v.Y * f
+}
+
+checked func main() {
+	v := Vertex{3, 4}
+	v.Scale(10)
+	fmt.Println(v.Abs())
+}

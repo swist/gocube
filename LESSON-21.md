@@ -4,7 +4,7 @@
 go run . check examples/lesson21.cube
 ```
 
-Until now, a `.cube` file could hold a lot about goroutines and very little of everything else. No floats, no `const`, no `s[1:3]`, no `fallthrough`. The programs of [A Tour of Go](https://go.dev/tour) are a good test for that. Put `checked` before every func, and see what is refused. At first that was all 94 of them. This lesson is about the 45 that pass now. They are in [`tour/`](tour), and three small edits were needed.
+Until now, a `.cube` file could hold a lot about goroutines and very little of everything else. No floats, no `const`, no `s[1:3]`, no `fallthrough`. The programs of [A Tour of Go](https://go.dev/tour) are a good test for that. Put `checked` before every func, and see what is refused. At first that was all 94 of them. This lesson is about the first 45 that pass. The programs are in [`tour/`](tour), with a list of what had to be edited.
 
 | Go | What the checker knows about it |
 |---|---|
@@ -13,7 +13,7 @@ Until now, a `.cube` file could hold a lot about goroutines and very little of e
 | `& \| ^ &^ << >>` | the value for constants, and bounds: `h & 15` is at most 15 |
 | `int64`, `uint64` | wrap around at 64 bits |
 | strings | length, single bytes, `s[i:j]`, `range`, `[]byte(s)` |
-| `xs[i:j]` | length and elements, as a value that nobody changes |
+| `xs[i:j]` | length and elements ([lesson 22](LESSON-22.md) is about writing to it) |
 | `var`, `x, y = y, x`, `a.X, a.Y = f()` | |
 | `switch` with `break` and `fallthrough`, labels | |
 | `defer` of anything | runs last to first, and may change named results |
@@ -63,8 +63,6 @@ In a contract, `==` between floats means the same value. So NaN is NaN there, an
 
 ### 2. Correct code is refused
 
-- **`xs[i:j]` with `j` beyond the length.** Go allows it up to the capacity.
-- **Changing `xs` while part of it is in use.** `ys := xs[1:3]` is a value here, and `xs[1] = 0` would change it.
 - **Changing what a deferred call gets**, if that is a slice, a map or a pointer.
 - **Newton's method.** Nobody proved that it always settles, so the loop also counts to 100.
 - **A `pure var` that is set in `init`.**

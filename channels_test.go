@@ -173,7 +173,7 @@ func TestChannelsReject(t *testing.T) {
 		"pure receive":          {`pure func F(ch chan int) int { return <-ch }`, "only a checked func"},
 		"pure make":             {`pure func F(n int) int { ch := make(chan int); return 1 }`, "only a checked func"},
 		"receive in a contract": {`checked func F(ch chan int) requires <-ch == 1 { }`, "only a checked func"},
-		"in a func literal":     {`checked func F(ch chan int) { f := func(n int) int { return <-ch } }`, "only a checked func"},
+		"in a func literal":     {`checked func F(ch chan int) func(int) int { return func(n int) int { return <-ch } }`, "may never come"},
 		"a mutex by value":      {`checked func F(ch chan Counter) { }`, "mutex"},
 		"select on nothing":     {`checked func F(b bool) { select { case b: } }`, ""},
 		"receive in a place":    {`checked func F(ch chan int) { xs := make([]int, 9); xs[<-ch] = 1 }`, "line of its own"},

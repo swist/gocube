@@ -27,6 +27,7 @@ type (
 		Key, Elem Expr
 	}
 	MapLit struct { // map[K]V{k: v}
+		Ty         Value // or its type, if that isn't written here
 		Type       *MapType
 		Keys, Vals []Expr
 	}
@@ -88,7 +89,7 @@ func sameKey(ty, k, j Value) Value {
 		if t.Op == "bool" {
 			return choose(k, func() Value { return j }, func() Value { return negate(j) })
 		}
-		if t.Op == "[]" {
+		if t.Op == "[]" || t.Op == "array" {
 			return prim("same", k, j, t.Args[0])
 		}
 	case VData:
@@ -265,8 +266,13 @@ func isKey(ty Value) bool {
 
 // mapLit checks map[K]V{k: v}. Go puts them in one after the other.
 func (c Ctx) mapLit(e *MapLit) (Term, Value) {
-	t, _ := c.mapType(e.Type)
-	ty := eval(c.Env, t).(VPrim)
+	var ty VPrim
+	if e.Ty != nil {
+		ty = e.Ty.(VPrim)
+	} else {
+		t, _ := c.mapType(e.Type)
+		ty = eval(c.Env, t).(VPrim)
+	}
 	m := prim("empty", ty.Args[0])
 	for i := range e.Keys {
 		k, v := eval(c.Env, c.check(e.Keys[i], ty.Args[0])), eval(c.Env, c.check(e.Vals[i], ty.Args[1]))
@@ -384,7 +390,7 @@ func (c Ctx) mayWriteMap(place Expr) {
 	switch p := place.(type) {
 	case *Ident:
 		c.writable(p, "write to")
-	case *Sel:
+	case *Sel, *Deref:
 		c.mayWrite(p)
 	default:
 		fail(place.Pos(), "only a map in a variable or a field can be changed")
@@ -406,12 +412,31 @@ func (c Ctx) handedOver(e Expr) bool {
 		return false
 	}
 	l := c.Locals[i]
-	return l.New && !c.Locals[l.ID].Result && l.Borrow == "" && !c.escaped(id, l.At).IsValid() && !c.usedAfter(id, l.At).IsValid()
+	if !l.New || c.Locals[l.ID].Result || l.Borrow != "" || c.escaped(id, l.At).IsValid() || c.usedAfter(id, l.At).IsValid() {
+		return false
+	}
+	if v := l.View; v != nil {
+		if v.ptr != nil || v.dead != "" || try(func() { c.unshared(id.At, v.id) }) != nil {
+			return false
+		}
+		l = c.Locals[c.current(v.id)]
+		if !l.Hidden && c.usedAfter(&Ident{At: id.At, Name: l.Name}, l.At).IsValid() {
+			return false
+		}
+	}
+	c.Given[l.At] = id.At // who comes to it another way finds this
+	return true
 }
 
 // usedAfter finds a use of a variable that may come after the one at id. It is id itself if
 // that runs more than once.
 func (c Ctx) usedAfter(id *Ident, declared token.Pos) (found token.Pos) {
+	said := map[any]bool{} // func literals in contracts, which run only there
+	saying := func(es ...Expr) {
+		for _, e := range es {
+			visit(e, func(n any) { said[n] = true })
+		}
+	}
 	var walk func(n any, again bool)
 	walk = func(n any, again bool) {
 		switch n := n.(type) {
@@ -422,9 +447,14 @@ func (c Ctx) usedAfter(id *Ident, declared token.Pos) (found token.Pos) {
 			return
 		case *For:
 			again = again || n.At <= id.At && id.At <= n.Body.End && declared < n.At
-		case *Routine, *FuncLit:
+			saying(n.Invariants...)
+		case *Assert:
+			saying(n.X)
+		case *Routine:
 			again = true
-		case *Assert, *Promise:
+		case *FuncLit:
+			again = again || !said[n]
+		case *Promise:
 			return
 		case *StructLit: // not the names of the fields
 			for _, v := range n.Values {

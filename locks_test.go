@@ -104,7 +104,7 @@ func TestLocksReject(t *testing.T) {
 		"in a struct":        {`pure type T struct { C Counter }`, "must not be copied"},
 		"as a type argument": {`checked func F(b *Box[Counter]) { }`, "must not be copied"},
 		"through a generic":  {`checked func G[A any](p, q *A) preserves owns(p) && owns(q) { *p = *q }; checked func F(c, d *Counter) preserves owns(c) && owns(d) { G(c, d) }`, "type argument"},
-		"as a variable":      {`checked func F() { c := Counter{Count: 0, Max: 0} }`, "must not be copied"},
+		"as a variable":      {`checked func F() { c := Counter{Count: 0, Max: 0}; d := c }`, "copy the mutex"},
 		"in requires":        {`pure type T struct { mu sync.Mutex; X int } requires mu == mu`, "isn't a value"},
 		"two in one":         {`pure type T struct { a sync.Mutex; b sync.Mutex; X int }`, "only have one mutex"},
 		"shared without one": {`checked func F(p *Account) requires shared(p) { }`, "sync.Mutex"},

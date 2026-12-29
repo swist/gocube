@@ -29,6 +29,21 @@ import (
 // opaque starts the name of everything that the theory can't look into.
 const opaque = "trusted:"
 
+// namesOf lists what to hand on to call the same func again, or "" if something has no name.
+func namesOf(params []Param) string {
+	var names []string
+	for _, x := range params {
+		if x.Name == "" || x.Name == "_" {
+			return ""
+		}
+		if _, ok := x.Type.(*Ellipsis); ok {
+			x.Name += "..."
+		}
+		names = append(names, x.Name)
+	}
+	return strings.Join(names, ", ")
+}
+
 func (p *parser) trusted(d *Decl, from int) {
 	if t := p.peek(); t.kind == token.IDENT && t.lit == "pure" {
 		p.next()
@@ -115,6 +130,17 @@ func (p *parser) trusted(d *Decl, from int) {
 		check = "var _ func(" + strings.Join(ins, ", ") + ") (" + strings.Join(outs, ", ") + ") = " + recv + short
 		if len(d.TParams) > 0 {
 			check = "func _" + brackets + "() { " + check + " }"
+			// A call says as much, and lets sort.Slice, which takes an any, have a []T.
+			if args := namesOf(written); args != "" && !d.Method && strings.Contains(d.Name, ".") {
+				give := ""
+				for i, x := range written {
+					ins[i] = x.Name + " " + x.Text
+				}
+				if len(outs) > 0 {
+					give = "return "
+				}
+				check = "func _" + brackets + "(" + strings.Join(ins, ", ") + ") (" + strings.Join(outs, ", ") + ") { " + give + short + "(" + args + ") }"
+			}
 		}
 		c := p.contract("requires", "ensures", "preserves")
 		d.Requires, d.Ensures = c["requires"], c["ensures"]
@@ -261,6 +287,9 @@ func answer(name string, arity int, args []Value) Value {
 
 // isNilable reports whether a type has the value nil that == can look for.
 func isNilable(ty Value) bool {
+	if isFunc(ty) {
+		return true
+	}
 	p, ok := ty.(VPrim)
 	return ok && (p.Op == "*" || isChan(ty) || p.Op == "error" || strings.HasPrefix(p.Op, opaque))
 }
@@ -357,6 +386,13 @@ func (c Ctx) pack(e *Call) *Call {
 
 // resolve says which func a call is about.
 func (c Ctx) resolve(e *Call) *Call {
+	if f, ok := e.Fn.(*Call); ok && f.Bracket && !e.Bracket { // pkg.F[T](x)
+		if sel, ok := f.Fn.(*Sel); ok {
+			if q := c.qualified(sel); q != nil {
+				return &Call{Fn: &Call{Fn: q, Args: f.Args, Bracket: true, End: f.End}, Args: e.Args, End: e.End, Spread: e.Spread}
+			}
+		}
+	}
 	sel, ok := e.Fn.(*Sel)
 	if !ok || e.Bracket {
 		return e
@@ -385,7 +421,10 @@ func (c Ctx) resolve(e *Call) *Call {
 	_, wantPtr := g.Decl.Params[0].Type.(*Deref)
 	switch {
 	case wantPtr && !isPointer(ty):
-		fail(sel.At, "%s needs a pointer, and this is a plain value. Make it with & first", sel.Name)
+		if !c.Owner || !isPlace(sel.X) {
+			fail(sel.At, "%s needs a pointer, and this is a plain value. Make it with & first", sel.Name)
+		}
+		recv = &AddressOf{sel.At, sel.X}
 	case !wantPtr && isPointer(ty):
 		recv = &Deref{sel.X.Pos(), sel.X}
 	}

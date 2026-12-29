@@ -117,7 +117,7 @@ func TestRoutinesReject(t *testing.T) {
 		"go on a pure func": {`checked func F() { go Same(nil, nil) }`, "go needs a checked func"},
 		"another var":       {`checked func F() { var x sync.Once }`, "isn't supported"},
 		"our own sync":      {`checked func F(sync int) { var wg sync.WaitGroup }`, "sync.WaitGroup"},
-		"in a func literal": {`checked func F(p *Account) requires owns(p) { f := func(n int) int { go Peek(p); return 1 } }`, "only a checked func can start"},
+		"in a func literal": {`checked func F(p *Account) requires owns(p) { f := func(n int) int { go Peek(p); return 1 }; x := f(1); p.Balance = x }`, "still be reading"},
 		"a result":          {`checked func F() { ` + wg + `wg.Go(func() { return 1 }); wg.Wait() }`, "no result"},
 	} {
 		restore := neverEnds(t, racing+c.src, name, "a promise before wait", "after go for ever", "before it ends", "a check inside")

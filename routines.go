@@ -207,7 +207,7 @@ func (c Ctx) start(at token.Pos, body *Block, literal, waited bool, group string
 	var locks []gone
 	in := c.inner()
 	in.Uses, in.Started, in.Outer, in.Locks, in.Drains = uses, nil, map[int]bool{}, &locks, &r.drains
-	in.Outside, in.WaitsFor = nil, nil
+	in.Outside, in.WaitsFor, in.InFunc = nil, nil, false
 	r.run = &thread{}
 	if c.logging() {
 		r.run = c.begins("the goroutine started"+c.onLine(at), group, c.Thread.log)
@@ -286,6 +286,9 @@ func (c Ctx) start(at token.Pos, body *Block, literal, waited bool, group string
 			continue
 		}
 		c.used(m, more)
+		if equal(c.level(), m.Type, funcLent) && !waited && group == "" {
+			fail(at, "the caller only lent %s until this func returns, and nobody waits for a goroutine started with go. Use wg.Go and wg.Wait", c.show(m.Ptr))
+		}
 		mine := m
 		mine.Readers = nil
 		if more {

@@ -41,7 +41,14 @@ func (c Ctx) peek(e Expr) (Term, Value) {
 func (c Ctx) infer(e Expr) (Term, Value) {
 	peek := c.Peek
 	c.Peek = false
+	c.Looks = peek
 	t, ty := c.inferExpr(e)
+	if isArray(ty) {
+		t = c.quote(wholeArray(eval(c.Env, t), ty))
+	}
+	if !peek && isFunc(ty) {
+		c.mayHave(e.Pos(), eval(c.Env, t), ty)
+	}
 	if peek || c.Spec || !c.Pure && !c.Owner {
 		return t, ty
 	}
@@ -57,7 +64,14 @@ func (c Ctx) infer(e Expr) (Term, Value) {
 		if c.Grows[e.Name] && isSlice(ty) {
 			fail(e.At, "%s grows with append, so this slice can't be taken out. Whoever has it could see it change, or append over it", e.Name)
 		}
-	case *Deref, *Call:
+	case *Call:
+		if e.Bracket && lends(ty) && c.deep(e.Fn) {
+			fail(e.Pos(), "something writes to the slices inside this, so one of them can't be taken out. Whoever has it could see it change")
+		}
+	case *Deref:
+		if c.Grows["*"] && lends(ty) {
+			fail(e.At, "something here writes to a slice or a map through a pointer to it, so what %s points to can't be taken out. Whoever has it could see it change", c.placeText(e.X))
+		}
 	default:
 		return t, ty
 	}
@@ -67,34 +81,209 @@ func (c Ctx) infer(e Expr) (Term, Value) {
 	return t, ty
 }
 
-// growing finds the fields that some func appends to, or that hold a map that it writes to.
+// growing finds the fields that some func appends to, or that hold a slice or a map that it
+// writes to.
 func (ck *Checker) growing(decls []*Decl) {
+	for _, d := range decls {
+		for _, p := range d.TParams {
+			visit(&Tuple{[]Expr{p.Type}}, func(n any) {
+				if id, ok := n.(*Ident); ok {
+					ck.InBrackets[id.Name] = true
+				}
+			})
+		}
+	}
+	funcs := map[string][]*Decl{}
+	for _, d := range decls {
+		if d.Sort != "type" {
+			name := d.Name
+			if d.Method {
+				name = name[strings.LastIndex(name, "."):]
+			}
+			funcs[name] = append(funcs[name], d)
+		}
+	}
+	// inside marks the fields whose elements lead to e, as items in x.items[i].name.
+	var inside func(e Expr, n int)
+	inside = func(e Expr, n int) {
+		switch e := e.(type) {
+		case *Call:
+			if e.Bracket {
+				inside(e.Fn, n+1)
+			}
+		case *Part:
+			inside(e.X, max(n, 1))
+		case *Deref:
+			if n > 0 {
+				ck.Grows["*"] = true
+			}
+			if n > 1 {
+				ck.Deep["*"] = true
+			}
+			inside(e.X, 0)
+		case *Sel:
+			if n > 0 {
+				ck.Grows[e.Name] = true
+			}
+			if n > 1 {
+				ck.Deep[e.Name] = true
+			}
+			inside(e.X, 0)
+		}
+	}
+	added := func(x bool) int {
+		if x {
+			return 1
+		}
+		return 0
+	}
 	for _, d := range decls {
 		if d.Body == nil {
 			continue
 		}
-		visit(d.Body, func(n any) {
-			var changes Expr
-			switch s := n.(type) {
-			case *Store:
-				if changes = s.Place; appended(s.Value) == nil {
-					changes = nil
-				}
-				if m, ok := s.Place.(*Call); ok {
-					changes = m.Fn
-				}
-			case *Do:
-				if call, ok := s.Call.(*Call); ok && len(call.Args) == 2 {
-					if id, ok := call.Fn.(*Ident); ok && id.Name == "delete" {
-						changes = call.Args[0]
+		// written reports whether something could be written through the name of a view.
+		var written func(name string, slice bool) bool
+		written = func(name string, slice bool) bool {
+			found := false
+			is := func(e Expr) bool {
+				first := false // it's an element of name, or a part of it
+				for {
+					id, ok := e.(*Ident)
+					if ok {
+						return id.Name == name && (first || !slice)
+					}
+					_, first = e.(*Call)
+					if _, part := e.(*Part); part {
+						first = true
+					}
+					switch x := e.(type) {
+					case *Sel:
+						e = x.X
+					case *Deref:
+						e = x.X
+					case *Part:
+						e = x.X
+					case *AddressOf:
+						e = x.X
+					case *Call:
+						if !x.Bracket {
+							return false
+						}
+						e = x.Fn
+					default:
+						return false
 					}
 				}
 			}
-			if f, ok := changes.(*Sel); ok {
-				ck.Grows[f.Name] = true
+			visit(d.Body, func(n any) {
+				switch n := n.(type) {
+				case *Store:
+					found = found || is(n.Place)
+				case *Range:
+					if n.Value != nil && slice {
+						if _, ok := from(n.Over, name); ok && n.Value.Name != name {
+							found = found || written(n.Value.Name, true)
+						}
+					}
+				case *Assign:
+					for _, v := range n.Values {
+						found = found || n.Define && is(v) && isPlace(v)
+					}
+				case *Call:
+					if s, ok := n.Fn.(*Sel); ok && !n.Bracket {
+						found = found || is(s.X) && ck.PointerMethods[s.Name]
+					}
+					for k, a := range n.Args {
+						if id, ok := n.Fn.(*Ident); !n.Bracket && (!ok || id.Name != "len" && id.Name != "cap") {
+							found = found || is(a)
+							if x, ok := a.(*Ident); ok && slice && x.Name == name {
+								for _, d := range funcs[typeText(n.Fn)] {
+									found = found || k < len(d.Params) && borrowed(d, d.Params[k].Name) == "owns"
+								}
+							}
+						}
+					}
+				}
+			})
+			return found
+		}
+		visit(d.Body, func(n any) {
+			switch s := n.(type) {
+			case *Store:
+				inside(s.Place, added(appended(s.Value) != nil))
+			case *Assign:
+				for i, v := range s.Values {
+					_, pointer := v.(*AddressOf)
+					if !s.Define || i >= len(s.Names) || !written(s.Names[i].Name, !pointer) {
+						continue
+					}
+					if a, ok := v.(*AddressOf); ok {
+						inside(a.X, 1)
+					} else if isPlace(v) {
+						inside(v, 1)
+					}
+				}
+			case *Range:
+				if s.Value != nil && written(s.Value.Name, true) {
+					for x := s.Over; ; {
+						f, ok := x.(*Sel)
+						if !ok {
+							break
+						}
+						if holdsSlices(ck, decls, f.Name) {
+							ck.Grows[f.Name], ck.Deep[f.Name] = true, true
+						}
+						break
+					}
+				}
+			case *Call:
+				if id, ok := s.Fn.(*Ident); ok && !s.Bracket && len(s.Args) == 2 && (id.Name == "delete" || id.Name == "copy") {
+					inside(s.Args[0], 1)
+				}
+				if s.Bracket {
+					break
+				}
+				name := typeText(s.Fn)
+				k := 0
+				if f, ok := s.Fn.(*Sel); ok {
+					if ck.PointerMethods[f.Name] {
+						inside(f.X, 0)
+					}
+					if funcs[name] == nil {
+						name, k = "."+f.Name, 1
+					}
+				}
+				for i, a := range s.Args {
+					if p, ok := a.(*AddressOf); ok {
+						inside(p.X, 1)
+						continue
+					}
+					for _, f := range funcs[name] {
+						if i+k >= len(f.Params) {
+							continue
+						}
+						if _, pointer := f.Params[i+k].Type.(*Deref); !pointer && borrowed(f, f.Params[i+k].Name) == "owns" {
+							inside(a, 1)
+						}
+					}
+				}
 			}
 		})
 	}
+}
+
+// holdsSlices reports whether a field called name could be a slice of slices, or a map.
+func holdsSlices(ck *Checker, decls []*Decl, name string) bool {
+	for _, d := range decls {
+		for _, f := range d.Fields {
+			if s, ok := f.X.(*Slice); ok && f.Name == name {
+				if _, ok := s.Elem.(*Slice); ok {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func (c Ctx) hasGrowing(ty Value) bool {
@@ -173,6 +362,12 @@ func (c Ctx) zero(ty Value) Value {
 			return VLit{false}
 		case "string":
 			return VLit{""}
+		case "array":
+			elem := c.zero(t.Args[0])
+			if elem == nil {
+				return nil
+			}
+			return VPrim{Op: "build", Args: []Value{t.Args[1], VLam{"i", func(Value) Value { return elem }}}}
 		case "[]":
 			return VPrim{Op: "build", Args: []Value{VLit{int64(0)}, VLam{"i", func(Value) Value { return prim("zero", t.Args[0]) }}}}
 		case "*", "error", "chan", "<-chan", "chan<-":
@@ -180,8 +375,16 @@ func (c Ctx) zero(ty Value) Value {
 		case "sync.Mutex", "sync.RWMutex":
 			return VPrim{Op: "unlocked"}
 		}
+		if isFunc(ty) {
+			return null(ty)
+		}
 		if len(t.Args) == 0 {
 			return prim("zero", ty)
+		}
+	case VPi:
+		if isFunc(t) {
+			c.hasImpure(token.NoPos)
+			return null(ty)
 		}
 	case VData:
 		if !t.D.Struct {
@@ -264,37 +467,42 @@ func (c Ctx) appendCall(e *Call) (Term, Value) {
 		fail(e.Args[0].Pos(), "append needs a slice, but this has type %s", c.show(ty))
 	}
 	v := eval(c.Env, t)
+	if e.Spread {
+		if len(e.Args) != 2 {
+			fail(e.Pos(), "append takes a slice and then ys..., and nothing else")
+		}
+		if isString(c.typeAt(e.Args[1])) {
+			fail(e.Args[1].Pos(), "append(xs, s...) doesn't work with a string yet. Write []byte(s)...")
+		}
+		in := c
+		in.Peek = levels(ty) == 1
+		more, from := in.infer(e.Args[1])
+		c.fits(e.Args[1], from, ty)
+		return c.quote(joined2(v, eval(c.Env, more))), ty
+	}
 	for _, x := range e.Args[1:] {
 		v = appendValue(v, eval(c.Env, c.check(x, ty.(VPrim).Args[0])))
 	}
 	return c.quote(v), ty
 }
 
-func (c Ctx) sliceLit(e *SliceLit) (Term, Value) {
-	ty := e.Ty
-	if ty == nil {
-		t, _ := c.typ(e.Type)
-		ty = eval(c.Env, t)
-	}
-	elem := ty.(VPrim).Args[0]
-	var vals []Value
-	for _, x := range e.Vals {
-		vals = append(vals, eval(c.Env, c.check(x, elem)))
-	}
-	return c.quote(VPrim{Op: "build", Args: []Value{VLit{int64(len(vals))}, VLam{"i", func(i Value) Value {
-		out := prim("zero", elem)
-		for k := len(vals) - 1; k >= 0; k-- {
-			rest := out
-			out = choose(prim("==", i, VLit{int64(k)}), func() Value { return vals[k] }, func() Value { return rest })
-		}
-		return out
-	}}}}), ty
+// joined2 is ys after xs.
+func joined2(xs, ys Value) Value {
+	n := prim("len", xs)
+	return VPrim{Op: "build", Args: []Value{prim("+", n, prim("len", ys)), VLam{"i", func(i Value) Value {
+		return choose(prim("<", i, n), func() Value { return prim("at", xs, i) }, func() Value { return prim("at", ys, prim("-", i, n)) })
+	}}}}
+}
+
+func (c Ctx) typeAt(e Expr) Value {
+	_, ty := c.peek(e)
+	return ty
 }
 
 // isNew reports whether e makes a slice or a map that nobody else has.
 func isNew(e Expr) bool {
 	switch e := e.(type) {
-	case *SliceLit, *MapLit:
+	case *SliceLit, *MapLit, *StructLit: // Names{"a"} looks like a struct
 		return true
 	case *Ident:
 		return e.Name == "nil"
@@ -303,9 +511,17 @@ func isNew(e Expr) bool {
 			return true
 		}
 		id, ok := e.Fn.(*Ident)
+		if ok && !e.Bracket && id.Name == "append" && len(e.Args) > 0 {
+			return isNew(e.Args[0])
+		}
 		return ok && !e.Bracket && id.Name == "make"
 	}
 	return false
+}
+
+// appendsToNew reports whether nobody else has the slice that append gets.
+func (c Ctx) appendsToNew(call *Call) bool {
+	return isNew(call.Args[0]) || c.Owner && c.handedOver(call.Args[0])
 }
 
 // appendTo handles the value of place = append(place, x). It gives other values
@@ -314,6 +530,10 @@ func (c Ctx) appendTo(place, value Expr) (Ctx, Expr) {
 	call := c.builtinCall(value, "append")
 	if call == nil {
 		return c, value
+	}
+	if !sameText(place, call.Args[0]) && c.appendsToNew(call) {
+		t, ty := c.appendCall(call)
+		return c, &Known{call.Pos(), eval(c.Env, t), ty}
 	}
 	if len(call.Args) == 0 || !sameText(place, call.Args[0]) {
 		fail(call.Pos(), "append only works as x = append(x, ...), because it may write over what another slice shares")
@@ -337,6 +557,9 @@ func (c Ctx) writable(id *Ident, what string) int {
 		fail(id.At, "undefined variable: %s", id.Name)
 	}
 	l := c.Locals[i]
+	if l.View != nil {
+		return i // setView has the rest
+	}
 	kind := "slice"
 	if isMap(l.Type) {
 		kind = "map"
@@ -394,6 +617,9 @@ func (c Ctx) escaped(id *Ident, declared token.Pos) (found token.Pos) {
 		}
 	}
 	walk = func(n any) {
+		if e, ok := n.(Expr); ok && c.Viewed[e] {
+			return // it's another name for the same memory
+		}
 		switch n := n.(type) {
 		case *Ident:
 			if isIt(n) {
@@ -406,7 +632,7 @@ func (c Ctx) escaped(id *Ident, declared token.Pos) (found token.Pos) {
 					each(call.Args[1:])
 					continue
 				}
-				if target && !isNew(v) && n.At != declared {
+				if target && !isNew(v) && n.At != declared && n.Names[i].At != declared && !c.Viewed[v] {
 					note(n.At) // it may be somebody else's from here
 				}
 				walk(v)
@@ -428,7 +654,7 @@ func (c Ctx) escaped(id *Ident, declared token.Pos) (found token.Pos) {
 			if isIt(n.Over) { // the value is read anew in each round
 				if i := c.lookup(id.Name); i >= 0 && isMap(c.Locals[i].Type) {
 					// It is looked at once more at the start of each round.
-				} else if n.Value != nil && n.Value.Name != "_" && n.Loop.At <= id.At && id.At <= n.Loop.Body.End {
+				} else if n.Value != nil && n.Value.Name != "_" && !c.Viewed[n.Over] && n.Loop.At <= id.At && id.At <= n.Loop.Body.End {
 					found = n.Over.Pos()
 				}
 			} else {
@@ -452,7 +678,9 @@ func (c Ctx) escaped(id *Ident, declared token.Pos) (found token.Pos) {
 				}
 				return
 			}
-			walk(n.Fn)
+			if f, ok := n.Fn.(*Sel); !ok || !isIt(f.X) || c.borrows(f, -1) == "" {
+				walk(n.Fn)
+			}
 			for k, a := range n.Args {
 				if !isIt(a) || c.borrows(n.Fn, k) == "" {
 					walk(a)
@@ -483,6 +711,9 @@ func (c Ctx) escaped(id *Ident, declared token.Pos) (found token.Pos) {
 // empty if it's just a value.
 func (c Ctx) borrows(fn Expr, k int) string {
 	says := func(g *Global) string {
+		if g != nil && g.Decl != nil && borrowable(g.Decl, k) && c.looksAt(g, k) {
+			return "reads"
+		}
 		if g == nil || g.Decl == nil || k >= len(g.Decl.Params) {
 			return ""
 		}
@@ -526,6 +757,11 @@ func (c Ctx) borrows(fn Expr, k int) string {
 
 // borrowed says how a contract borrows the parameter called name, which may be a
 // pointer too.
+// borrowable reports whether a contract says nothing of parameter k.
+func borrowable(d *Decl, k int) bool {
+	return k >= len(d.Params) || borrowed(d, d.Params[k].Name) == ""
+}
+
 func borrowed(d *Decl, name string) string {
 	how := ""
 	for _, e := range conjuncts(d.Requires) {
@@ -556,9 +792,14 @@ func (c Ctx) putElement(e *Call, t Term, next func(Ctx) Term) Term {
 		k := eval(c.Env, c.check(e.Args[0], ty.(VPrim).Args[0]))
 		return c.newMap(e.Fn, c.putKey(e.Pos(), eval(c.Env, m), ty.(VPrim), k, eval(c.Env, t)), next)
 	}
+	if m, ty := c.peek(e.Fn); isArray(ty) {
+		i := eval(c.Env, c.index(e.Args[0]))
+		return c.put(e.Fn, c.quote(replaced(eval(c.Env, m), i, eval(c.Env, t))), next)
+	}
 	id, ok := e.Fn.(*Ident)
-	if !ok {
-		fail(e.Pos(), "only the elements of a variable can be assigned to for now, as in xs[i] = x, unless this is a map")
+	if !ok || c.lookup(id.Name) >= 0 && c.Locals[c.lookup(id.Name)].View != nil {
+		v, _ := c.viewOf(e)
+		return next(c.setView(e.Pos(), v, eval(c.Env, t)))
 	}
 	k := c.writable(id, "write to")
 	i := eval(c.Env, c.index(e.Args[0]))
@@ -567,6 +808,9 @@ func (c Ctx) putElement(e *Call, t Term, next func(Ctx) Term) Term {
 
 // newValue gives a variable another value.
 func (c Ctx) newValue(k int, v Value, next func(Ctx) Term) Term {
+	if to := c.Locals[k].View; to != nil {
+		return next(c.setView(c.Locals[k].At, to, v))
+	}
 	t := c.quote(v)
 	return TLet{[]Term{t}, next(c.add(c.Locals[k], v))}
 }
@@ -584,6 +828,9 @@ func (c Ctx) copyCall(e *Call, next func(Ctx) Term) Term {
 	t, ty := c.peek(e.Args[1])
 	c.fits(e.Args[1], ty, c.Locals[k].Type)
 	to, from := c.Env[k], eval(c.Env, t)
+	if v := c.Locals[k].View; v != nil {
+		to = c.viewed(e.Pos(), v)
+	}
 	if c.proves(prim("==", prim("len", to), prim("len", from))) {
 		return c.newValue(k, from, next)
 	}
@@ -638,7 +885,9 @@ func children(n any, f func(any)) {
 			}
 		case reflect.Struct:
 			for i := range v.NumField() {
-				fields(v.Field(i))
+				if v.Type().Field(i).IsExported() {
+					fields(v.Field(i))
+				}
 			}
 		}
 	}

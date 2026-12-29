@@ -102,8 +102,17 @@ How checked code deals with memory that changes. Lessons 10 to 17 work today. **
 - **`x*y + z` is unknown**, because the Go spec allows a fused operation, and the compiler takes it on some machines.
 - **`==` in contracts is identity**, also for floats. Without that, `result == x` couldn't be used to replace one with the other.
 - **`int64` turns off the proof for 32 bits.** The checker runs each proof for ints of 32 and of 64 bits. With an `int64` as well, each needs its own size, and the prover has one. The generated code refuses to compile for 32 bits, so this can't be missed.
-- **`xs[i:j]` is a value.** It can be read and handed on, and the original can't change while it's in use. Parts that can be written to need to split the ownership, which is for later.
 - **A package variable that nobody assigns to is a constant**, and finding out is a search through the syntax. The word `pure` is there because that's a promise about code that isn't written yet.
+
+## Choices made for memory with several names
+
+- **There's one owner, and the rest are ways to it.** `p := &xs[1]` doesn't get a cell of its own. The checker keeps the path from the owner to it, and every use of `p` becomes a use of `xs[1]`. That needs no notation, and no splitting of ownership inside a func. The price is that two goroutines can't have a part each.
+- **A path ends when the place may get other memory.** After `xs = append(xs, 4)`, nobody can say if `p` still is a part of `xs`. Both answers would be wrong sometimes, so `p` can't be used.
+- **A call takes the part, not the whole.** A func that gets `xs[1:3]` sees a slice of its own. After the call, what it ensures is put back into `xs`.
+- **A variable is only memory if it has to be.** `x := 1` stays a value, unless there's a `&x`, or a closure that changes it.
+- **A func value with variables is memory too**, with one owner. It could be allowed to be shared if it locks, and that case is there: such a func has nothing of its own.
+- **`calls(f)` is a loan and not a right to keep.** Most Go funcs that take a func only call it. Those that keep it are few, and the default has to be safe for them.
+- **Package variables belong to `main`.** The alternative is that each func says nothing, and the checker works out who uses what. That would be shorter, but then a contract doesn't tell you what a func changes.
 
 ## Later
 
@@ -113,7 +122,7 @@ How checked code deals with memory that changes. Lessons 10 to 17 work today. **
 
 **More about mutexes.** Letting a struct say which fields its mutex guards, for example `mu guards n, items`. Then `owns` has to work per field. Also how a shared value changes over time, such as a counter that only goes up.
 
-**Parts of slices.** Two slices can overlap, so `xs[:k]` and `xs[k:]` have to split `owns(xs)`. A goroutine could then own a part.
+**A part of a slice for each goroutine.** `xs[:k]` and `xs[k:]` would have to split `owns(xs)`, and be joined again after `Wait`.
 
 **Linked structures.** A name for "all the memory of this list", defined by recursion.
 

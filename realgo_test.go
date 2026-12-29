@@ -3,10 +3,16 @@ package main
 import (
 	"cmp"
 	"fmt"
+	"go/ast"
+	goparser "go/parser"
+	"go/token"
+	"go/types"
+	"maps"
 	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -148,15 +154,16 @@ func TestRealGoReject(t *testing.T) {
 		"proof by a checked": {`checked func G() int ensures result == 1 { for { } }; pure func F() int ensures result == 1 { return G() }`, "checked func"},
 
 		// Methods and several results
-		"wrong count":         {`checked func G() (int, int) { return 1, 2 }; checked func F() { a := G() }`, "values"},
-		"too few returned":    {`checked func G() (int, int) { return 1 }`, "1"},
-		"wrong second result": {`checked func G(n int) (int, int) ensures result2 == n { return n, 1 }`, "can't prove"},
-		"nothing new":         {`checked func F() { a := 1; a := 2 }`, ""},
-		"method value":        {`checked func F(p *Page) requires reads(p) { f := p.Len }`, ""},
-		"unknown method":      {`checked func F(p *Page) requires reads(p) { p.Nope() }`, "Nope"},
-		"call that writes":    {`checked func G(p *Page) int preserves owns(p) { p.start = 1; return 1 }; checked func F(p *Page) int preserves owns(p) { return G(p) + 1 }`, "line of its own"},
-		"method without it":   {`checked func F(p *Page) int { return p.Len() }`, "reads(p)"},
-		"writes while reads":  {`checked func F(p *Page, n Note) error requires reads(p) { return p.Add(n) }`, "only read"},
+		"wrong count":            {`checked func G() (int, int) { return 1, 2 }; checked func F() { a := G() }`, "values"},
+		"too few returned":       {`checked func G() (int, int) { return 1 }`, "1"},
+		"wrong second result":    {`checked func G(n int) (int, int) ensures result2 == n { return n, 1 }`, "can't prove"},
+		"nothing new":            {`checked func F() { a := 1; a := 2 }`, ""},
+		"nothing new, a pointer": {`checked func F() { o, err := NewPage(1); if err != nil { return }; o.Add(Note{N: 1}); o, err := NewPage(2) }`, "no new variable"},
+		"method value":           {`checked func F(p *Page) requires reads(p) { f := p.Len }`, ""},
+		"unknown method":         {`checked func F(p *Page) requires reads(p) { p.Nope() }`, "Nope"},
+		"call that writes":       {`checked func G(p *Page) int preserves owns(p) { p.start = 1; return 1 }; checked func F(p *Page) int preserves owns(p) { return G(p) + 1 }`, "line of its own"},
+		"method without it":      {`checked func F(p *Page) int { return p.Len() }`, "reads(p)"},
+		"writes while reads":     {`checked func F(p *Page, n Note) error requires reads(p) { return p.Add(n) }`, "only read"},
 
 		// Slices: whoever has one relies on it
 		"keep what is lent":           {`checked func F(xs []byte) Note requires reads(xs) { return Note{N: 1, Text: xs} }`, "borrowed"},
@@ -165,8 +172,8 @@ func TestRealGoReject(t *testing.T) {
 		"write what is lent":          {`checked func F(xs []int) requires reads(xs) && 0 < len(xs) { xs[0] = 1 }`, "only read"},
 		"write what is known":         {`checked func F(xs []int) requires 0 < len(xs) { xs[0] = 1 }`, "others may have it"},
 		"write after giving":          {`checked func F() Note { d := make([]byte, 2); n := Note{N: 1, Text: d}; d[0] = d[1]; return n }`, "used as a value"},
-		"write after renaming":        {`checked func F() { d := make([]int, 2); e := d; d[0] = 1; assert e[0] == 0 }`, "used as a value"},
-		"write to the new name":       {`checked func F() { d := make([]int, 2); e := d; e[0] = 1; assert d[0] == 0 }`, "others may have it"},
+		"write after renaming":        {`checked func F() { d := make([]int, 2); e := d; d[0] = 1; assert e[0] == 0 }`, "can't prove this"},
+		"write to the new name":       {`checked func F() { d := make([]int, 2); e := d; e[0] = 1; assert d[0] == 0 }`, "can't prove this"},
 		"write in the next round":     {`checked func F(p *Page) preserves owns(p) { d := make([]byte, 2); for i := 0; i < 2; i++ { copy(d, p.notes[0].Text); p.notes = append(p.notes, Note{N: 1, Text: d}) } }`, ""},
 		"write after a closure":       {`checked func F() int ensures result == 0 { d := make([]int, 2); f := func(i int) int { return d[0] }; d[0] = 5; return f(0) }`, ""},
 		"write in a closure":          {`checked func F() int ensures result == 0 { d := make([]int, 2); f := func(i int) int { d[0] = i; return i }; x := f(4); return d[0] }`, ""},
@@ -200,11 +207,11 @@ func TestRealGoReject(t *testing.T) {
 		"small capacity":              {`checked func F(n int) requires 0 <= n { d := make([]int, n, 2) }`, "capacity"},
 		"rely on cap":                 {`checked func F() { d := make([]int, 0, 4); assert cap(d) == 0 }`, ""},
 		"element of a slice":          {`checked func F() { d := make([][]int, 2); d[0][1] = 3 }`, ""},
-		"field of an element":         {`checked func F() { d := make([]Note, 2); d[0].N = 3 }`, ""},
+		"field of an element":         {`checked func F() { d := make([]Note, 2); d[0].N = 3; assert d[0].N == 0 }`, ""},
 
 		"a call in a loop":       {`checked func Put(xs []int) requires 0 < len(xs) preserves owns(xs) ensures xs[0] == 3 { xs[0] = 3 }; checked func F() int ensures result == 0 { d := make([]int, 2); for i := 0; i < 2; i++ { Put(d) }; return d[0] }`, "can't prove"},
-		"a call and a closure":   {`checked func F() int ensures result == 0 { d := make([]int, 2); f := func(i int) int { return d[0] }; Fill(d); return f(0) }`, "can't use it"},
-		"a reused variable":      {`checked func G() (int, int) ensures result == 1 && result2 == 5 { return 1, 5 }; checked func F() int ensures result == 1 { a := 1; f := func(i int) int { return a }; b, a := G(); a, c := G(); return f(b + c) }`, "can't use it"},
+		"a call and a closure":   {`checked func F() int ensures result == 0 { d := make([]int, 2); f := func(i int) int { return d[0] }; Fill(d); return f(0) }`, "can't prove"},
+		"a reused variable":      {`checked func G() (int, int) ensures result == 1 && result2 == 5 { return 1, 5 }; checked func F() int ensures result == 5 { a := 1; f := func(i int) int { return a }; b, a := G(); a, c := G(); return f(b + c) }`, "can't prove"},
 		"nil or empty":           {`checked func F(xs []int) requires xs == nil { }`, "use len instead"},
 		"half a promise":         {`pure type T struct { mu sync.Mutex; A, B int } requires A == B; checked func F(p *T) requires shared(p) { p.mu.Lock(); p.A++; p.mu.Unlock() }`, "T requires, before this unlocks it"},
 		"share a broken promise": {`pure type T struct { mu sync.Mutex; A, B int } requires A == B; checked func F() *T ensures shared(result) { return &T{A: 1} }`, "T requires"},
@@ -274,7 +281,8 @@ type randomPrograms struct {
 	used   string   // names the variables, because Go wants all of them to be used
 	look   []string // what to look at in the end: ints
 	stmt   func(r *rand.Rand, none string) string
-	steps  int // how many statements to try, or 0 for 20
+	steps  int     // how many statements to try, or 0 for 20
+	least  float64 // how much of the values it has to prove, or 0 for half
 }
 
 // each calls f with 0 up to n, on a few threads.
@@ -325,25 +333,32 @@ func (p randomPrograms) run(t *testing.T, programs int) {
 		bodies[i], ends[i] = body, strings.Join(end, ", ")
 	})
 
-	src := strings.TrimSpace(p.header) + "\n"
+	head := strings.TrimSpace(p.header) + "\n"
 	run := ""
-	for i, b := range bodies {
-		src += fmt.Sprintf("checked func F%d() %s{ %sreturn %s }\n", i, results, b, ends[i])
-		run += fmt.Sprintf("fmt.Println(F%d()); ", i)
-	}
-	_, out, err := process("t.cube", []byte(src+"func main() { "+run+" }"))
+	_, out, err := process("t.cube", []byte(head))
 	if err != nil {
 		t.Fatal(err)
 	}
+	for i, b := range bodies { // one at a time, because what one does to a field can be a problem for others
+		_, one, err := process("t.cube", []byte(head+fmt.Sprintf("checked func F%d() %s{ %sreturn %s }\n", i, results, b, ends[i])))
+		if err != nil {
+			t.Fatal(err)
+		}
+		at := strings.Index(string(one), fmt.Sprintf("func F%d(", i))
+		out = append(append(out, '\n'), one[at:]...)
+		run += fmt.Sprintf("fmt.Println(F%d()); ", i)
+	}
+	out = append(out, "func main() { "+run+" }"...)
 	// Go wants every variable to be used, and the checker doesn't.
 	blanks := strings.Repeat("_, ", strings.Count(p.used, ",")) + "_"
-	text := strings.ReplaceAll(string(out), p.start, p.start+blanks+" = "+p.used+"; ")
+	text := useAll(t, strings.ReplaceAll(string(out), p.start, p.start+blanks+" = "+p.used+"; "))
 	file := filepath.Join(t.TempDir(), "main.go")
 	if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	printed, err := exec.Command("go", "run", file).CombinedOutput()
 	if err != nil {
+		os.WriteFile(filepath.Join(os.TempDir(), "gocube-random.go"), []byte(text), 0o644)
 		t.Fatalf("%v\n%s", err, printed)
 	}
 	lines := strings.Split(string(printed), "\n")
@@ -369,9 +384,42 @@ func (p randomPrograms) run(t *testing.T, programs int) {
 		}
 	})
 	t.Logf("proved %d of %d values", proved.Load(), asked.Load())
-	if proved.Load() < asked.Load()/2 {
+	if float64(proved.Load()) < float64(asked.Load())*cmp.Or(p.least, 0.5) {
 		t.Errorf("only proved %d of %d values", proved.Load(), asked.Load())
 	}
+}
+
+// useAll adds _ = x after each x := ... that isn't used.
+func useAll(t *testing.T, src string) string {
+	fset := token.NewFileSet()
+	f, err := goparser.ParseFile(fset, "main.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unused := map[token.Pos]string{}
+	note := func(err error) {
+		if e, ok := err.(types.Error); ok {
+			if name, ok := strings.CutPrefix(e.Msg, "declared and not used: "); ok {
+				unused[e.Pos] = name
+			}
+		}
+	}
+	(&types.Config{Importer: goLibrary, Error: note}).Check("main", fset, []*ast.File{f}, nil)
+	add := map[int]string{}
+	ast.Inspect(f, func(n ast.Node) bool {
+		if s, ok := n.(*ast.AssignStmt); ok {
+			for _, x := range s.Lhs {
+				if name := unused[x.Pos()]; name != "" {
+					add[fset.Position(s.End()).Offset] += "; _ = " + name
+				}
+			}
+		}
+		return true
+	})
+	for _, at := range slices.Backward(slices.Sorted(maps.Keys(add))) {
+		src = src[:at] + add[at] + src[at:]
+	}
+	return src
 }
 
 // TestRealGoRandom writes programs with slices, pointers and structs that own them.
@@ -453,7 +501,7 @@ func TestRealGoRandom(t *testing.T) {
 			return "if " + expr() + " < " + expr() + pick("", " && "+expr()+" != "+expr()) + " { " + stmt(depth-1) + " } else { " + stmt(depth-1) + " }"
 		}
 		return stmt(2)
-	}, 0}.run(t, 24)
+	}, 0, 0}.run(t, 24)
 }
 
 // TestPartsRandom starts goroutines that use the parts of a struct. A program is fine

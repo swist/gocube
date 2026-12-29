@@ -15,6 +15,7 @@ package main
 
 import (
 	"go/token"
+	"slices"
 )
 
 // hoists reports whether there is a call to take out of e.
@@ -27,13 +28,15 @@ func (c Ctx) hoists(e Expr) bool {
 		}
 		return false
 	}
-	switch e := e.(type) {
+	switch e := c.fill(e).(type) {
 	case *Tuple:
 		return any(e.List...)
 	case *Sel:
 		return any(e.X)
 	case *Recv:
 		return true
+	case *FuncLit, *Routine:
+		return !c.pureLit(e)
 	case *Not:
 		return any(e.X)
 	case *Unary:
@@ -43,7 +46,8 @@ func (c Ctx) hoists(e Expr) bool {
 	case *Deref:
 		return any(e.X)
 	case *AddressOf:
-		return any(e.X)
+		_, lit := e.X.(*StructLit)
+		return lit || isPlace(e.X) || any(e.X)
 	case *StructLit:
 		return any(e.Values...)
 	case *SliceLit:
@@ -76,7 +80,7 @@ func (c Ctx) hoists(e Expr) bool {
 			return true
 		}
 		g, _, _ := c.callee(e)
-		return g != nil
+		return g != nil || c.isValueCall(e) || c.localCall(e) != nil
 	}
 	return false
 }
@@ -87,7 +91,7 @@ func (c Ctx) hoist(e Expr, top bool, then func(Ctx, Expr) Term) Term {
 	if !c.Owner || e == nil || !c.hoists(e) {
 		return then(c, e)
 	}
-	switch e := e.(type) {
+	switch e := c.fill(e).(type) {
 	case *Tuple:
 		return c.hoistAll(e.List, func(c Ctx, es []Expr) Term { return then(c, &Tuple{es}) })
 	case *Sel:
@@ -102,6 +106,13 @@ func (c Ctx) hoist(e Expr, top bool, then func(Ctx, Expr) Term) Term {
 				return then(c, &Known{e.At, eval(c.Env, t), ty})
 			})
 		})
+	case *FuncLit, *Routine:
+		if top {
+			return then(c, e)
+		}
+		return c.putAway(asLit(e), nil, func(c Ctx, t Term, ty Value) Term {
+			return then(c, &Known{e.Pos(), eval(c.Env, t), ty})
+		})
 	case *Not:
 		return c.hoist(e.X, false, func(c Ctx, x Expr) Term { return then(c, &Not{e.At, x}) })
 	case *Unary:
@@ -113,18 +124,30 @@ func (c Ctx) hoist(e Expr, top bool, then func(Ctx, Expr) Term) Term {
 			return c.hoistAll([]Expr{e.From, e.To, e.Max}, func(c Ctx, es []Expr) Term { return then(c, &Part{x, e.At, es[0], es[1], es[2]}) })
 		})
 	case *AddressOf:
-		return c.hoist(e.X, false, func(c Ctx, x Expr) Term { return then(c, &AddressOf{e.At, x}) })
+		return c.hoist(e.X, false, func(c Ctx, x Expr) Term {
+			e := &AddressOf{e.At, x}
+			if _, lit := x.(*StructLit); top || !lit && !isPlace(x) {
+				return then(c, e)
+			}
+			return c.effect(e, nil, func(c Ctx, t Term, ty Value) Term {
+				return then(c, &Known{e.At, eval(c.Env, t), ty})
+			})
+		})
 	case *StructLit:
-		return c.hoistAll(e.Values, func(c Ctx, es []Expr) Term { return then(c, &StructLit{e.Type, e.Names, es, e.End}) })
+		return c.hoistAll(e.Values, func(c Ctx, es []Expr) Term {
+			return then(c, &StructLit{Type: e.Type, Names: e.Names, Values: es, End: e.End})
+		})
 	case *SliceLit:
-		return c.hoistAll(e.Vals, func(c Ctx, es []Expr) Term { return then(c, &SliceLit{e.Type, es, e.Ty}) })
+		return c.hoistAll(e.Vals, func(c Ctx, es []Expr) Term {
+			return then(c, &SliceLit{Type: e.Type, Array: e.Array, Keys: e.Keys, Vals: es, Ty: e.Ty})
+		})
 	case *MapLit:
 		var all []Expr // in the order in which they run
 		for i := range e.Keys {
 			all = append(all, e.Keys[i], e.Vals[i])
 		}
 		return c.hoistAll(all, func(c Ctx, es []Expr) Term {
-			lit := &MapLit{Type: e.Type}
+			lit := &MapLit{Type: e.Type, Ty: e.Ty}
 			for i := 0; i < len(es); i += 2 {
 				lit.Keys, lit.Vals = append(lit.Keys, es[i]), append(lit.Vals, es[i+1])
 			}
@@ -159,7 +182,7 @@ func (c Ctx) hoist(e Expr, top bool, then func(Ctx, Expr) Term) Term {
 				return c.hoist(&Call{f, e.Args, e.Bracket, e.End, e.Spread}, top, then)
 			})
 		}
-		return c.hoistAll(e.Args, func(c Ctx, args []Expr) Term {
+		return c.hoistArgs(e, func(c Ctx, args []Expr) Term {
 			e := &Call{e.Fn, args, e.Bracket, e.End, e.Spread}
 			if call, ty := c.makesChan(e); call != nil && !top {
 				return c.makeChan(call, ty, func(c Ctx, t Term, ty Value) Term {
@@ -170,10 +193,14 @@ func (c Ctx) hoist(e Expr, top bool, then func(Ctx, Expr) Term) Term {
 				return c.capCall(e, then)
 			}
 			g, id, _ := c.callee(e)
-			if g == nil || top {
+			local := c.localCall(e)
+			if g == nil && local == nil && !c.isValueCall(e) || top {
 				return then(c, e)
 			}
-			if g.changes() {
+			if local != nil && (len(c.changedBy(local.lit)) > 0 || c.writes(local.lit.Body.List)) {
+				c.misplaced(e.Fn.(*Ident))
+			}
+			if g != nil && g.changes() {
 				c.misplaced(id)
 			}
 			return c.effect(e, nil, func(c Ctx, t Term, ty Value) Term {
@@ -185,6 +212,27 @@ func (c Ctx) hoist(e Expr, top bool, then func(Ctx, Expr) Term) Term {
 		})
 	}
 	panic("hoist")
+}
+
+// hoistArgs is hoistAll for the arguments of a call. A func that is only called until the call
+// returns stays where it is.
+func (c Ctx) hoistArgs(e *Call, then func(Ctx, []Expr) Term) Term {
+	g, _, args := c.callee(e)
+	es := slices.Clone(e.Args)
+	stay := map[int]Expr{}
+	for i := range es {
+		if k := i + len(args) - len(es); g != nil && !e.Spread && k >= 0 && k < len(args) {
+			if lit, _ := c.calledArg(g, args, k); lit != nil {
+				stay[i], es[i] = es[i], &Num{es[i].Pos(), 0}
+			}
+		}
+	}
+	return c.hoistAll(es, func(c Ctx, es []Expr) Term {
+		for i, e := range stay {
+			es[i] = e
+		}
+		return then(c, es)
+	})
 }
 
 func (c Ctx) hoistAll(es []Expr, then func(Ctx, []Expr) Term) Term {

@@ -98,7 +98,7 @@ func TestCountsReject(t *testing.T) {
 		"in a field":               {`checked func F(n int, b *Parcel) requires 0 <= n && owns(b) { in := Gen(n); b.C = in }`, "not put away"},
 		"over a channel":           {`checked func F(n int, o chan<- <-chan int) requires 0 <= n && sends(o) { in := Gen(n); o <- in }`, "not put away"},
 		"in a func":                {`pure func Id[A any](x A) A { return x }; checked func F(n int) requires 0 <= n { in := Gen(n); x := Id(in); <-x }`, "not put away"},
-		"in a func literal":        {`checked func F(n int) requires 0 <= n { in := Gen(n); f := func(k int) <-chan int { return in } }`, "not put away"},
+		"in a func literal":        {`checked func F(n int) requires 0 <= n { in := Gen(n); f := func(k int) <-chan int { return in } }`, "maybe nobody does"},
 		"returned":                 {`checked func F(n int) <-chan int requires 0 <= n { in := Gen(n); return in }`, "wouldn't know"},
 		"returned twice":           {`checked func F(n int) (a, b <-chan int) requires 0 <= n ensures owns(<-a) { in := Gen(n); return in, in }`, "wouldn't know"},
 		"returned a loan":          {`checked func F(in <-chan int) <-chan int requires receives(in) { return in }`, "wouldn't know"},

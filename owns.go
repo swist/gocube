@@ -83,10 +83,17 @@ type Memory struct {
 	Stores   bool        // or put away, for whoever finds it
 
 	// For mutexes, see locks.go.
+	InFunc bool              // inside a func that somebody may call while holding a lock
+	Busy   map[int]token.Pos // memory that a func uses which the next call gets, by ID
+
 	Shared   []share      // what we may lock. This is a fact, so it's never used up
 	Deferred []gone       // what will be unlocked at the end
 	Outer    map[int]bool // inside a goroutine: what the code around it held, by ID
-	Locks    *[]gone      // inside a goroutine: what it locks
+
+	// For names that share memory, see views.go.
+	Views []pointed
+	Looks bool    // infer only looks at this, and doesn't keep it
+	Locks *[]gone // inside a goroutine: what it locks
 }
 
 // cell is memory for one value.
@@ -153,9 +160,9 @@ func isPointer(ty Value) bool {
 
 // null is nil, as a value of the type ty.
 func null(ty Value) Value {
-	if p := ty.(VPrim); p.Op == "*" {
+	if p, ok := ty.(VPrim); ok && p.Op == "*" {
 		return prim("nil", p.Args[0])
-	} else if isChan(p) { // the same in all directions
+	} else if ok && isChan(p) { // the same in all directions
 		return prim("nil", openChan(p))
 	}
 	return prim("nil", ty)
@@ -170,7 +177,7 @@ func (ck *Checker) checked(d *Decl, c Ctx, doms []Term, kinds []kind) {
 			fail(d.TParams[i].Type.Pos(), "a checked func can only have ordinary types in [ ] for now")
 		}
 	}
-	for _, n := range []string{"owns", "reads", "sends", "receives", "shared", "old", "owed", "coming", "drained", "arrives", "ends", "ended"} {
+	for _, n := range []string{"owns", "reads", "calls", "sends", "receives", "shared", "old", "owed", "coming", "drained", "arrives", "ends", "ended"} {
 		if ck.Globals[n] != nil {
 			fail(d.At, "%s is declared in this package, so contracts can't use its usual meaning", n)
 		}
@@ -210,12 +217,18 @@ func (ck *Checker) checked(d *Decl, c Ctx, doms []Term, kinds []kind) {
 
 // bodyOf checks the body of a checked func, and that its contract makes sense.
 func (ck *Checker) bodyOf(d *Decl, c Ctx, names []string, want Value, types []Value) {
+	ck.findBoxes(d)
 	ck.In, ck.Copied = d.At, 0
 	c.Locals = append([]Local(nil), c.Locals...)
 	for i := range c.Locals {
 		if lends(c.Locals[i].Type) {
 			c.Locals[i].Borrow = borrowed(d, c.Locals[i].Name)
 			c.Locals[i].Entry = c.Env[i]
+		}
+	}
+	for i, l := range c.Locals {
+		if isFunc(l.Type) {
+			c.Locals[i].Impure = callsOf(d, l.Name) != nil || saysOwns(d.Requires, l.Name)
 		}
 	}
 	params, vals := c.Locals, c.Env
@@ -227,6 +240,13 @@ func (ck *Checker) bodyOf(d *Decl, c Ctx, names []string, want Value, types []Va
 	c.Owner = true
 	c.More = d.Ensures
 	c.Held = ck.Frozen
+	for i, l := range params {
+		if isFunc(l.Type) && callsOf(d, l.Name) != nil {
+			c = c.hold(cell{Ptr: vals[i], Val: VLit{true}, Type: funcLent})
+		}
+	}
+	c.Shared = append(c.Shared[:len(c.Shared):len(c.Shared)], c.Everybody...)
+	c = c.starts(d)
 	c = c.give(d.Requires, "")
 	c.More = nil
 	entry := c.Held
@@ -328,6 +348,14 @@ func (ck *Checker) bodyOf(d *Decl, c Ctx, names []string, want Value, types []Va
 				}
 			}
 			c.Held = f.Held
+			for i, v := range out {
+				c.mayHave(at, v, types[i])
+			}
+			for _, m := range entry {
+				if equal(c.level(), m.Type, funcLent) && c.find(m.Ptr) < 0 {
+					fail(at, "the caller only lent %s until this func returns, and a goroutine may still call it", c.show(m.Ptr))
+				}
+			}
 			c.ended(at, out)
 			return done
 		}
@@ -349,13 +377,19 @@ func (ck *Checker) bodyOf(d *Decl, c Ctx, names []string, want Value, types []Va
 		if e == nil {
 			return returns(c, nil)
 		}
-		return c.values(e, types, returns)
+		for i, n := range names {
+			c.Named = c.Named || isFunc(types[i]) && saysOwns(d.Ensures, n)
+		}
+		return c.values(e, types, func(c Ctx, out []Value) Term {
+			c.Named = false
+			return returns(c, out)
+		})
 	})
 }
 
 // values works out the results of a return: one, several, or those of a call.
 func (c Ctx) values(e Expr, types []Value, then func(Ctx, []Value) Term) Term {
-	if g, _, _ := c.callee(e); g != nil {
+	if g, _, _ := c.callee(e); g != nil || c.localCall(e) != nil || c.isValueCall(e) {
 		return c.effects(e, types, then)
 	}
 	list := []Expr{e}
@@ -488,6 +522,15 @@ func (c Ctx) claim(e Expr) claim {
 		return claim{}
 	}
 	id, ok := call.Fn.(*Ident)
+	if ok && id.Name == "calls" && c.lookup("calls") < 0 {
+		if len(call.Args) == 0 {
+			fail(id.At, "calls needs a func, as in calls(f)")
+		}
+		if _, ty := c.peek(call.Args[0]); !isFunc(ty) {
+			fail(call.Args[0].Pos(), "calls needs a func, but this has type %s", c.show(ty))
+		}
+		return claim{kind: "slice"} // see runArgs
+	}
 	if !ok || id.Name != "owns" && id.Name != "reads" && id.Name != "sends" && id.Name != "receives" && id.Name != "shared" || c.lookup(id.Name) >= 0 {
 		return claim{}
 	}
@@ -524,6 +567,9 @@ func (c Ctx) claim(e Expr) claim {
 	}
 	if id.Name == "owns" && c.mayEnd(ty) {
 		return claim{kind: "owns", x: call.Args[0], ptr: eval(c.Env, t), elem: duty, null: null(ty)}
+	}
+	if isFunc(ty) && id.Name == "owns" {
+		return claim{kind: "owns", x: x, ptr: eval(c.Env, t), elem: funcState, null: nilFunc(ty)}
 	}
 	if id.Name == "sends" {
 		fail(call.Args[0].Pos(), "sends needs a channel, but this has type %s", c.show(ty))
@@ -782,6 +828,7 @@ func (c Ctx) replaceUnknown(v, x, y Value) (Value, bool) {
 func (c Ctx) hidden(name string, ty Value) Ctx {
 	c = c.bind(name, ty)
 	c.Locals[c.level()-1].Hidden = true
+	c.Locals[c.level()-1].Impure = isFunc(ty)
 	return c
 }
 
@@ -892,6 +939,9 @@ func (c Ctx) takeSome(es []Expr, at token.Pos, what, who string, seen []cell, fa
 		}
 		from.isThere(at, rest[i], text)
 		m := rest[i]
+		if equal(c.level(), m.Type, funcLent) {
+			fail(at, "can't prove %s\n    the caller only lent this func, because the contract says calls(...), so it can't be kept", text)
+		}
 		if m.counts() && m.Lent {
 			fail(at, "can't prove %s\n    the same call already uses %s, and then its count can't be right", text, c.show(k.ptr))
 		}
@@ -1081,6 +1131,9 @@ func (c Ctx) load(x Expr, p, ty Value) (Term, Value) {
 	}
 	i := c.find(p)
 	what := "that " + c.show(p) + " may be read here"
+	if v := c.pointedAt(p); i < 0 && v != nil {
+		return c.quote(c.viewed(x.Pos(), v.view)), v.elem
+	}
 	if i < 0 {
 		c.whichOne(p, ty.(VPrim).Args[0], try(func() { c.notHeld(x.Pos(), p, what) }))
 	}
@@ -1185,10 +1238,12 @@ func (c Ctx) effectful(e Expr) bool {
 	switch e.(type) {
 	case *AddressOf, *Recv:
 		return true
+	case *FuncLit, *Routine:
+		return c.Owner && !c.Spec && !c.pureLit(e)
 	}
 	g, _, _ := c.callee(e)
 	ch, _ := c.makesChan(e)
-	return g != nil || ch != nil
+	return g != nil || ch != nil || c.localCall(e) != nil || c.isValueCall(e)
 }
 
 // effect runs e, and then the rest with its value. want is the type that is
@@ -1200,15 +1255,19 @@ func (c Ctx) effect(e Expr, want Value, then func(Ctx, Term, Value) Term) Term {
 		}
 	}
 	if a, ok := e.(*AddressOf); ok && c.Owner {
-		if id, ok := a.X.(*Ident); ok {
-			return c.moved(a, id, fits, then)
-		}
 		lit, ok := a.X.(*StructLit)
 		if !ok {
-			fail(a.At, "& only works on a new struct for now, as in &T{...}")
+			return c.hoist(a.X, false, func(c Ctx, x Expr) Term {
+				c, p, ty := c.pointTo(x, "&"+c.placeText(x))
+				fits(ty)
+				return then(c, c.quote(p), ty)
+			})
 		}
 		t, elem := c.structLit(lit)
 		return c.place(a.At, eval(c.Env, t), elem, fits, then)
+	}
+	if lit := asLit(e); lit != nil && c.Owner && !c.Spec && !c.pureLit(e) {
+		return c.putAway(lit, want, then)
 	}
 	if r, ok := e.(*Recv); ok && c.Owner {
 		return c.receiveOne(r, func(c Ctx, t Term, ty Value) Term {
@@ -1220,7 +1279,7 @@ func (c Ctx) effect(e Expr, want Value, then func(Ctx, Term, Value) Term) Term {
 		fits(ty)
 		return c.makeChan(call, ty, then)
 	}
-	if g, _, _ := c.callee(e); g != nil && c.Owner {
+	if g, _, _ := c.callee(e); (g != nil || c.localCall(e) != nil || c.isValueCall(e)) && c.Owner {
 		var wants []Value
 		if want != nil {
 			wants = []Value{want}
@@ -1264,56 +1323,52 @@ func (c Ctx) unlikeHeld(p, ty, elem Value) Ctx {
 	return out
 }
 
-// moved handles &s for a variable s. From then on, only the pointer may be used.
-func (c Ctx) moved(a *AddressOf, id *Ident, fits func(Value), then func(Ctx, Term, Value) Term) Term {
-	i := c.lookup(id.Name)
-	if i < 0 {
-		fail(id.At, "undefined variable: %s", id.Name)
-	}
-	l := c.Locals[i]
-	if d, ok := l.Type.(VData); !ok || !d.D.Struct || i < c.Literal {
-		fail(a.At, "& only works on a struct that was made in this func")
-	}
-	declared := l.At
-	if !declared.IsValid() {
-		fail(a.At, "& doesn't work on a parameter yet. Copy it to a variable first")
-	}
-	var again func(n any, loop bool)
-	again = func(n any, loop bool) {
-		switch n := n.(type) {
-		case *Ident:
-			if n.Name == id.Name && n.At != id.At && (loop || n.At > id.At) {
-				fail(n.At, "%s is used here, and &%s%s made a pointer to it. Use that pointer instead", id.Name, id.Name, c.onLine(a.At))
-			}
-			if n.At == id.At && loop {
-				fail(id.At, "&%s runs more than once, and each time it's the same variable. Declare it inside the loop", id.Name)
-			}
-			return
-		case *For:
-			loop = loop || n.At <= id.At && id.At <= n.Body.End && declared < n.At
-		case *Routine, *FuncLit:
-			loop = true
-		}
-		children(n, func(m any) { again(m, loop) })
-	}
-	again(c.Body, false)
-	c.Locals = append([]Local(nil), c.Locals...)
-	for k := range c.Locals {
-		if c.Locals[k].ID == l.ID {
-			c.Locals[k].Hidden = true
-		}
-	}
-	return c.place(a.At, c.Env[i], l.Type, fits, then)
-}
-
 // effects runs a call that can have any number of results. Their types are in Last.
 func (c Ctx) effects(e Expr, want []Value, then func(Ctx, []Value) Term) Term {
+	if k := c.localCall(e); k != nil {
+		return c.callLocal(k, e.(*Call), func(c Ctx, vals []Value) Term {
+			c.fitResults(e, want, k.results)
+			return then(c, vals)
+		})
+	}
+	if call, f, ty := c.valueCall(e); call != nil {
+		return c.callValue(call, f, ty, func(c Ctx, vals []Value) Term {
+			c.fitResults(e, want, c.Last)
+			return then(c, vals)
+		})
+	}
 	g, id, args := c.callee(e)
+	return c.runArgs(e.(*Call), g, id, args, func(c Ctx, args []argument) Term {
+		return c.effectsOf(e, g, id, args, want, then)
+	})
+}
+
+func (c Ctx) isValueCall(e Expr) bool {
+	call, _, _ := c.valueCall(e)
+	return call != nil
+}
+
+// fitResults makes sure that a call gives as many results as are needed, and of these types.
+func (c Ctx) fitResults(e Expr, want, types []Value) {
+	if want != nil && len(want) != len(types) {
+		if len(types) == 0 {
+			fail(e.Pos(), "this has no result")
+		}
+		fail(e.Pos(), "this has %s, and %d needed here", plural(len(types), "result"), len(want))
+	}
+	for i := range want {
+		c.fits(e, types[i], want[i])
+	}
+}
+
+func (c Ctx) effectsOf(e Expr, g *Global, id *Ident, args []argument, want []Value, then func(Ctx, []Value) Term) Term {
+	c.onlyStarts(id.At, g.Decl)
 	var need Value
 	if len(want) == 1 {
 		need = want[0]
 	}
 	out, vals, types := c.call(c.method(e.(*Call)), g, id, args, need)
+	out.Busy = nil
 	if want != nil && len(want) != len(types) {
 		if len(types) == 0 {
 			fail(e.Pos(), "this has no result")
@@ -1336,6 +1391,23 @@ func (c Ctx) call(e *Call, g *Global, id *Ident, args []argument, need Value) (C
 		}
 		args = args[:g.Arity]
 	}
+	args = slices.Clone(args)
+	for i, a := range args {
+		if x, ok := a.Expr.(*AddressOf); ok && a.term == nil && isPlace(x.X) {
+			in, p, ty := c.pointTo(x.X, c.placeText(x.X))
+			c, args[i].term, args[i].typ = in, in.quote(p), ty
+			continue
+		}
+		if _, ok := a.Expr.(*Ident); !ok && c.borrows(id, i) == "owns" && isPlace(a.Expr) && a.term == nil {
+			if _, ty := c.peek(a.Expr); isSlice(ty) { // it needs a name to be put back
+				name := &Ident{At: a.Pos(), Name: fmt.Sprintf("·%d", a.Pos())}
+				in := c.inner()
+				in = in.shareSlice(name, a.Expr, a.Expr)
+				in.Scope = c.Scope
+				c, args[i].Expr = in, name
+			}
+		}
+	}
 	args, known := c.given(args)
 	count := len(args)
 	args = c.complete(e, id, g.Type, args, need)
@@ -1350,7 +1422,9 @@ func (c Ctx) call(e *Call, g *Global, id *Ident, args []argument, need Value) (C
 		pi := ty.(VPi)
 		how := ""
 		if lends(pi.Dom) {
-			how = borrowed(g.Decl, pi.Name)
+			if how = borrowed(g.Decl, pi.Name); how == "" && c.looksAt(g, i) {
+				how = "reads"
+			}
 		}
 		if how == "owns" {
 			x, ok := a.Expr.(*Ident)
@@ -1365,7 +1439,17 @@ func (c Ctx) call(e *Call, g *Global, id *Ident, args []argument, need Value) (C
 				fail(a.Pos(), "%s changes something too, and that could be this map", id.Name)
 			}
 		}
-		v := eval(c.Env, c.arg(a, pi.Dom))
+		in := c
+		if i < len(g.Decl.Params)+len(g.Decl.TParams) && isFunc(pi.Dom) {
+			in.Named = callsOf(g.Decl, pi.Name) != nil || saysOwns(g.Decl.Requires, pi.Name)
+		}
+		v := eval(c.Env, in.arg(a, pi.Dom))
+		if isFunc(pi.Dom) && callsOf(g.Decl, pi.Name) != nil && !c.surelyMade(v) && (neverPure(pi.Dom) || !c.isPure(v)) {
+			c.mustProve(a.Pos(), "that this func isn't nil", negate(prim("same", v, nilFunc(pi.Dom))))
+		}
+		if isFunc(pi.Dom) && !in.Named && g.Decl.Body != nil && !neverPure(pi.Dom) && !c.isPure(v) {
+			fail(a.Pos(), "%s takes %s for a pure func, and this isn't one. If it's only called until %s returns, add to its contract: requires calls(%s)", id.Name, pi.Name, id.Name, pi.Name)
+		}
 		l := Local{Name: pi.Name, Type: pi.Dom}
 		if i < len(g.Kinds) {
 			l.Kind = g.Kinds[i]
@@ -1386,6 +1470,9 @@ func (c Ctx) call(e *Call, g *Global, id *Ident, args []argument, need Value) (C
 			if x, ok := args[j].Expr.(*Ident); ok && j != i && c.lookup(x.Name) == k {
 				fail(x.At, "%s writes to %s, so it can't get it twice", id.Name, x.Name)
 			}
+			if j != i {
+				c.noOverlap(id, args[j], c.Locals[k])
+			}
 		}
 	}
 	types := results(ty)
@@ -1396,11 +1483,19 @@ func (c Ctx) call(e *Call, g *Global, id *Ident, args []argument, need Value) (C
 			now.args[i], now.vals[i] = c.nameOf(v), v
 		}
 	}
+	c, putBack := c.cutOut(e, id, args, vals)
 	before := c.Held
 	f := c.frame(params, vals)
 	f.Entry = nil
 	f = f.take(g.Decl.Requires, e.Pos(), "what "+id.Name+" requires", id.Name, nil)
 	now.left = f.Held
+	for _, m := range before {
+		if at, ok := c.Busy[m.ID]; ok {
+			if i := slices.IndexFunc(f.Held, func(o cell) bool { return o.ID == m.ID }); i < 0 || f.Held[i].Read != m.Read {
+				fail(at, "%s gets %s, and this func uses it too while %s runs", id.Name, c.show(m.Ptr), id.Name)
+			}
+		}
+	}
 	c.noteWait(&wait{at: id.At, call: now})
 	f.Entry = &before
 	news := map[int]Value{}
@@ -1469,8 +1564,12 @@ func (c Ctx) call(e *Call, g *Global, id *Ident, args []argument, need Value) (C
 			f.madeOutside(id.At, types[i], v)
 		}
 	}
-	f = f.unframe(c)
+	f = putBack(f.unframe(c))
 	for k, v := range news {
+		if to := c.Locals[k].View; to != nil {
+			f = f.setView(e.Pos(), to, v)
+			continue
+		}
 		f = f.add(c.Locals[k], v)
 	}
 	return f, out, types
@@ -1534,7 +1633,7 @@ func (c Ctx) do(s *Do, next func(Ctx) Term) Term {
 		})
 	}
 	return c.hoist(s.Call, true, func(c Ctx, call Expr) Term {
-		if g, _, _ := c.callee(call); g == nil {
+		if g, _, _ := c.callee(call); g == nil && c.localCall(call) == nil && !c.isValueCall(call) {
 			c.infer(call) // reports what is wrong with it, if anything is
 			fail(call.Pos(), "this call does nothing, because a pure func only gives a result")
 		}
@@ -1613,7 +1712,7 @@ func (c Ctx) assignEffect(s *Assign, next func(Ctx) Term) Term {
 		}
 		return c.receive(r, true, func(c Ctx, v, ty, ok Value) Term { return set(c, []Value{v, ok}, []Value{ty, vBool}) })
 	}
-	if g, _, _ := c.callee(s.Values[0]); g == nil {
+	if g, _, _ := c.callee(s.Values[0]); g == nil && c.localCall(s.Values[0]) == nil && !c.isValueCall(s.Values[0]) {
 		fail(s.At, "%s, but one value", plural(len(s.Names), "variable"))
 	}
 	return c.effects(s.Values[0], nil, func(c Ctx, vals []Value) Term { return set(c, vals, c.Last) })
@@ -1629,7 +1728,22 @@ func (c Ctx) store(s *Store, next func(Ctx) Term) Term {
 		if f, ok := s.Place.(*Sel); ok && lends(want) && c.Grows[f.Name] && appended(value) == nil && !c.handedOver(value) {
 			c.needsOwn(value.Pos(), f.Name, want)
 		}
+		if _, ok := s.Place.(*Deref); ok && lends(want) && c.Grows["*"] && appended(value) == nil && !c.handedOver(value) {
+			fail(value.Pos(), "something here writes to a slice or a map through a pointer to it, so this needs one of its own: make(...), or a variable that isn't used again")
+		}
+		if lends(want) {
+			if e, ok := s.Place.(*Call); ok && e.Bracket && c.deep(e.Fn) && appended(value) == nil {
+				c.own(value, levels(want))
+			} else if levels(want) > 1 && c.deep(s.Place) {
+				c.allNew(value, levels(want))
+			}
+		}
 		c, value = c.appendTo(s.Place, value)
+		if _, scalar := want.(VPrim); !scalar || lends(want) {
+			if e, ok := s.Place.(*Call); !ok || !e.Bracket || lends(want) {
+				c = c.replaces(s.Place, c.builtinCall(s.Value, "append"))
+			}
+		}
 		return c.effect(value, want, func(c Ctx, t Term, _ Value) Term {
 			return c.put(s.Place, t, next)
 		})
@@ -1664,10 +1778,17 @@ func (c Ctx) mayWrite(place Expr) {
 		if _, ty := c.peek(p.Fn); isMap(ty) {
 			c.mayWriteMap(p.Fn)
 			return
+		} else if isArray(ty) {
+			c.mayWrite(p.Fn)
+			return
 		}
 		id, ok := p.Fn.(*Ident)
 		if !ok {
-			fail(p.Pos(), "only the elements of a variable can be assigned to for now, as in xs[i] = x, unless this is a map")
+			c.mayWrite(p.Fn)
+			return
+		}
+		if i := c.lookup(id.Name); i >= 0 && c.Locals[i].View != nil {
+			return
 		}
 		c.writable(id, "write to")
 		return
@@ -1681,6 +1802,8 @@ func (c Ctx) mayWrite(place Expr) {
 	t, ty := c.peek(x)
 	if !isPointer(ty) {
 		c.mayWrite(x)
+	} else if v := c.pointedAt(eval(c.Env, t)); v != nil && c.find(v.ptr) < 0 {
+		c.viewed(x.Pos(), v.view) // the rest is up to setView
 	} else if c.Owner { // if not, reading it is refused already
 		c.owned(x, eval(c.Env, t), ty.(VPrim).Args[0])
 	}
@@ -1797,6 +1920,9 @@ func (c Ctx) put(place Expr, t Term, next func(Ctx) Term) Term {
 
 // write replaces what p points to. p was written as x.
 func (c Ctx) write(x Expr, p, elem, v Value) Ctx {
+	if to := c.pointedAt(p); to != nil && c.find(p) < 0 {
+		return c.setView(x.Pos(), to.view, v)
+	}
 	i := c.owned(x, p, elem)
 	c.Held = append([]cell(nil), c.Held...)
 	c.Held[i].Val = v
@@ -1823,7 +1949,7 @@ func (c Ctx) ownerLoop(s *For, after func(Ctx) Term) Term {
 	}
 	drop := map[dropped]bool{}
 	for {
-		size, again := len(drop), false
+		again := false
 		out := func() (out Term) {
 			defer func() {
 				if r := recover(); r != nil {
@@ -1831,16 +1957,24 @@ func (c Ctx) ownerLoop(s *For, after func(Ctx) Term) Term {
 						c, again = c.join(j), true
 						return
 					}
+					if all, ok := r.(droppedAll); ok && all[0].loop == s {
+						for _, d := range all {
+							again = again || !drop[d]
+							drop[d] = true
+						}
+						return
+					}
 					d, ok := r.(dropped)
 					if !ok || d.loop != s {
 						panic(r)
 					}
+					again = again || !drop[d]
 					drop[d] = true
 				}
 			}()
 			return c.rounds(s, drop, after)
 		}()
-		if len(drop) == size && !again {
+		if !again {
 			return out
 		}
 	}
@@ -1952,10 +2086,21 @@ func (c Ctx) rounds(s *For, drop map[dropped]bool, after func(Ctx) Term) Term {
 	top := c
 	ids := c.changes(s)
 	c.sameChannel(s, ids)
+	for d := range drop {
+		if d.loop == s && d.i == -3 {
+			ids = append(ids, d.cell)
+		}
+	}
+	ids = c.throughViews(s, ids)
+	slices.Sort(ids)
+	top = top.viewsInLoop(s, drop)
 	for _, id := range ids {
 		k := c.current(id)
 		l := c.Locals[k]
-		top = top.unknown(l).kept(s, l, c.Env[k])
+		if l.View != nil { // it may be another part in each round
+			l.New, l.View = l.New && !c.sharedBy(l), nil
+		}
+		top = top.unknown(l).kept(s, l, c.Env[k]).rows(s, l, c.Env[k], drop)
 	}
 	changes := c.writes([]Stmt{s})
 	mine := func(m cell) bool { return !m.Read && len(m.Readers) == 0 } // a goroutine that reads it keeps it as it is
@@ -1993,12 +2138,15 @@ func (c Ctx) rounds(s *For, drop map[dropped]bool, after func(Ctx) Term) Term {
 		}
 	}
 	top = top.didRun(s, c, ids, drop)
+	var watched []cell // what steady says something about
 	if changes {
 		top.Held = append([]cell(nil), top.Held...)
 		for i, m := range top.Held {
 			if mine(m) && !isOpen(m.Type) && !isComing(m.Type) {
-				top = top.hidden("("+top.show(m.Ptr)+" in the loop)", m.Type)
-				top.Held[i].Val = top.Env[top.level()-1]
+				var val Value
+				top, val = top.steady(s, m, drop)
+				top.Held[i].Val = val
+				watched = append(watched, top.Held[i])
 			}
 		}
 		for _, m := range tops {
@@ -2008,6 +2156,10 @@ func (c Ctx) rounds(s *For, drop map[dropped]bool, after func(Ctx) Term) Term {
 	check := func(c Ctx, e Expr, want Value) Value {
 		c.Spec = true
 		return eval(c.Env, c.check(e, want))
+	}
+	counts := c.counters(s, ids)
+	for _, k := range counts {
+		top = k.assume(top, drop)
 	}
 	for _, e := range s.Invariants {
 		c.mustProve(e.Pos(), "that this invariant is true when the loop starts", check(c, e, vBool))
@@ -2019,6 +2171,7 @@ func (c Ctx) rounds(s *For, drop map[dropped]bool, after func(Ctx) Term) Term {
 	round := top.assume(cond, true).sharpen()
 	again := func(c2 Ctx) Term {
 		c2.sameCounts(s, base, forgot)
+		c2.sameViews(s, top, ids)
 		for _, e := range s.Invariants {
 			c2.mustProve(e.Pos(), "that a round of the loop keeps this invariant", check(c2, e, vBool))
 		}
@@ -2026,6 +2179,19 @@ func (c Ctx) rounds(s *For, drop map[dropped]bool, after func(Ctx) Term) Term {
 			fail(s.At, "defer only runs when the whole func ends, so it can't be used in a loop here")
 		}
 		c3 := closing(c2, s.At, "what the next round of this loop needs", tops)
+		var changed droppedAll
+		for _, m := range watched {
+			if i := c3.find(m.Ptr); i >= 0 {
+				changed = append(changed, c3.stillSteady(s, m, c3.Held[i].Val, drop)...)
+			}
+		}
+		for _, k := range counts {
+			changed = append(changed, k.changed(c2, drop)...)
+		}
+		changed = append(changed, c2.rowsChanged(s, ids, top, drop)...)
+		if changed != nil {
+			panic(changed)
+		}
 		for _, m := range c3.Held {
 			if m.mustUnlock() && !c3.among(base, m) {
 				c3.stillLocked(s.Body.End, m)
@@ -2106,14 +2272,14 @@ func (c Ctx) writes(list []Stmt) bool {
 	for _, s := range list {
 		var found bool
 		switch s := s.(type) {
-		case *Store, *Do, *Go, *Send:
+		case *Store, *Do, *Go, *Send, *runLit:
 			found = true
 		case *Select:
 			for _, k := range s.Cases {
 				found = found || c.writes(prefix(k.Do)) || c.writes(k.Body.List)
 			}
 		case *Assign:
-			found = c.changesIn(s.Values)
+			found = s.Box || c.changesIn(s.Values)
 		case *Return:
 			found = c.changesIn([]Expr{s.X})
 		case *Block:
@@ -2148,7 +2314,8 @@ func (c Ctx) changesIn(es []Expr) (found bool) {
 				switch f := call.Fn.(type) {
 				case *Ident:
 					g := c.Globals[f.Name]
-					found = found || g != nil && g.checked()
+					i := c.lookup(f.Name)
+					found = found || g != nil && g.checked() || i >= 0 && isFunc(c.Locals[i].Type)
 				case *Sel:
 					found = found || c.mayBeChecked(f)
 				}
