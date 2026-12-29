@@ -1694,7 +1694,7 @@ func (c Ctx) call(e *Call, g *Global, id *Ident, args []argument, need Value) (C
 	}
 	var out []Value
 	for i, r := range types {
-		name := "result of " + id.Name
+		name := resultOf + id.Name
 		if i > 0 {
 			name = names[i] + " of " + id.Name
 		}
@@ -2306,9 +2306,29 @@ func (c Ctx) rounds(s *For, drop map[dropped]bool, after func(Ctx) Term) Term {
 		top = top.unknown(l).kept(s, l, c.Env[k]).rows(s, l, c.Env[k], drop)
 	}
 	forgetful := c.World != nil && c.World.good && c.writesCluster(s, nil)
+	var goals []progress
 	if forgetful {
+		up := passing(c.counters(s, ids))
+		goals = c.goals(s, up, drop)
+		var lost droppedAll
+		for _, g := range goals {
+			if !c.proves(g.says(c, up)) {
+				lost = append(lost, g.dropped(s))
+			}
+		}
+		if lost != nil {
+			panic(lost)
+		}
 		top = top.forgetCluster()
+		for _, g := range goals {
+			top = top.assume(g.says(top, up), true)
+		}
 	}
+	asks := dropped{s, askedBefore, 0}
+	if c.World != nil && drop[asks] && !forgetful {
+		top.Asked = append(top.Asked[:len(top.Asked):len(top.Asked)], used{field: -1})
+	}
+	top = top.collects(c, s, ids, drop)
 	changes := c.writes([]Stmt{s})
 	mine := func(m cell) bool { return !m.Read && len(m.Readers) == 0 } // a goroutine that reads it keeps it as it is
 	// closing puts away what belongs to these structs.
@@ -2380,7 +2400,7 @@ func (c Ctx) rounds(s *For, drop map[dropped]bool, after func(Ctx) Term) Term {
 		c2.sameCounts(s, base, forgot)
 		c2.sameViews(s, top, ids)
 		if c.World != nil {
-			c2.lost(len(c.Failures), VLit{false})
+			c2.lost(len(top.Failures), c2.collected(s, top, drop), ". In a loop, errs = append(errs, err) works too, with errors.Join(errs...) at the end")
 		}
 		if c.World != nil && c.World.good && !forgetful && !(equal(c2.level(), c2.Now, c.Now) && equal(c2.level(), c2.Site, c.Site)) {
 			fail(s.At, "this loop writes to the cluster in a way that the checker didn't expect")
@@ -2393,6 +2413,9 @@ func (c Ctx) rounds(s *For, drop map[dropped]bool, after func(Ctx) Term) Term {
 		}
 		c3 := closing(c2, s.At, "what the next round of this loop needs", tops)
 		var changed droppedAll
+		if len(c2.Asked) > len(top.Asked) && !forgetful && !drop[asks] {
+			changed = append(changed, asks)
+		}
 		for _, m := range watched {
 			if i := c3.find(m.Ptr); i >= 0 {
 				changed = append(changed, c3.stillSteady(s, m, c3.Held[i].Val, drop)...)
@@ -2400,6 +2423,11 @@ func (c Ctx) rounds(s *For, drop map[dropped]bool, after func(Ctx) Term) Term {
 		}
 		for _, k := range counts {
 			changed = append(changed, k.changed(c2, drop)...)
+		}
+		for _, g := range goals {
+			if up := passing(counts); !c2.proves(g.says(c2, up)) {
+				changed = append(changed, g.dropped(s))
+			}
 		}
 		changed = append(changed, c2.rowsChanged(s, ids, top, drop)...)
 		if changed != nil {

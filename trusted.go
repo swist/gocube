@@ -365,7 +365,7 @@ func (ck *Checker) trust(d *Decl) {
 	ck.Globals[d.Name] = &Global{Type: eval(nil, t), Val: v, Decl: d}
 	c.Spec = true
 	for _, e := range d.Ensures {
-		ck.Axioms = append(ck.Axioms, Fact{eval(nil, c.check(e, vBool)), true})
+		ck.Axioms = append(ck.Axioms, Fact{V: eval(nil, c.check(e, vBool)), Is: true})
 	}
 }
 

@@ -138,6 +138,107 @@ func someReconciler(r *rand.Rand) (text, wakes string) {
 	return text, wakes
 }
 
+const exactly = "proof exactly(site api.Website, c Cluster) bool { return allThere(site, c) && onlyWanted(site, c) }\n"
+
+// inGo is what perHost and pruned say, as Go, to run it.
+const inGo = `
+func hostKey(site api.Website, host string) types.NamespacedName { return types.NamespacedName{Namespace: site.Namespace, Name: site.Name + "-" + host} }
+func served(site api.Website, c Cluster, host string) bool {
+	d, ok := c.Deployments[hostKey(site, host)]
+	return ok && size(d) == wanted(site)
+}
+func allThere(site api.Website, c Cluster) bool {
+	for _, host := range site.Spec.Hosts {
+		if !served(site, c, host) { return false }
+	}
+	return true
+}
+func isWanted(site api.Website, name string) bool {
+	for _, host := range site.Spec.Hosts {
+		if name == site.Name + "-" + host { return true }
+	}
+	return false
+}
+func onlyWanted(site api.Website, c Cluster) bool {
+	for key, d := range c.Deployments {
+		if metav1.IsControlledBy(&d, &site) && key.Namespace == site.Namespace && !isWanted(site, key.Name) { return false }
+	}
+	return true
+}
+func exactly(site api.Website, c Cluster) bool { return allThere(site, c) && onlyWanted(site, c) }
+`
+
+// someLoops writes a controller with a Deployment for each host. It may have mistakes too.
+func someLoops(r *rand.Rand) (text, wakes string) {
+	pick := func(xs ...string) string {
+		if r.IntN(100) < 90 {
+			return xs[0]
+		}
+		return xs[r.IntN(len(xs))]
+	}
+	any := func(xs ...string) string { return xs[r.IntN(len(xs))] }
+	match := any("allThere", "exactly", "exactly", "onlyWanted")
+	collect := r.IntN(3) == 0
+	fails := func(err string) string { // what to do with an error in a loop
+		if collect {
+			return "if " + err + " != nil { " + pick("errs = append(errs, err)", "errs = append(errs, err)\ncontinue", "errs = nil", "errs = append(errs, err)\nbreak", "_ = err") + " }\n"
+		}
+		return "if " + err + " != nil { " + pick("return ctrl.Result{}, err", "return ctrl.Result{}, nil", "continue", "break", "return ctrl.Result{RequeueAfter: time.Minute}, nil") + " }\n"
+	}
+	owner := func(child string) string {
+		return pick("if err := ctrl.SetControllerReference(&site, "+child+", r.Scheme); err != nil { return ctrl.Result{}, err }\n", "")
+	}
+	loop := pick("for _, host := range site.Spec.Hosts {\n", "for i := 1; i < len(site.Spec.Hosts); i++ {\nhost := site.Spec.Hosts[i]\n", "for i, host := range site.Spec.Hosts {\nif i == 2 { "+any("break", "continue")+" }\n")
+	name := pick(`site.Name + "-" + host`, `site.Name + "-" + host + "x"`, `fmt.Sprintf("%s-%s", site.Name, host)`, `site.Name + "-a"`)
+	amount := "m := " + pick("wanted(site)", "wanted(site) + 1", "int32(len(host))") + "\n"
+	if strings.HasSuffix(name, `"-a"`) {
+		amount = "m := int32(len(host))\n" // Go wants every variable used
+	}
+	meta := "metav1.ObjectMeta{Name: " + name + ", Namespace: site.Namespace, Labels: map[string]string{\"app\": site.Name}}"
+	create := loop
+	switch r.IntN(3) {
+	case 0:
+		create += "have := &appsv1.Deployment{ObjectMeta: " + meta + "}\n_, err := controllerutil.CreateOrUpdate(ctx, r.Client, have, func() error {\n" + amount + "have.Spec.Replicas = &m\n" +
+			pick("return ctrl.SetControllerReference(&site, have, r.Scheme)", "return nil") + "\n})\n" + fails("err")
+	case 1:
+		create += amount + "want := &appsv1.Deployment{ObjectMeta: " + meta + ", Spec: appsv1.DeploymentSpec{Replicas: &m}}\n" + owner("want") +
+			"have := &appsv1.Deployment{}\nerr := r.Get(ctx, client.ObjectKeyFromObject(want), have)\nif apierrors.IsNotFound(err) {\nerr = r.Create(ctx, want)\n" + fails("err") + pick("continue\n", "break\n") + "}\n" + fails("err") +
+			"if err == nil && !(" + pick("size(*have) == wanted(site) && metav1.IsControlledBy(have, &site)", "size(*have) == wanted(site)", "metav1.IsControlledBy(have, &site)") + ") {\nhave.Spec.Replicas = &m\n" + owner("have") + "err := r.Update(ctx, have)\n" + fails("err") + "}\n"
+	case 2:
+		create += amount + "want := &appsv1.Deployment{TypeMeta: metav1.TypeMeta{APIVersion: \"apps/v1\", Kind: \"Deployment\"}, ObjectMeta: " + meta + ", Spec: appsv1.DeploymentSpec{Replicas: &m}}\n" + owner("want") +
+			"err := r.Patch(ctx, want, client.Apply, client.FieldOwner(\"website\")" + pick(", client.ForceOwnership", "") + ")\n" + fails("err")
+	}
+	create += "}\n"
+	unwanted := pick("!metav1.IsControlledBy(d, &site) || isWanted(site, d.Name)", "isWanted(site, d.Name)", "!metav1.IsControlledBy(d, &site)", "!metav1.IsControlledBy(d, &site) || !isWanted(site, d.Name)")
+	prune := "var all appsv1.DeploymentList\nif err := r.List(ctx, &all" + pick(", client.InNamespace(site.Namespace)", "", `, client.InNamespace(site.Namespace), client.MatchingLabels{"app": site.Name}`, `, client.InNamespace("other")`) + "); err != nil { return ctrl.Result{}, err }\n" +
+		any("for i := range all.Items {\nd := &all.Items[i]\n", "for _, x := range all.Items {\nd := &x\n") + "if " + unwanted + " { " + pick("continue", "break") + " }\n" +
+		any("err := client.IgnoreNotFound(r.Delete(ctx, d))\n", "err := r.Delete(ctx, d)\n") + fails(any("client.IgnoreNotFound(err)", "err")) + pick("", "break\n") + "}\n"
+	body := ""
+	if collect {
+		body = "var errs []error\n"
+	}
+	switch match {
+	case "allThere":
+		body += create
+	case "onlyWanted":
+		body += pick(prune, create+prune, create)
+	default:
+		body += pick(any(create+prune, prune+create), create, prune)
+	}
+	if collect {
+		body += pick("return ctrl.Result{}, errors.Join(errs...)\n", "if len(errs) > 0 { return ctrl.Result{RequeueAfter: time.Second}, nil }\nreturn ctrl.Result{}, nil\n", "_ = errs\nreturn ctrl.Result{}, nil\n")
+	} else {
+		body += "return ctrl.Result{}, nil\n"
+	}
+	wakes = pick("Owns", "Watches", "Watches")
+	setup := settlesSetup
+	if wakes == "Watches" {
+		setup = strings.Replace(setup, ".Owns(&appsv1.Deployment{})", ".Watches(&appsv1.Deployment{}, &handler.EnqueueRequestForObject{})", 1)
+	}
+	head := strings.Replace(settlesHead, "\t\"fmt\"\n", "\t\"errors\"\n\t\"fmt\"\n", 1)
+	return head + perHost + pruned + exactly + "pure var noErrors = errors.New(\"\")\n" + strings.Replace(strings.Replace(settlesFunc, "BODY", body, 1), "upToDate", match, 1) + setup, wakes
+}
+
 var forProofs = regexp.MustCompile(`(?m)(\s+(requires|ensures|settles|decreases) [^{\n]*)+(\n\{| \{|$)`)
 
 // TestSettlesRandom writes controllers and runs them in a cluster where requests fail, caches are
@@ -160,11 +261,26 @@ func TestSettlesRandom(t *testing.T) {
 	var wg sync.WaitGroup
 	limit := make(chan struct{}, 4)
 	for i := range programs {
-		text, wakes := someReconciler(rand.New(rand.NewPCG(seed, uint64(i))))
+		r := rand.New(rand.NewPCG(seed, uint64(i)))
+		loops := os.Getenv("LOOPS") != "" || i%2 == 1
+		text, wakes := "", ""
+		if loops {
+			text, wakes = someLoops(r)
+		} else {
+			text, wakes = someReconciler(r)
+		}
+		if only := os.Getenv("ONLY"); only != "" { // just write that one down
+			if only == fmt.Sprint(i) {
+				if err := os.WriteFile("controllers/only.tmp.cube", []byte(text), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			continue
+		}
 		texts[i] = text
 		name := fmt.Sprintf("p%d", i)
 		// Each one goes in a package of its own, with what is only for gocube taken out.
-		erased := forProofs.ReplaceAllStringFunc(text, func(s string) string {
+		erased := forProofs.ReplaceAllStringFunc(strings.Replace(text, perHost+pruned+exactly, inGo, 1), func(s string) string {
 			if strings.HasSuffix(s, "{") {
 				return " {"
 			}
@@ -185,7 +301,7 @@ func TestSettlesRandom(t *testing.T) {
 			t.Fatal(err)
 		}
 		uses += fmt.Sprintf("\t%q\n", "github.com/swist/gocube/controllers/"+filepath.Base(dir)+"/"+name)
-		list += fmt.Sprintf("\t{%s.New, %s.Matches, %q},\n", name, name, wakes)
+		list += fmt.Sprintf("\t{%s.New, %s.Matches, %q, %v},\n", name, name, wakes, loops)
 		wg.Go(func() {
 			defer os.Remove(file)
 			limit <- struct{}{}
@@ -193,6 +309,9 @@ func TestSettlesRandom(t *testing.T) {
 			out, err := exec.Command(gocube, "check", file).CombinedOutput()
 			accepted[i], wrong[i] = err == nil, string(out)
 		})
+	}
+	if os.Getenv("ONLY") != "" {
+		return
 	}
 	wg.Wait()
 	t.Logf("checked after %v", time.Since(start).Round(time.Second))

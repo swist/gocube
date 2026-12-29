@@ -17,9 +17,9 @@ type (
 	TVar      struct{ Ix int }    // 0 is the innermost binder
 	TRef      struct{ Val Value } // a finished top-level declaration
 	TUniv     univ
-	TInterval struct{}            // Interval, the interval
-	TEnd      struct{ One bool }  // 0 or 1
-	TPi       struct {            // func(x Dom) Cod
+	TInterval struct{}           // Interval, the interval
+	TEnd      struct{ One bool } // 0 or 1
+	TPi       struct {           // func(x Dom) Cod
 		Name     string
 		Dom, Cod Term
 	}
@@ -56,6 +56,8 @@ type (
 	TLoop struct {
 		N          int
 		Cond, Step Term
+		G          *Global // the pure func that it's in, and its arguments
+		Of         []Term
 	}
 
 	// Lesson 5.
@@ -172,6 +174,8 @@ type (
 		N          int
 		Cond, Step Value
 		Args       []Value
+		G          *Global // see ensuredIn
+		Of         []Value
 	}
 )
 
@@ -328,7 +332,11 @@ func eval(env Env, t Term) Value {
 		}
 		return eval(inner, t.Body)
 	case TLoop:
-		return VLoop{N: t.N, Cond: eval(env, t.Cond), Step: eval(env, t.Step)}
+		l := VLoop{N: t.N, Cond: eval(env, t.Cond), Step: eval(env, t.Step), G: t.G}
+		for _, a := range t.Of {
+			l.Of = append(l.Of, eval(env, a))
+		}
+		return l
 	}
 	panic(fmt.Sprintf("eval: %T", t))
 }
@@ -547,6 +555,9 @@ func prim(op string, args ...Value) Value {
 	if op == "same" {
 		if ok1 && ok2 {
 			return VLit{lx.V == ly.V}
+		}
+		if v := sameLetters(args[0], args[1]); v != nil {
+			return v
 		}
 		return VPrim{Op: op, Args: args}
 	}

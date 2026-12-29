@@ -30,6 +30,8 @@ package main
 
 import (
 	"go/token"
+	"maps"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -57,6 +59,7 @@ type world struct {
 	keyType VData
 	desired Value                   // an S, for what doesn't change
 	before  Value                   // less, at the start of a good run
+	pieces  *pieces                 // the match, see children.go
 	fixed   Value                   // in any run: the cluster after the last change by others, for what never changes after that
 	did     map[int]map[string]bool // what this controller does to each kind
 	reads   map[string]token.Pos
@@ -74,9 +77,12 @@ type Cluster struct {
 	Nested    int    // how many funcs of the package are being gone through
 	Failures  []failure
 	Patches   []patch
-	Early     bool // in any run: it made an object that nobody deletes, so that's never the last run
-	Terminal  bool // whether it made a TerminalError, because nobody tries again after one
-	Retries   bool // in a func that is called again if it fails
+	Collects  *collected // in any run: the errors of the loop around this, see children.go
+	Listed    []listing
+	Where     []Value // for each list: at which index it has the object that was picked, see children.go
+	Early     bool    // in any run: it made an object that nobody deletes, so that's never the last run
+	Terminal  bool    // whether it made a TerminalError, because nobody tries again after one
+	Retries   bool    // in a func that is called again if it fails
 	Args      []Value
 	ArgHeld   []cell // what was held when the last call began
 }
@@ -208,8 +214,8 @@ func (ck *Checker) says(e Expr, result string) *Global {
 	if ok {
 		g = ck.Globals[id.Name]
 	}
-	if g == nil || g.Val == nil || g.checked() || g.Proof || g.Arity != 2 || len(g.Kinds) > 0 {
-		fail(e.Pos(), "this has to be the name of a pure func(site S, c Cluster) %s", result)
+	if g == nil || g.Val == nil || g.checked() || g.Arity != 2 || len(g.Kinds) > 0 {
+		fail(e.Pos(), "this has to be the name of a pure func(site S, c Cluster) %s, or of a proof with these parameters", result)
 	}
 	if _, outs := signature(g.Type, 2); len(outs) != 1 || !equal(0, outs[0], prim(result)) {
 		fail(e.Pos(), "%s has to give a %s", id.Name, result)
@@ -231,6 +237,7 @@ func (c Ctx) begin() Ctx {
 		w.desired = with(w.desired, w.site, null(ty), "ObjectMeta", "DeletionTimestamp")
 	}
 	c = c.hasVersion(w.desired, w.site)
+	c = c.pick()
 	if !w.good {
 		c = c.hidden("(the cluster)", w.all)
 		w.fixed = c.Env[c.level()-1]
@@ -361,11 +368,6 @@ func (c Ctx) copy(v, ty Value) Value {
 	return copyOf(v, VLit{int64(c.Cells)}, ty)
 }
 
-func (c Ctx) matches(site, all Value) Value {
-	w := c.World
-	return apply(apply(w.match.Val, c.copy(site, w.site)), c.copy(all, w.all))
-}
-
 func (c Ctx) howFar(site, all Value) Value {
 	w := c.World
 	return apply(apply(w.less.Val, c.copy(site, w.site)), c.copy(all, w.all))
@@ -400,6 +402,7 @@ type change struct {
 	field    int    // which map of the cluster, or -1 for the object that the controller is for
 	obj, key Value
 	base     Value // if it's a patch, then only what differs from this is changed
+	apply    bool  // server-side apply: it's made if it isn't there, and only what the object has is changed
 	ty       VData
 	at       token.Pos
 }
@@ -425,7 +428,7 @@ func (c Ctx) serve(w change, site, all Value) (out Ctx, site2, all2, left Value,
 		has := prim("has", m, w.key, key)
 		if w.what == "Create" {
 			no = append(no, refusal{negate(has), "IsAlreadyExists"})
-		} else {
+		} else if !w.apply {
 			no = append(no, refusal{has, "IsNotFound"})
 		}
 	} else {
@@ -434,6 +437,22 @@ func (c Ctx) serve(w change, site, all Value) (out Ctx, site2, all2, left Value,
 	if w.base != nil {
 		c, w.obj = c.merge(old, w.base, w.obj, w.ty)
 		w.obj = with(w.obj, w.ty, VLit{""}, "ObjectMeta", "ResourceVersion")
+	}
+	if w.apply {
+		c, w.obj = c.applied(w.obj, w.ty)
+		var fresh Value
+		c, fresh = c.found(w.key, w.ty)
+		if x, t := part(fresh, w.ty, "ObjectMeta", "DeletionTimestamp"); x != nil {
+			fresh = with(fresh, w.ty, null(t), "ObjectMeta", "DeletionTimestamp")
+		}
+		m, _ := c.table(all, w.field)
+		has := prim("has", m, w.key, key)
+		for _, path := range [][]string{{"Status"}, {"ObjectMeta", "UID"}, {"ObjectMeta", "DeletionTimestamp"}} { // these are its own if it's new
+			if x, t := part(old, w.ty, path...); x != nil {
+				y, _ := part(fresh, w.ty, path...)
+				old = with(old, w.ty, fieldIf(has, x, y, t), path...)
+			}
+		}
 	}
 	put := func(v Value) {
 		if w.field < 0 {
@@ -661,6 +680,9 @@ func (c Ctx) answer(w change, worked bool) (Ctx, Value) {
 			v = with(v, w.ty, x, "Status")
 		}
 	} else if w.base == nil {
+		if w.apply {
+			c, sent = c.applied(w.obj, w.ty)
+		}
 		for _, path := range [][]string{{"Status"}, {"ObjectMeta", "ResourceVersion"}, {"ObjectMeta", "UID"}, {"ObjectMeta", "Generation"}, {"ObjectMeta", "DeletionTimestamp"}, {"ObjectMeta", "CreationTimestamp"}} {
 			if x, _ := part(v, w.ty, path...); x != nil {
 				sent = with(sent, w.ty, x, path...)
@@ -782,6 +804,15 @@ func (c Ctx) reach(at token.Pos, goal Value, what, note string) {
 	is := func(v Value, b bool) bool { l, ok := v.(VLit); return ok && l.V == b }
 	for {
 		v, ok := goal.(VIf)
+		if ok && c.World.pieces.used+len(c.Where) > 0 { // what is known about one item is easier to read
+			if is(v.Else, true) {
+				c, goal = c.assumeParts(v.Cond, true), v.Then
+				continue
+			} else if is(v.Then, true) {
+				c, goal = c.assumeParts(v.Cond, false), v.Else
+				continue
+			}
+		}
 		if !ok || is(v.Else, false) == is(v.Then, false) || is(v.Else, true) {
 			break
 		}
@@ -812,7 +843,11 @@ func (c Ctx) reach(at token.Pos, goal Value, what, note string) {
 	}
 	c.Facts = c.Facts[:len(c.Facts):len(c.Facts)]
 	err := try(func() { c.mustProve(at, what, goal) })
-	text := strings.NewReplacer(c.show(c.wholeKey(c.World.key)), "req", c.show(c.World.key), "req", "(the cluster)", "cluster", "("+strings.ToLower(shortName(c.World.site.D.Name))+")", strings.ToLower(shortName(c.World.site.D.Name))).Replace(err.Msg)
+	kind := strings.ToLower(shortName(c.World.site.D.Name))
+	text := strings.NewReplacer(c.show(c.wholeKey(c.World.key)), "req", c.show(c.World.key), "req", "(the cluster)", "cluster", "("+kind+")", kind).Replace(err.Msg)
+	if strings.Contains(text, someKey) || strings.Contains(text, someIndex[0]) {
+		text = c.aboutOne(text)
+	}
 	var lines []string
 	for _, l := range strings.Split(text, "\n") {
 		if (strings.HasSuffix(l, ` != ""`) || strings.Contains(l, "!(!(")) && !strings.Contains(l, "need  ") { // everything on the server has a name and a version
@@ -828,6 +863,75 @@ func (c Ctx) reach(at token.Pos, goal Value, what, note string) {
 		lines = append(lines, l)
 	}
 	fail(at, "%s%s", strings.Join(lines, "\n"), note)
+}
+
+var notNil = regexp.MustCompile(`^\w+ != nil$`)
+
+// assumeParts is assume, with a && b as two facts.
+func (c Ctx) assumeParts(v Value, is bool) Ctx {
+	if x, ok := v.(VIf); ok {
+		switch {
+		case isLit(x.Then, false) && isLit(x.Else, true):
+			return c.assumeParts(x.Cond, !is)
+		case is && isLit(x.Else, false):
+			return c.assumeParts(x.Cond, true).assumeParts(x.Then, true)
+		case !is && isLit(x.Then, true):
+			return c.assumeParts(x.Cond, false).assumeParts(x.Else, false)
+		}
+	}
+	return c.assume(v, is)
+}
+
+// aboutOne makes an error shorter if it's about an item that stands for any other. Most of what is
+// known then is what the checker found out about the loops, which is only of use to itself.
+func (c Ctx) aboutOne(text string) string {
+	text = strings.NewReplacer("types.NamespacedName{Namespace: some key.Namespace, Name: some key.Name}", someKey, "(the cluster in the loop)", "cluster").Replace(text)
+	// The object that this is about is a struct in which each field may have changed.
+	site := c.World.site.D.Name + "{"
+	for from := strings.Index(text, site); from >= 0; from = strings.Index(text, site) {
+		depth, to := 0, from
+		for ; to < len(text); to++ {
+			if text[to] == '{' {
+				depth++
+			} else if text[to] == '}' {
+				if depth--; depth == 0 {
+					break
+				}
+			}
+		}
+		text = text[:from] + strings.ToLower(shortName(c.World.site.D.Name)) + text[min(to+1, len(text)):]
+	}
+	const start = "    know  "
+	head, known, ok := strings.Cut(text, start)
+	if !ok {
+		return text
+	}
+	var keep []string
+	for _, l := range strings.Split(known, "\n") {
+		l = strings.TrimSpace(l)
+		if s, ok := strings.CutPrefix(l, "!(!("); ok {
+			l = strings.TrimSuffix(s, "))")
+		}
+		inside := func(s string) bool { return strings.Contains(l, s) }
+		if !slices.ContainsFunc([]string{"every(", "·", whereIn, "(somebody else's", "(if ", " about other things", "result of "}, inside) && len(l) < 300 && !notNil.MatchString(l) {
+			keep = append(keep, l)
+		}
+	}
+	keep = keep[max(0, len(keep)-6):] // the last ones are about this item
+	if len(keep) == 0 {
+		keep = []string{"nothing else about that"}
+	}
+	text = head + strings.Join(keep, "\n")
+	var names []string
+	for _, i := range someIndex {
+		if strings.Contains(strings.ReplaceAll(text, someKey, ""), i) {
+			names = append(names, i+" is any place in the list")
+		}
+	}
+	if strings.Contains(text, someKey) {
+		names = append(names, someKey+" is the name of any object")
+	}
+	return head + start + strings.Join(keep, "\n          ") + "\n    here  " + strings.Join(names, ", ")
 }
 
 // shorter leaves out the cases of v that can't be.
@@ -877,7 +981,7 @@ func (c Ctx) wakesFor(w change) []string {
 	switch w.what {
 	case "Create":
 		for _, u := range c.Asked {
-			if !some && u.field == w.field && !c.proves(negate(sameKey(c.World.keyType, u.key, w.key))) {
+			if !some && (u.field < 0 || u.field == w.field) && (u.field < 0 || !c.proves(negate(sameKey(c.World.keyType, u.key, w.key)))) {
 				return nil
 			}
 		}
@@ -920,7 +1024,7 @@ func (ck *Checker) errorOf(kind string, err Value) Value {
 
 // lost finds a request that failed for good, as far as this run is concerned. If that was because
 // the run read something old, then it's called again as soon as the new state arrives.
-func (c Ctx) lost(from int, unless Value) {
+func (c Ctx) lost(from int, unless Value, hint string) {
 	if c.World == nil || c.Retries {
 		return
 	}
@@ -936,7 +1040,7 @@ func (c Ctx) lost(from int, unless Value) {
 					more = ". It goes on here if apierrors." + k + " holds, but Owns only wakes this controller for objects that have the owner, and this may be another one"
 				}
 			}
-			fail(f.at, "if this fails, nothing may call Reconcile again. Return the error, or a RequeueAfter%s", more)
+			fail(f.at, "if this fails, nothing may call Reconcile again. Return the error, or a RequeueAfter%s%s", more, hint)
 		}
 	}
 }
@@ -948,7 +1052,7 @@ func (c Ctx) arrived(at token.Pos, out []Value) {
 		return
 	}
 	if !w.good {
-		c.lost(0, c.again(out))
+		c.lost(0, c.again(out), "")
 		return
 	}
 	goal := c.matches(c.Site, c.Now)
@@ -966,25 +1070,51 @@ func (c Ctx) arrived(at token.Pos, out []Value) {
 	} else {
 		c.reach(at, goal, "that "+w.match.Decl.Name+" holds at the end", note)
 	}
-	for _, u := range c.Asked {
-		if u.field < 0 {
-			continue
-		}
-		m, elem := c.table(c.Now, u.field)
+	c.wakesLater(at, c.proves(goal))
+}
+
+// wakesLater checks that if somebody breaks the match later, something calls Reconcile again. Owns
+// only does that for objects that have the owner. If a run may end without a match, that has to
+// hold for everything it looked at.
+func (c Ctx) wakesLater(at token.Pos, matches bool) {
+	w := c.World
+	check := func(at token.Pos, field int, key, goal Value) {
+		m, elem := c.table(c.Now, field)
 		ty := elem.(VData)
-		if !w.owned[ty.D.Name] {
-			continue
+		if c.proves(goal) {
+			return
 		}
-		has := prim("has", m, u.key, w.keyType)
-		mine := c.isControlled(prim("get", m, u.key, w.keyType), ty)
-		if !c.proves(has) && c.proves(either(negate(has), mine)) {
-			fail(u.at, "nothing may wake this controller when somebody else makes this %s, because there may be none at the end of a run. Owns(&%s{}) only looks at those that have the %s as their controller. Use Watches",
+		has := prim("has", m, key, w.keyType)
+		if !c.proves(has) && c.proves(either(negate(has), c.isControlled(prim("get", m, key, w.keyType), ty))) {
+			fail(at, "nothing may wake this controller when somebody else makes this %s, because there may be none at the end of a run. Owns(&%s{}) only looks at those that have the %s as their controller. Use Watches",
 				ty.D.Name, ty.D.Name, w.site.D.Name)
 		}
-		if !c.proves(both(has, mine)) {
-			fail(u.at, "nothing may wake this controller when somebody changes this %s. Owns(&%s{}) only looks at those that have the %s as their controller, and that isn't known here at the end of a run. Use ctrl.SetControllerReference in every run, or Watches",
-				ty.D.Name, ty.D.Name, w.site.D.Name)
+		fail(at, "nothing may wake this controller when somebody changes this %s. Owns(&%s{}) only looks at those that have the %s as their controller, and that isn't known here at the end of a run. Use ctrl.SetControllerReference in every run, or Watches",
+			ty.D.Name, ty.D.Name, w.site.D.Name)
+	}
+	if !matches && !c.proves(VLit{false}) {
+		for _, u := range c.Asked {
+			if u.field < 0 {
+				if slices.Contains(slices.Collect(maps.Values(w.owned)), true) {
+					fail(at, "this run may end without a match after a loop that writes to the cluster, and the checker can't tell whether something calls Reconcile again: Owns only looks at objects that have the %s as their controller. Use Watches", w.site.D.Name)
+				}
+				continue
+			}
+			m, elem := c.table(c.Now, u.field)
+			if w.owned[elem.(VData).D.Name] {
+				check(u.at, u.field, u.key, both(prim("has", m, u.key, w.keyType), c.isControlled(prim("get", m, u.key, w.keyType), elem)))
+			}
 		}
+	}
+	p := w.pieces
+	for n, t := range p.owners {
+		field, where := p.field[p.whose[n]], at
+		for _, u := range c.Asked {
+			if u.field == field {
+				where = u.at
+			}
+		}
+		check(where, field, c.piece(p.keys[p.whose[n]], c.Site, c.Now), c.piece(t, c.Site, c.Now))
 	}
 }
 
@@ -1084,6 +1214,7 @@ func (c Ctx) inCluster(e *Call, g *Global, id *Ident, args []argument, want []Va
 				if elem := before.elemOf(c.Args[2]); elem != nil {
 					c.World.reads[strings.TrimSuffix(elem.D.Name, "List")] = id.At
 				}
+				c = c.listed(before)
 				return then(c.mayFail(id.At, *errAt(vals), staleErrors...), vals)
 			})
 		}
@@ -1357,17 +1488,23 @@ func (c Ctx) request(before Ctx, at token.Pos, what string, arg Value) (*change,
 	case "Status Update":
 		w.what = "Status"
 	case "Patch", "Status Patch":
+		if c.isClientVar(c.Args[3], "Apply") {
+			c.canApply(w, what)
+			w.what, w.apply = "Update", true
+			c.World.did[field]["Create"] = true
+			break
+		}
 		for _, p := range c.Patches {
 			if equal(c.level(), p.val, c.Args[3]) {
 				w.base = p.base
 			}
 		}
 		if w.base == nil {
-			fail(at, "with settles, a patch has to come from client.MergeFrom in the same run for now")
+			fail(at, "with settles, a patch has to be client.Apply, or come from client.MergeFrom in the same run for now")
 		}
 		w.what = map[string]string{"Patch": "Update", "Status Patch": "Status"}[what]
 	default:
-		fail(at, "%s of a %s isn't supported with settles for now. Use Create, Update, CreateOrUpdate, or Patch with client.MergeFrom", what, ty.D.Name)
+		fail(at, "%s of a %s isn't supported with settles for now. Use Create, Update, CreateOrUpdate, or Patch with client.Apply or client.MergeFrom", what, ty.D.Name)
 	}
 	return w, ptr
 }

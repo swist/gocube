@@ -614,7 +614,7 @@ func (c Ctx) specCall(e *Call) (Term, Value) {
 	}
 	switch id.Name {
 	case "every":
-		if !c.Spec {
+		if !c.Spec && c.Pure {
 			fail(id.At, "every is only for contracts. In code, use a loop")
 		}
 		return c.every(e), vBool

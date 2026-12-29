@@ -8,6 +8,7 @@ import (
 	"go/constant"
 	"go/token"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -299,7 +300,7 @@ func (ck *Checker) decl(d *Decl) {
 	for i := len(all) - 1; i >= 0; i-- {
 		self = TPi{all[i].Name, doms[i], self}
 	}
-	c.Self = &Self{d.Name, eval(nil, self), len(all), len(d.Requires) > 0, len(d.TParams)}
+	c.Self = &Self{d.Name, eval(nil, self), len(all), len(d.Requires) > 0, len(d.TParams), g}
 	body := c.body(d.Body, result, func(c Ctx, e Expr) Term {
 		t := c.check(e, c.Want)
 		env := append(params[:len(params):len(params)], eval(c.Env, t))
@@ -712,6 +713,21 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 		}
 		if t, ty := c.old(e); t != nil {
 			return t, ty
+		}
+		if t := c.controlledBy(e); t != nil {
+			return t, vBool
+		}
+		if id, ok := e.Fn.(*Ident); ok && id.Name == "fmt.Sprintf" && c.Globals[id.Name] != nil && len(e.Args) > 0 {
+			var args []argument
+			for _, a := range e.Args[1:] {
+				args = append(args, argument{Expr: a})
+			}
+			if f, ok := e.Args[0].(*Str); ok { // text with %s and %d is a value like any other
+				text, _ := strconv.Unquote(f.Lit)
+				if v := c.formatted(VLit{text}, args); v != nil {
+					return c.quote(v), VPrim{Op: "string"}
+				}
+			}
 		}
 		if id, ok := e.Fn.(*Ident); ok && id.Name == "Path" && c.lookup("Path") < 0 && !c.Pure {
 			if len(e.Args) == 2 {
@@ -1209,7 +1225,7 @@ func quote(n int, v Value) Term {
 	case VElim:
 		return TElim{v.D, quote(n, v.Motive), quoteAll(n, v.Cases), quote(n, v.X), quoteAll(n, v.Params), v.Field}
 	case VLoop:
-		var t Term = TLoop{v.N, quote(n, v.Cond), quote(n, v.Step)}
+		var t Term = TLoop{v.N, quote(n, v.Cond), quote(n, v.Step), v.G, quoteAll(n, v.Of)}
 		for _, a := range v.Args {
 			t = TApp{t, quote(n, a)}
 		}
@@ -1308,6 +1324,13 @@ func show(names []string, v Value) string {
 			return "*" + args[0]
 		case strings.HasPrefix(v.Op, ifacePrefix):
 			return v.Op[len(ifacePrefix):]
+		case v.Op == opaque+"join":
+			for i, a := range v.Args { // a + b + c
+				if isJoin(a) {
+					args[i] = args[i][1 : len(args[i])-1]
+				}
+			}
+			return args[0] + " + " + args[1]
 		case strings.HasPrefix(v.Op, opaque):
 			if name := v.Op[len(opaque):]; len(args) == 0 {
 				return name
@@ -1451,6 +1474,17 @@ func show(names []string, v Value) string {
 		var args []string
 		for _, a := range v.Args {
 			args = append(args, show(names, a))
+		}
+		if v.G != nil {
+			var of []string
+			for _, a := range v.Of {
+				of = append(of, show(names, a))
+			}
+			call := v.G.Decl.Name + "(" + strings.Join(of, ", ") + ")"
+			if !slices.ContainsFunc(v.Args, func(a Value) bool { _, ok := a.(VLit); return !ok }) {
+				return call // nothing says yet how it ends
+			}
+			return "(the loop in " + call + " from " + strings.Join(args, ", ") + ")"
 		}
 		return "loop(" + strings.Join(args, ", ") + ")"
 	case VIf:

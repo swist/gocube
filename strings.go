@@ -146,3 +146,123 @@ type computed struct {
 }
 
 func (e *computed) Pos() token.Pos { return e.At }
+
+// ---- Text put together
+
+// sameLetters compares two strings of which one was put together with +. What they both begin or
+// end with can go: a+x == a+y says no more than x == y. It gives nil if nothing can go.
+func sameLetters(a, b Value) Value {
+	if !isJoin(a) && !isJoin(b) {
+		x, ok1 := a.(VPrim)
+		y, ok2 := b.(VPrim)
+		if ok1 && ok2 && x.Op == opaque+"decimal" && y.Op == x.Op {
+			return prim("==", x.Args[0], y.Args[0])
+		}
+		return nil
+	}
+	xs, ys := parts(a, nil), parts(b, nil)
+	n := len(xs) + len(ys)
+	size := lettersIn(xs) + lettersIn(ys)
+	for _, last := range []bool{false, true} {
+		at := func(vs []Value) (Value, []Value) {
+			if last {
+				return vs[len(vs)-1], vs[:len(vs)-1]
+			}
+			return vs[0], vs[1:]
+		}
+		for len(xs) > 0 && len(ys) > 0 {
+			x, restX := at(xs)
+			y, restY := at(ys)
+			if identical(x, y) {
+				xs, ys = restX, restY
+				continue
+			}
+			s, ok1 := textOf(x)
+			t, ok2 := textOf(y)
+			if !ok1 || !ok2 {
+				break
+			}
+			k := min(len(s), len(t))
+			end := func(s string) (here, rest string) {
+				if last {
+					return s[len(s)-k:], s[:len(s)-k]
+				}
+				return s[:k], s[k:]
+			}
+			s1, s2 := end(s)
+			t1, t2 := end(t)
+			if s1 != t1 {
+				return VLit{false}
+			}
+			put := func(rest []Value, s string) []Value {
+				if s == "" {
+					return rest
+				}
+				if last {
+					return append(rest[:len(rest):len(rest)], VLit{s})
+				}
+				return append([]Value{VLit{s}}, rest...)
+			}
+			xs, ys = put(restX, s2), put(restY, t2)
+		}
+	}
+	if len(xs) == 0 || len(ys) == 0 { // the rest of the other one is empty
+		var all []Value
+		for _, v := range append(xs, ys...) {
+			if hasLetters(v) {
+				return VLit{false}
+			}
+			all = append(all, prim("same", v, VLit{""}))
+		}
+		return both(all...)
+	}
+	if len(xs)+len(ys) == n && lettersIn(xs)+lettersIn(ys) == size {
+		return nil
+	}
+	return prim("same", putTogether(xs), putTogether(ys))
+}
+
+func isJoin(v Value) bool { p, ok := v.(VPrim); return ok && p.Op == opaque+"join" }
+
+func textOf(v Value) (string, bool) {
+	l, ok := v.(VLit)
+	if !ok {
+		return "", false
+	}
+	s, ok := l.V.(string)
+	return s, ok
+}
+
+// parts lists what was put together, without what is empty.
+func parts(v Value, all []Value) []Value {
+	if isJoin(v) {
+		return parts(v.(VPrim).Args[1], parts(v.(VPrim).Args[0], all))
+	}
+	if s, ok := textOf(v); ok {
+		if s == "" {
+			return all
+		}
+		if n := len(all); n > 0 {
+			if t, ok := textOf(all[n-1]); ok {
+				return append(all[:n-1:n-1], VLit{t + s})
+			}
+		}
+	}
+	return append(all, v)
+}
+
+func putTogether(vs []Value) Value {
+	out := vs[0]
+	for _, v := range vs[1:] {
+		out = prim(opaque+"join", out, v)
+	}
+	return out
+}
+
+func lettersIn(vs []Value) (n int) {
+	for _, v := range vs {
+		s, _ := textOf(v)
+		n += len(s)
+	}
+	return n
+}

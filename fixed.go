@@ -179,7 +179,7 @@ func (c Ctx) readFixed(at token.Pos, p, ty Value) Value {
 	c.mustProve(at, "that this pointer isn't nil", negate(prim("same", p, null(ty))))
 	v := frozenValue(p)
 	if r := inRange(ty.(VPrim).Args[0], v); r != nil && !slices.ContainsFunc(*c.Learned, func(f Fact) bool { return equal(c.level(), f.V, r) }) {
-		*c.Learned = append(*c.Learned, Fact{r, true})
+		*c.Learned = append(*c.Learned, Fact{V: r, Is: true})
 	}
 	return v
 }
