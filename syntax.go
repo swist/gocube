@@ -278,6 +278,8 @@ type Decl struct {
 
 	Requires, Ensures []Expr
 
+	Settles, Decreases Expr // for a Reconcile, see settles.go
+
 	Fields []Field // of a bundle or a value, see bundle.go
 
 	toks  []tok // of its file, which First and the like are about
@@ -534,7 +536,21 @@ func (p *parser) decl(d *Decl) (end token.Pos) {
 		d.Result = p.typ()
 	}
 	at := p.peek().pos
-	c := p.contract("requires", "ensures", "preserves")
+	words := []string{"requires", "ensures", "preserves"}
+	if d.Kind == "checked" {
+		words = append(words, "settles", "decreases")
+	}
+	c := p.contract(words...)
+	if s, n := c["settles"], c["decreases"]; len(s) > 0 && len(n) < 2 {
+		if len(s) > 1 {
+			fail(s[1].Pos(), "there's a settles already. Join them in one func with &&")
+		}
+		if d.Settles = s[0]; len(n) > 0 {
+			d.Decreases = n[0]
+		}
+	} else if len(n) > 0 {
+		fail(n[0].Pos(), "a func only has one decreases, and that goes with settles. For a loop, it comes after for")
+	}
 	if d.Proof && len(c) > 0 {
 		fail(at, "requires and ensures belong on a pure func, a proof takes hypotheses as parameters")
 	}
@@ -547,7 +563,7 @@ func (p *parser) decl(d *Decl) (end token.Pos) {
 // hasResult looks for a result type, where a contract or the body may come instead.
 func (p *parser) hasResult() bool {
 	t := p.peek()
-	word := t.kind == token.IDENT && (t.lit == "requires" || t.lit == "ensures" || t.lit == "preserves")
+	word := t.kind == token.IDENT && (t.lit == "requires" || t.lit == "ensures" || t.lit == "preserves" || t.lit == "settles")
 	return !word && t.kind != token.LBRACE && t.kind != token.SEMICOLON
 }
 

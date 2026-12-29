@@ -59,6 +59,11 @@ trusted func v1.NewTime(t time.Time) v1.Time
 
 trusted func v1.SetMetaDataLabel(obj *v1.ObjectMeta, label string, value string)
 	preserves owns(obj)
+	ensures obj.Name == old(obj.Name) && obj.Namespace == old(obj.Namespace)
+	ensures obj.UID == old(obj.UID) && obj.ResourceVersion == old(obj.ResourceVersion) && obj.Generation == old(obj.Generation)
+
+trusted func v1.IsControlledBy(obj v1.Object, owner v1.Object) bool
+	requires obj != nil && owner != nil && reads(obj) && reads(owner)
 
 // It returns a copy.
 trusted func v1.GetControllerOf(controllee v1.Object) *v1.OwnerReference

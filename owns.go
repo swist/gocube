@@ -100,6 +100,8 @@ type Memory struct {
 	Unfree  []Value  // what is in these belongs to somebody, by a contract
 	Looks   bool     // infer only looks at this, and doesn't keep it
 	Locks   *[]gone  // inside a goroutine: what it locks
+
+	Cluster // see settles.go
 }
 
 // cell is memory for one value.
@@ -240,6 +242,9 @@ func (ck *Checker) checked(d *Decl, c Ctx, doms []Term, kinds []kind) {
 		fuel = 100000
 		c.Facts = ck.Axioms
 		ck.bodyOf(d, c, names, want, types)
+		if d.Settles != nil {
+			ck.settles(d, c, names, want, types)
+		}
 	})
 }
 
@@ -300,6 +305,9 @@ func (ck *Checker) bodyOf(d *Decl, c Ctx, names []string, want Value, types []Va
 	if d.Before != nil {
 		c = d.Before(c)
 	}
+	if c.World != nil {
+		c = c.begin()
+	}
 	c = c.give(d.Requires, "")
 	c.More = nil
 	entry := c.Held
@@ -340,7 +348,7 @@ func (ck *Checker) bodyOf(d *Decl, c Ctx, names []string, want Value, types []Va
 	c = c.watches(d.Ensures)
 	c.Assigned = map[string]bool{} // once more, because now it's known what calls write to
 	c.note(d.Body.List, append(d.Params[:len(d.Params):len(d.Params)], d.Results...))
-	var vars []int // the results that are variables
+	var vars [][2]int // the results that are variables: which one, and its ID
 	for i, r := range d.Results {
 		if r.Name == "_" {
 			continue
@@ -349,7 +357,7 @@ func (ck *Checker) bodyOf(d *Decl, c Ctx, names []string, want Value, types []Va
 		if z == nil {
 			fail(r.Type.Pos(), "a result with a name starts as zero, and that isn't allowed or not known here")
 		}
-		vars = append(vars, c.level())
+		vars = append(vars, [2]int{i, c.level()})
 		c = c.add(Local{Name: r.Name, Type: types[i], ID: c.level(), At: r.Type.Pos(), Result: true}, z)
 	}
 
@@ -386,6 +394,7 @@ func (ck *Checker) bodyOf(d *Decl, c Ctx, names []string, want Value, types []Va
 			for i, v := range out {
 				f = f.add(Local{Name: names[i], Type: types[i], ID: f.level()}, v)
 			}
+			c.arrived(at, out)
 			c.settled(at, nil)
 			c.returned(at, d, names, types, out)
 			f.Held, f.Gone, f.Facts = c.Held, c.Gone, c.Facts
@@ -416,13 +425,13 @@ func (ck *Checker) bodyOf(d *Decl, c Ctx, names []string, want Value, types []Va
 			if len(vars) == 0 {
 				return c.runDeferred(at, func(c Ctx) Term { return finish(c, out) })
 			}
-			for i, id := range vars { // what is deferred can still change these
-				c = c.add(c.Locals[id], out[i])
+			for _, v := range vars { // what is deferred can still change these
+				c = c.add(c.Locals[v[1]], out[v[0]])
 			}
 			return c.runDeferred(at, func(c Ctx) Term {
 				out := slices.Clone(out)
-				for i, id := range vars {
-					out[i] = c.Env[c.current(id)]
+				for _, v := range vars {
+					out[v[0]] = c.Env[c.current(v[1])]
 				}
 				return finish(c, out)
 			})
@@ -1251,6 +1260,9 @@ func (c Ctx) notHeld(at token.Pos, ptr Value, what string) {
 
 // load reads through the pointer p, which was written as x.
 func (c Ctx) load(x Expr, p, ty Value) (Term, Value) {
+	if isFixed(ty) { // it never changes, so anybody may look
+		return c.quote(c.readFixed(x.Pos(), p, ty)), ty.(VPrim).Args[0]
+	}
 	if c.Later {
 		fail(x.Pos(), "a func literal can't look through a pointer, because what is there may change before it runs. Copy the value to a variable first")
 	}
@@ -1259,9 +1271,6 @@ func (c Ctx) load(x Expr, p, ty Value) (Term, Value) {
 	}
 	if c.forEverybody(ty.(VPrim).Args[0]) {
 		fail(x.Pos(), "%s can be used by several goroutines at once, so a copy of what it points to could be half written", c.show(p))
-	}
-	if isFixed(ty) {
-		return c.quote(c.readFixed(x.Pos(), p, ty)), ty.(VPrim).Args[0]
 	}
 	c = c.uncover(p)
 	i := c.find(p)
@@ -1505,6 +1514,9 @@ func (c Ctx) effects(e Expr, want []Value, then func(Ctx, []Value) Term) Term {
 		})
 	}
 	g, id, args := c.callee(e)
+	if out, ok := c.inCluster(e.(*Call), g, id, args, want, then); ok {
+		return out
+	}
 	return c.runArgs(e.(*Call), g, id, args, func(c Ctx, args []argument) Term {
 		return c.effectsOf(e, g, id, args, want, then)
 	})
@@ -1745,6 +1757,7 @@ func (c Ctx) call(e *Call, g *Global, id *Ident, args []argument, need Value) (C
 		}
 		f = f.add(c.Locals[k], v)
 	}
+	f.Args, f.ArgHeld = vals, before
 	return f, out, types
 }
 
@@ -2292,6 +2305,10 @@ func (c Ctx) rounds(s *For, drop map[dropped]bool, after func(Ctx) Term) Term {
 		}
 		top = top.unknown(l).kept(s, l, c.Env[k]).rows(s, l, c.Env[k], drop)
 	}
+	forgetful := c.World != nil && c.World.good && c.writesCluster(s, nil)
+	if forgetful {
+		top = top.forgetCluster()
+	}
 	changes := c.writes([]Stmt{s})
 	mine := func(m cell) bool { return !m.Read && len(m.Readers) == 0 } // a goroutine that reads it keeps it as it is
 	// closing puts away what belongs to these structs.
@@ -2362,6 +2379,12 @@ func (c Ctx) rounds(s *For, drop map[dropped]bool, after func(Ctx) Term) Term {
 	again := func(c2 Ctx) Term {
 		c2.sameCounts(s, base, forgot)
 		c2.sameViews(s, top, ids)
+		if c.World != nil {
+			c2.lost(len(c.Failures), VLit{false})
+		}
+		if c.World != nil && c.World.good && !forgetful && !(equal(c2.level(), c2.Now, c.Now) && equal(c2.level(), c2.Site, c.Site)) {
+			fail(s.At, "this loop writes to the cluster in a way that the checker didn't expect")
+		}
 		for _, e := range s.Invariants {
 			c2.mustProve(e.Pos(), "that a round of the loop keeps this invariant", check(c2, e, vBool))
 		}

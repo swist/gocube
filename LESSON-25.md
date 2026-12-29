@@ -150,7 +150,7 @@ With a limit, `Go` may have to wait until others are done. If those wait for you
 ### 3. What isn't proved
 
 - **That the controller does the right thing.** You can write that down as `ensures`, but nothing asks for it.
-- **That it settles.** A reconciler that changes the object every time runs for ever, and each run is fine.
+- **That it settles.** A reconciler that changes the object every time runs for ever, and each run is fine. [Lesson 26](LESSON-26.md) is about that.
 - **That a queue item gets its `Done`**, or that a finalizer stays until the cleanup worked.
 - **Which errors the API server gives**, or that you handle a conflict.
 - **What is in the slices and maps of a `DeepCopy`.** The checker knows that plain fields and optional ones are the same, and how long the slices are.

@@ -779,7 +779,8 @@ func (c Ctx) putAway(lit *FuncLit, want Value, then func(Ctx, Term, Value) Term)
 	in.Literal = c.level()
 	in.Assigned = maps.Clone(c.Assigned)
 	in.note(lit.Body.List, lit.Type.Params)
-	in.Memory = Memory{Owner: true, Shared: c.Shared, InFunc: true, Gave: c.newList()}
+	in.Memory = Memory{Owner: true, Shared: c.Shared, InFunc: true, Gave: c.newList(), Cluster: c.Cluster}
+	in.Kept = true
 	for _, m := range c.Held {
 		if m.Frozen { // it stays that way
 			in.Held = append(in.Held, m)

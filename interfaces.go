@@ -1204,7 +1204,12 @@ func ifacePrim(op string, args []Value) Value {
 			}
 		}
 		return VPrim{Op: op, Args: args}
-	case "boxed", "frozen":
+	case "boxed":
+		return VPrim{Op: op, Args: args}
+	case "frozen":
+		if x, ok := args[0].(VIf); ok {
+			return choose(x.Cond, func() Value { return prim(op, x.Then, args[1]) }, func() Value { return prim(op, x.Else, args[1]) })
+		}
 		return VPrim{Op: op, Args: args}
 	case "same":
 		x, ok1 := args[0].(VPrim)

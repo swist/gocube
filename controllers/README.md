@@ -1,6 +1,6 @@
 # Kubernetes controllers, checked
 
-Each program in [`patterns`](patterns) is one thing that controllers do, written with controller-runtime 0.25 and client-go 0.37. `gocube check` accepts all of them, which means that they don't panic, race, or hang, and that their loops end. [Lesson 25](../LESSON-25.md) explains how, and what it doesn't prove.
+Each program in [`patterns`](patterns) is one thing that controllers do, written with controller-runtime 0.25 and client-go 0.37. `gocube check` accepts all of them, which means that they don't panic, race, or hang, and that their loops end. [Lesson 25](../LESSON-25.md) explains how, and what it doesn't prove. `39-settles` also shows that the cluster gets to where it should be, and stays there ([lesson 26](../LESSON-26.md)).
 
 This is a module of its own, so that gocube itself needs nothing from Kubernetes.
 
@@ -34,5 +34,7 @@ These are the contracts that nearly all need:
 ```sh
 go run ./gen ../std
 ```
+
+`simulate` is a small cluster where requests fail, caches are late and others change things. `TestSettlesRandom` in the main module uses it to test `settles`.
 
 `TestControllers` in the main module checks the patterns and all contracts for these packages, and has Go compile what comes out. It's skipped if the modules can't be downloaded.
