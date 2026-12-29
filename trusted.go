@@ -51,7 +51,12 @@ func (p *parser) trusted(d *Decl, from int) {
 		d.Pure = true
 	}
 	check := ""
-	switch t := p.next(); t.kind {
+	t := p.peek()
+	if t.kind == token.IDENT && t.lit == "proof" { // only for contracts, so there's nothing like it in Go
+		d.Pure, d.Proof, t.kind = true, true, token.FUNC
+	}
+	p.next()
+	switch t.kind {
 	case token.TYPE:
 		d.Sort = "type"
 		d.Name = p.qualifiedName()
@@ -209,6 +214,11 @@ func (p *parser) trusted(d *Decl, from int) {
 		fail(t.pos, "expected func, type, var or const after trusted")
 	}
 	to := p.lastEnd()
+	if d.Proof {
+		p.erase = append(p.erase, span{from: from, to: to})
+		p.endDecl()
+		return
+	}
 	p.erase = append(p.erase, span{from, to, strings.ReplaceAll(check, "\n", " ") + " "})
 	p.endDecl()
 }

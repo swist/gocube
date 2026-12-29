@@ -143,7 +143,7 @@ It needs no version, because it says what the fields should be, whatever they we
 ### 2. Correct code is refused
 
 - **`List` with options other than `InNamespace` and `MatchingLabels`.** After `Limit`, for example, something may be missing from the list. With `MatchingLabels`, the claim has to say the same labels.
-- **`break` after the first `Delete`.** The event of that one starts the next run, so it does get there. But one run isn't enough, and `decreases` would need a count of what's left, which can't be written yet.
+- **`break` after the first `Delete`**, until [lesson 28](LESSON-28.md).
 - **Scaling by comparing `len(list.Items)` with a number**, as a ReplicaSet does.
 - **Apply without `ForceOwnership`, `FieldOwner`, `Kind` or `APIVersion`**, or with a `ResourceVersion`. The first one can fail for ever if somebody else owns a field, and the others are mistakes.
 - **Apply, and then a claim about a list or about a zero.** How a list is merged depends on the type.

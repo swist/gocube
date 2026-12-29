@@ -23,6 +23,9 @@ trusted type v1.Object interface {
 		requires frozen(self)
 	GetAnnotations() map[string]string
 		requires frozen(self)
+	GetDeletionTimestamp() *v1.Time
+		requires reads(self)
+		ensures result == nil || frozen(result)
 	GetFinalizers() []string
 		requires frozen(self)
 	GetOwnerReferences() []v1.OwnerReference
@@ -49,6 +52,10 @@ trusted func (m *v1.ObjectMeta) GetResourceVersion() string
 trusted func (m *v1.ObjectMeta) GetGeneration() int64
 	requires reads(m)
 	ensures result == m.Generation
+trusted func (m *v1.ObjectMeta) GetDeletionTimestamp() *v1.Time
+	requires reads(m)
+	ensures (result == nil) == (m.DeletionTimestamp == nil)
+	ensures result == nil || frozen(result)
 
 trusted func (t *v1.Time) IsZero() bool
 	requires t == nil || reads(t)

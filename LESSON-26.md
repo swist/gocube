@@ -168,7 +168,7 @@ Helpers in your package need nothing extra. They are looked at again where they'
 
 - **Pausing.** `if site.Spec.Paused { return }` ends without a match. Say so in `upToDate`, as in `site.Spec.Paused || ...`.
 - **`Owns` for something that should be gone.** If somebody else makes it later, the controller isn't told. Use `Watches`.
-- **`DeleteAllOf` and `CreateOrPatch`.** `Patch` works with `client.MergeFrom`, and since [lesson 27](LESSON-27.md) with `client.Apply`.
+- **`CreateOrPatch`.** `DeleteAllOf` works since [lesson 28](LESSON-28.md). `Patch` works with `client.MergeFrom`, and since [lesson 27](LESSON-27.md) with `client.Apply`.
 - **A fixed name such as `"config"`** for what the controller makes. Two `Website`s would fight over it.
 - **`GenerateName`**, and so a ReplicaSet as Kubernetes itself does it. That one counts what it expects to see, in memory.
 - **Some ways of writing to the cluster in a loop.** One child for each item of a list works since [lesson 27](LESSON-27.md).
@@ -190,7 +190,7 @@ Helpers in your package need nothing extra. They are looked at again where they'
 - **That the server stores what you send.** Defaults and webhooks can change it. If a webhook sets the replicas back, the proof doesn't know.
 - **That what you delete is gone at once.** An object with a finalizer stays for a while.
 - **That nobody else is the controller of your objects**, so that `SetControllerReference` works.
-- **That no two of your own objects want the same child.** Names with `req.Name` in them are taken to be different.
+- **That no two of your own objects want the same child.** Names with `req.Name` in them are taken to be different. Since [lesson 28](LESSON-28.md), the namespace has to be in there too.
 - **That `Watches` calls you for the right object**, and that a predicate doesn't leave out what matters. The checker doesn't look inside these.
 - **`settles.go`, about 1,700 lines.** It has the rules for what the API server does, and the step from your code to `gets` and `stays`.
 

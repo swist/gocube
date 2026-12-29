@@ -62,25 +62,37 @@ type world struct {
 	pieces  *pieces                 // the match, see children.go
 	fixed   Value                   // in any run: the cluster after the last change by others, for what never changes after that
 	did     map[int]map[string]bool // what this controller does to each kind
+	alone   bool                    // the site is of a kind that has no namespaces
 	reads   map[string]token.Pos
+	phase   phase           // see finalizes.go
+	fin     Value           // the finalizer, if the contract has a finalizes
+	clean   bool            // while deleting: it's clean already, so this run has to take the finalizer off
+	flags   map[string]bool // what a check found out that others have to look at
 	owned   map[string]bool // whoever changes one of these only wakes its owner
 }
 
 // Cluster is the part of a Ctx that is about the API server.
 type Cluster struct {
 	World     *world
-	Now, Site Value  // only in a good run: what there is
-	Wrote     bool   // and whether this one wrote something that wakes the controller again
-	Kept      bool   // in a func that is called later
-	Seen      []seen // in any run: what was read
-	Asked     []used // which objects of others it looked at
-	Nested    int    // how many funcs of the package are being gone through
+	Now, Site Value    // only in a good run, or a careful one: what there is
+	Start     *Cluster // and what that was in the beginning
+	Lingers   []linger // what was deleted, but may still be there
+	Undone    bool     // it called a func that makes something outside of the cluster
+	TookOff   bool     // it may have taken the finalizer off
+	Wrote     bool     // and whether this one wrote something that wakes the controller again
+	Gains     []gain   // what it wrote, one by one
+	Woke      bool     // and made or deleted an object that certainly does
+	Kept      bool     // in a func that is called later
+	Seen      []seen   // in any run: what was read
+	Asked     []used   // which objects of others it looked at
+	Nested    int      // how many funcs of the package are being gone through
 	Failures  []failure
 	Patches   []patch
 	Collects  *collected // in any run: the errors of the loop around this, see children.go
 	Listed    []listing
 	Where     []Value // for each list: at which index it has the object that was picked, see children.go
 	Early     bool    // in any run: it made an object that nobody deletes, so that's never the last run
+	Live      bool    // the read that comes next asks the server, and not the cache
 	Terminal  bool    // whether it made a TerminalError, because nobody tries again after one
 	Retries   bool    // in a func that is called again if it fails
 	Args      []Value
@@ -117,7 +129,7 @@ func (ck *Checker) settles(d *Decl, c Ctx, names []string, want Value, types []V
 	if len(d.TParams) > 0 {
 		fail(at, "a func with type parameters can't settle anything for now")
 	}
-	w := &world{decl: d, did: map[int]map[string]bool{}, reads: map[string]token.Pos{}, owned: map[string]bool{}}
+	w := &world{decl: d, did: map[int]map[string]bool{}, flags: map[string]bool{}, reads: map[string]token.Pos{}, owned: map[string]bool{}}
 	w.match = ck.says(d.Settles, "bool")
 	if d.Decreases != nil {
 		w.less = ck.says(d.Decreases, "int")
@@ -164,6 +176,15 @@ func (ck *Checker) settles(d *Decl, c Ctx, names []string, want Value, types []V
 	if w.key == nil {
 		fail(at, "only a func with a ctrl.Request can settle something, because that says which %s it is for", w.site.D.Name)
 	}
+	var clean *Global
+	if d.Finalizes != nil {
+		clean = ck.says(d.Finalizes, "bool")
+		if !equal(0, clean.Type.(VPi).Dom, params[0]) {
+			fail(d.Finalizes.Pos(), "this has to have the same parameters as what is settled")
+		}
+		w.fin = ck.finalizer(d.Finalizes.Pos())
+	}
+	w.alone = ck.markedAbove(w.site.D.Name, "scope=Cluster", "genclient:nonNamespaced")
 	ck.wakes(w, at)
 	logs := ck.Logs[d.Name]
 	defer func() { ck.Logs[d.Name] = logs }()
@@ -182,6 +203,21 @@ func (ck *Checker) settles(d *Decl, c Ctx, names []string, want Value, types []V
 		known = w.deeds()
 		check(false)
 	}
+	if clean != nil {
+		w.match, w.less = clean, nil
+		w.phase = deleting
+		check(true)
+		if w.flags["another run"] {
+			w.clean = true
+			check(true)
+			w.clean = false
+		}
+		w.phase = careful
+		for known := -1; known != w.deeds(); {
+			known = w.deeds()
+			check(true)
+		}
+	}
 	ck.allWatched(w)
 }
 
@@ -189,7 +225,7 @@ func (w *world) deeds() (n int) {
 	for _, m := range w.did {
 		n += len(m)
 	}
-	return n
+	return n + len(w.flags)
 }
 
 // Others stop changing things at some time, and then the caches catch up. After that, a kind that
@@ -233,10 +269,15 @@ func (c Ctx) begin() Ctx {
 		k := structField(w.keyType.D, w.keyType.Args, w.keyType.D.field(n), w.key)
 		w.desired = with(w.desired, w.site, k, "ObjectMeta", n)
 	}
-	if v, ty := part(w.desired, w.site, "ObjectMeta", "DeletionTimestamp"); v != nil {
+	if v, ty := part(w.desired, w.site, "ObjectMeta", "DeletionTimestamp"); v != nil && w.phase == deleting {
+		c = c.assume(deleted(w.desired, w.site), true)
+	} else if v != nil && w.phase == alive {
 		w.desired = with(w.desired, w.site, null(ty), "ObjectMeta", "DeletionTimestamp")
 	}
 	c = c.hasVersion(w.desired, w.site)
+	if ns, t := part(w.desired, w.site, "ObjectMeta", "Namespace"); ns != nil {
+		c = c.assume(sameKey(t, ns, VLit{""}), w.alone)
+	}
 	c = c.pick()
 	if !w.good {
 		c = c.hidden("(the cluster)", w.all)
@@ -249,6 +290,18 @@ func (c Ctx) begin() Ctx {
 	if w.less != nil {
 		w.before = c.howFar(c.Site, c.Now)
 	}
+	if w.phase == careful {
+		c, c.Site = c.anySite()
+	}
+	if w.phase != alive {
+		c = c.assume(c.safe(), true)
+	}
+	if w.clean {
+		c = c.assume(c.matches(c.Site, c.Now), true)
+		c = c.assume(apply(apply(w.match.Val, c.Site), c.Now), true) // not only for what was picked
+	}
+	start := c.Cluster
+	c.Start = &start
 	return c
 }
 
@@ -258,6 +311,9 @@ func (c Ctx) anySite() (Ctx, Value) {
 	c = c.hidden("(some "+strings.ToLower(shortName(w.site.D.Name))+")", w.site)
 	v := c.Env[c.level()-1]
 	for _, path := range [][]string{{"Spec"}, {"ObjectMeta", "Name"}, {"ObjectMeta", "Namespace"}, {"ObjectMeta", "UID"}, {"ObjectMeta", "Generation"}, {"ObjectMeta", "DeletionTimestamp"}} {
+		if w.phase == careful && path[len(path)-1] == "DeletionTimestamp" {
+			continue
+		}
 		if x, _ := part(w.desired, w.site, path...); x != nil {
 			v = with(v, w.site, x, path...)
 		}
@@ -270,13 +326,24 @@ func (c Ctx) anyCluster(name string) (Ctx, Value) {
 	return c, c.Env[c.level()-1]
 }
 
-// forgetCluster is for a loop that may write.
-func (c Ctx) forgetCluster() Ctx {
+// forgetCluster is for a loop that may write. It says what surely stays, because every round that
+// writes it ends the loop.
+func (c Ctx) forgetCluster(site, all bool) Ctx {
 	if c.World == nil || !c.World.good {
 		return c
 	}
-	c, c.Site = c.anySite()
-	c, c.Now = c.anyCluster("(the cluster in the loop)")
+	if !site {
+		c, c.Site = c.anySite()
+	}
+	if !all {
+		c, c.Now = c.anyCluster("(the cluster in the loop)")
+	}
+	if c.careful() && !(site && all) {
+		c = c.assume(c.safe(), true)
+	}
+	if all {
+		return c
+	}
 	c.Asked = append(c.Asked[:len(c.Asked):len(c.Asked)], used{field: -1})
 	return c
 }
@@ -401,8 +468,9 @@ type change struct {
 	what     string // Create, Update, Status or Delete
 	field    int    // which map of the cluster, or -1 for the object that the controller is for
 	obj, key Value
-	base     Value // if it's a patch, then only what differs from this is changed
-	apply    bool  // server-side apply: it's made if it isn't there, and only what the object has is changed
+	base     Value               // if it's a patch, then only what differs from this is changed
+	asked    func(v Value) Value // for DeleteAllOf: which objects it is about, or nil if that isn't known
+	apply    bool                // server-side apply: it's made if it isn't there, and only what the object has is changed
 	ty       VData
 	at       token.Pos
 }
@@ -420,6 +488,10 @@ func (c Ctx) table(all Value, field int) (m, elem Value) {
 
 // serve works out what w does to a cluster. left is what obj is after it.
 func (c Ctx) serve(w change, site, all Value) (out Ctx, site2, all2, left Value, no []refusal) {
+	if w.what == "DeleteAllOf" {
+		c, all = c.withoutAll(w, all)
+		return c, site, all, w.obj, nil
+	}
 	key := c.World.keyType
 	var m, old Value
 	if w.field >= 0 {
@@ -548,6 +620,9 @@ func (c Ctx) merge(old, base, obj, ty Value) (Ctx, Value) {
 			return pick(either(both(no1, no2), both(negate(no1), negate(no2), sameKey(t.Args[0], frozenValue(base), frozenValue(obj)))))
 		}
 		if t.Op == "[]" { // all of it, or nothing
+			if same := c.samePatch(base, obj); same != nil {
+				return pick(same)
+			}
 			c = c.hidden("(the patch has it)", vBool)
 			return pick(c.Env[c.level()-1])
 		}
@@ -638,6 +713,9 @@ func (c Ctx) keepsSpec(w change, before Value) {
 
 // ask sends w. then goes on for each answer that there can be: the error, and what is in the object.
 func (c Ctx) ask(w change, errType Value, then func(c Ctx, err, left Value) Term) Term {
+	if c.careful() {
+		return c.askCareful(w, errType, then)
+	}
 	if c.World.good {
 		return c.sendGood(w, errType, then)
 	}
@@ -647,7 +725,7 @@ func (c Ctx) ask(w change, errType Value, then func(c Ctx, err, left Value) Term
 	bad := c.hidden("err", errType)
 	err := bad.Env[bad.level()-1]
 	bad = bad.assume(prim("same", err, null(errType)), false)
-	if w.what == "Delete" {
+	if w.what == "Delete" || w.what == "DeleteAllOf" {
 		then(bad, err, w.obj)
 		return then(c, null(errType), w.obj)
 	}
@@ -718,7 +796,9 @@ func (c Ctx) sendGood(w change, errType Value, then func(c Ctx, err, left Value)
 	}
 	c.keepsSpec(w, c.Site)
 	c, site, all, left, no := c.serve(w, c.Site, c.Now)
-	if w.field >= 0 {
+	if w.what == "DeleteAllOf" {
+		c.Asked = append(c.Asked[:len(c.Asked):len(c.Asked)], used{w.field, c.World.pieces.key, w.at})
+	} else if w.field >= 0 {
 		c.Asked = append(c.Asked[:len(c.Asked):len(c.Asked)], used{w.field, w.key, w.at})
 	}
 	out = done
@@ -734,6 +814,12 @@ func (c Ctx) sendGood(w change, errType Value, then func(c Ctx, err, left Value)
 	}
 	if c.proves(VLit{false}) {
 		return out
+	}
+	if w.field >= 0 && (w.what == "Create" || w.what == "Delete") {
+		c.Woke = c.Woke || c.noticed(w.field, w.key, c.Now) || c.noticed(w.field, w.key, all)
+	}
+	if w.field >= 0 && w.key != nil {
+		c.Gains = append(slices.Clip(c.Gains), gain{c, all, w.field, w.key})
 	}
 	c.Site, c.Now, c.Wrote = site, all, true
 	return then(c, null(errType), left)
@@ -763,7 +849,7 @@ func (c Ctx) sendAny(w change) {
 			all = with(all, c.World.all, prim("put", m, s.key, v, c.World.keyType), names[s.field])
 		}
 	}
-	if v, t := part(w.obj, w.ty, "ObjectMeta", "ResourceVersion"); v != nil && w.base == nil && w.what != "Create" && w.what != "Delete" {
+	if v, t := part(w.obj, w.ty, "ObjectMeta", "ResourceVersion"); v != nil && w.base == nil && w.what != "Create" && w.what != "Delete" && w.what != "DeleteAllOf" {
 		for _, s := range c.Seen {
 			if !equal(c.level(), v, s.version) && !c.proves(sameKey(t, v, s.version)) {
 				continue
@@ -786,11 +872,17 @@ func (c Ctx) sendAny(w change) {
 	for _, r := range no {
 		c = c.assume(r.unless, true)
 	}
-	verb := map[string]string{"Create": "creating", "Update": "updating", "Status": "updating the status of", "Delete": "deleting"}[w.what]
+	verb := verbs[w.what]
 	in := c.assume(old.matches(site, all), true)
 	if !in.proves(VLit{false}) {
 		in.reach(w.at, in.matches(site2, all2), "that the cluster still matches after "+verb+" this "+w.ty.D.Name+", if it did before",
 			"this may be a run that read an old state, or one that began before a crash")
+	}
+	if c.World.flags["closer"] && !c.proves(VLit{false}) {
+		c.staysRight(w, old, site, all, site2, all2, "this controller needs several runs, and this may be one that read an old state")
+	}
+	if c.World.flags["keeps"] && w.field < 0 && w.what == "Update" {
+		c.reach(w.at, implies(old.stays(site), c.stays(site2)), "that this leaves the finalizer on", "this may be a run that read an old state")
 	}
 	if c.World.less != nil && !c.proves(VLit{false}) {
 		c.reach(w.at, prim("<=", c.howFar(site2, all2), old.howFar(site, all)), "that "+verb+" this "+w.ty.D.Name+" never makes "+c.World.less.Decl.Name+" larger",
@@ -986,7 +1078,7 @@ func (c Ctx) wakesFor(w change) []string {
 			}
 		}
 		return []string{"IsAlreadyExists"}
-	case "Delete":
+	case "Delete", "DeleteAllOf":
 		return staleErrors // it isn't there, and that isn't old
 	}
 	if v, t := part(w.obj, w.ty, "ObjectMeta", "ResourceVersion"); v != nil && !some {
@@ -1048,7 +1140,11 @@ func (c Ctx) lost(from int, unless Value, hint string) {
 // arrived is for the end of a run.
 func (c Ctx) arrived(at token.Pos, out []Value) {
 	w := c.World
-	if w == nil || c.Kept || c.proves(VLit{false}) {
+	if w == nil || c.Kept || w.phase == careful || c.proves(VLit{false}) {
+		return
+	}
+	if w.phase == deleting {
+		c.gone(at, out)
 		return
 	}
 	if !w.good {
@@ -1056,6 +1152,12 @@ func (c Ctx) arrived(at token.Pos, out []Value) {
 		return
 	}
 	goal := c.matches(c.Site, c.Now)
+	last := c.assume(c.again(out), false) // or there's another run anyway
+	if w.less == nil && !c.proves(goal) && (c.Wrote || c.proves(c.again(out))) && c.oneMore(out) {
+		w.flags["closer"] = true
+		last.wakesLater(at, true)
+		return
+	}
 	note := "a run in which nothing fails can end here, and it can start from any state of the cluster"
 	if w.less == nil {
 		note += ". If it takes several runs, add  decreases f  to say how far there is to go"
@@ -1070,7 +1172,7 @@ func (c Ctx) arrived(at token.Pos, out []Value) {
 	} else {
 		c.reach(at, goal, "that "+w.match.Decl.Name+" holds at the end", note)
 	}
-	c.wakesLater(at, c.proves(goal))
+	last.wakesLater(at, c.proves(goal))
 }
 
 // wakesLater checks that if somebody breaks the match later, something calls Reconcile again. Owns
@@ -1180,6 +1282,7 @@ func (c Ctx) inCluster(e *Call, g *Global, id *Ident, args []argument, want []Va
 		switch name {
 		case "Get":
 			return run(func(c, before Ctx, vals []Value) Term {
+				c.Live = c.asksServer(e)
 				return c.get(before, id.At, c.wholeKey(c.Args[2]), c.Args[3], func(c Ctx, err Value) Term {
 					*errAt(vals) = err
 					return then(c, slices.Clone(vals))
@@ -1193,7 +1296,7 @@ func (c Ctx) inCluster(e *Call, g *Global, id *Ident, args []argument, want []Va
 			return run(func(c, before Ctx, vals []Value) Term {
 				w, ptr := c.request(before, id.At, what, c.Args[2])
 				if w == nil {
-					if c.World.good {
+					if c.World.good && !c.careful() {
 						c = c.assume(prim("same", *errAt(vals), null(errType)), true)
 						*errAt(vals) = null(errType)
 					}
@@ -1208,13 +1311,22 @@ func (c Ctx) inCluster(e *Call, g *Global, id *Ident, args []argument, want []Va
 			})
 		case "List":
 			return run(func(c, before Ctx, vals []Value) Term {
-				if c.World.good {
+				if c.World.good && !c.careful() {
+					*errAt(vals) = null(errType)
+				}
+				c.Live = c.asksServer(e)
+				if c.careful() { // it may also fail
+					c.Twice = true
+					bad := c.assume(prim("same", *errAt(vals), null(errType)), false)
+					then(bad, vals)
+					vals = slices.Clone(vals)
 					*errAt(vals) = null(errType)
 				}
 				if elem := before.elemOf(c.Args[2]); elem != nil {
 					c.World.reads[strings.TrimSuffix(elem.D.Name, "List")] = id.At
 				}
-				c = c.listed(before)
+				c = c.listed(id.At, before)
+				c.Live = false
 				return then(c.mayFail(id.At, *errAt(vals), staleErrors...), vals)
 			})
 		}
@@ -1231,7 +1343,7 @@ func (c Ctx) inCluster(e *Call, g *Global, id *Ident, args []argument, want []Va
 		return run(func(c, before Ctx, vals []Value) Term {
 			owner, _, ownerType := before.object(c.Args[0])
 			v, ptr, ty := before.object(c.Args[1])
-			if c.World.good {
+			if c.World.good && !c.careful() {
 				vals[0] = null(errType)
 			}
 			if ty == nil || ownerType == nil {
@@ -1245,13 +1357,38 @@ func (c Ctx) inCluster(e *Call, g *Global, id *Ident, args []argument, want []Va
 			}
 			return then(c.putAt(ptr, v), vals)
 		})
-	case path == utilPath && (own == "AddFinalizer" || own == "RemoveFinalizer"), path == utilPath && own == "SetOwnerReference":
-		field := "Finalizers"
-		if own == "SetOwnerReference" {
-			field = "OwnerReferences"
-		}
+	case path == utilPath && (own == "AddFinalizer" || own == "RemoveFinalizer" || own == "ContainsFinalizer"):
 		return run(func(c, before Ctx, vals []Value) Term {
-			v, ptr, ty := before.object(c.Args[map[string]int{"SetOwnerReference": 1}[own]])
+			v, ptr, ty := before.object(c.Args[0])
+			if ty == nil {
+				return then(c, vals)
+			}
+			list, _ := part(v, *ty, "ObjectMeta", "Finalizers")
+			has := finalizerIn(list, c.Args[1])
+			switch own {
+			case "ContainsFinalizer":
+				vals[0] = has
+				return then(c, vals)
+			case "AddFinalizer":
+				vals[0], list = negate(has), prim(withFin, list, c.Args[1])
+			default:
+				vals[0], list = has, prim(withoutFin, list, c.Args[1])
+			}
+			return then(c.putAt(ptr, with(v, *ty, list, "ObjectMeta", "Finalizers")), vals)
+		})
+	case path == metaPath && own == "Time.IsZero":
+		return run(func(c, before Ctx, vals []Value) Term {
+			x := c.method(e).Args[0]
+			if f, ok := x.(*Sel); ok && f.Name == "DeletionTimestamp" {
+				_, ty := before.infer(x)
+				vals[0] = prim("same", c.Args[0], null(ty)) // the server never sends a zero
+			}
+			return then(c, vals)
+		})
+	case path == utilPath && own == "SetOwnerReference":
+		field := "OwnerReferences"
+		return run(func(c, before Ctx, vals []Value) Term {
+			v, ptr, ty := before.object(c.Args[1])
 			if ty == nil {
 				return then(c, vals)
 			}
@@ -1467,6 +1604,9 @@ func (c Ctx) request(before Ctx, at token.Pos, what string, arg Value) (*change,
 			fail(at, "this %s has the same name for every %s. If there are two, then each one changes what the other one made. Use a name that has req.Name in it", ty.D.Name, c.World.site.D.Name)
 		}
 	}
+	if field >= 0 {
+		c.onlyMine(at, w.key, "the key of this "+ty.D.Name)
+	}
 	if field == -1 {
 		mine := c.isKey(w.key)
 		if what == "Create" || c.proves(negate(mine)) {
@@ -1485,6 +1625,10 @@ func (c Ctx) request(before Ctx, at token.Pos, what string, arg Value) (*change,
 	c.World.did[field][what] = true
 	switch what {
 	case "Create", "Update", "Delete":
+	case "DeleteAllOf":
+		if asked, all := c.askedFor(at, before, *ty); all {
+			w.asked = asked
+		}
 	case "Status Update":
 		w.what = "Status"
 	case "Patch", "Status Patch":
@@ -1507,6 +1651,22 @@ func (c Ctx) request(before Ctx, at token.Pos, what string, arg Value) (*change,
 		fail(at, "%s of a %s isn't supported with settles for now. Use Create, Update, CreateOrUpdate, or Patch with client.Apply or client.MergeFrom", what, ty.D.Name)
 	}
 	return w, ptr
+}
+
+// onlyMine makes sure that what is made from the name of the site is about its namespace as well.
+// "default/web" and "other/web" are two objects, and each one has a run of its own.
+func (c Ctx) onlyMine(at token.Pos, v Value, what string) {
+	if c.World.alone {
+		return
+	}
+	k := c.wholeKey(c.World.key).(VCon)
+	d := c.World.keyType.D
+	if !occursInside(c.level(), k.Args[d.field("Name")], v) || occursInside(c.level(), k.Args[d.field("Namespace")], v) {
+		return
+	}
+	kind := shortName(c.World.site.D.Name)
+	fail(at, "%s has the name of the %s in it, but not its namespace. Two of them can have the same name in different namespaces, and then each one changes what the other one made. Put req.Namespace in it as well, as in  req.Namespace + \"-\" + req.Name . If a %s has no namespace, then its type needs the comment  // +kubebuilder:resource:scope=Cluster",
+		what, kind, kind)
 }
 
 // formatted is fmt.Sprintf(format, args...) for %s with strings and %d with ints, because that's how
@@ -1625,6 +1785,52 @@ func (c Ctx) get(before Ctx, at token.Pos, key, arg Value, then func(c Ctx, err 
 		}
 		return then(c.putAt(ptr, c.copy(v, *ty)), null(errType))
 	}
+	live := c.Live
+	c.Live = false
+	if w.phase == careful && live && (mine || field >= 0) { // this is what there is, or it fails
+		c.Twice = true
+		bad := c.hidden("err", errType)
+		err := bad.Env[bad.level()-1]
+		bad = bad.assume(prim("same", err, null(errType)), false)
+		if field >= 0 {
+			m, _ := bad.table(bad.Now, field)
+			bad = bad.assume(either(negate(bad.errorOf("IsNotFound", err)), negate(prim("has", m, key, w.keyType))), true)
+			m, _ = c.table(c.Now, field)
+			c = c.assume(prim("has", m, key, w.keyType), true)
+		}
+		then(bad, err)
+		if c.proves(VLit{false}) {
+			return done
+		}
+		v := c.Site
+		if field >= 0 {
+			m, _ := c.table(c.Now, field)
+			v = c.calledBy(prim("get", m, key, w.keyType), key, *ty)
+			c = c.hasVersion(v, *ty)
+		}
+		c = c.saw(v, *ty, key, field)
+		return then(c.putAt(ptr, c.copy(v, *ty)), null(errType))
+	}
+	if w.phase == careful && !(field >= 0 && w.neverWrites(field)) {
+		c.Twice = true
+		bad := c.hidden("err", errType)
+		err := bad.Env[bad.level()-1]
+		then(bad.assume(prim("same", err, null(errType)), false), err)
+		if ty == nil {
+			return then(c, null(errType))
+		}
+		var v Value
+		if mine {
+			c, v = c.anySite()
+			c = c.read(v)
+		} else {
+			c, v = c.found(key, *ty)
+		}
+		if field > -2 {
+			c = c.saw(v, *ty, key, field)
+		}
+		return then(c.putAt(ptr, c.copy(v, *ty)), null(errType))
+	}
 	if mine {
 		return then(c.putAt(ptr, c.copy(c.Site, w.site)), null(errType))
 	}
@@ -1647,7 +1853,7 @@ func (c Ctx) get(before Ctx, at token.Pos, key, arg Value, then func(c Ctx, err 
 	if !c.proves(negate(has)) {
 		c = c.assume(has, true)
 		v := c.calledBy(prim("get", m, key, w.keyType), key, *ty)
-		c = c.hasVersion(v, *ty)
+		c = c.hasVersion(v, *ty).stillThere(v, *ty)
 		out = then(c.putAt(ptr, c.copy(v, *ty)), null(errType))
 	}
 	return out
@@ -1693,7 +1899,7 @@ func (c Ctx) createOrUpdate(e *Call, args []argument, patch bool, then func(Ctx,
 		key := c.keyOf(v, *ty)
 		return c.get(c, at, key, ptr, func(c Ctx, err Value) Term {
 			there := equal(c.level(), err, null(errType))
-			if !there && !c.World.good {
+			if !there && (!c.World.good || c.careful()) {
 				missing := c.errorOf("IsNotFound", err)
 				c.Last = []Value{VPrim{Op: "string"}, errType}
 				other := c.assume(missing, false).hidden("op", VPrim{Op: "string"})
@@ -1841,6 +2047,10 @@ func (ck *Checker) writesCluster(n any, looked map[*Decl]bool) (found bool) {
 			if g.Decl != nil && g.Decl.Body != nil && !looked[g.Decl] && (full == name || strings.HasSuffix(full, "."+name)) {
 				looked[g.Decl] = true
 				found = found || ck.writesCluster(g.Decl.Body, looked)
+			}
+			if g.Decl != nil && g.Decl.Body == nil && (full == name || strings.HasSuffix(full, "."+name)) {
+				_, makes := ck.outsideFacts(g)
+				found = found || makes
 			}
 		}
 	})

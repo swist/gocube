@@ -279,6 +279,7 @@ type Decl struct {
 	Requires, Ensures []Expr
 
 	Settles, Decreases Expr // for a Reconcile, see settles.go
+	Finalizes          Expr // and see finalizes.go
 
 	Fields []Field // of a bundle or a value, see bundle.go
 
@@ -538,9 +539,17 @@ func (p *parser) decl(d *Decl) (end token.Pos) {
 	at := p.peek().pos
 	words := []string{"requires", "ensures", "preserves"}
 	if d.Kind == "checked" {
-		words = append(words, "settles", "decreases")
+		words = append(words, "settles", "finalizes", "decreases")
 	}
 	c := p.contract(words...)
+	if f := c["finalizes"]; len(f) > 1 {
+		fail(f[1].Pos(), "there's a finalizes already. Join them in one func with &&")
+	} else if len(f) == 1 {
+		if len(c["settles"]) == 0 {
+			fail(f[0].Pos(), "finalizes says what has to be cleaned up, and it goes with a settles that says what there is before that")
+		}
+		d.Finalizes = f[0]
+	}
 	if s, n := c["settles"], c["decreases"]; len(s) > 0 && len(n) < 2 {
 		if len(s) > 1 {
 			fail(s[1].Pos(), "there's a settles already. Join them in one func with &&")
@@ -563,7 +572,7 @@ func (p *parser) decl(d *Decl) (end token.Pos) {
 // hasResult looks for a result type, where a contract or the body may come instead.
 func (p *parser) hasResult() bool {
 	t := p.peek()
-	word := t.kind == token.IDENT && (t.lit == "requires" || t.lit == "ensures" || t.lit == "preserves" || t.lit == "settles")
+	word := t.kind == token.IDENT && (t.lit == "requires" || t.lit == "ensures" || t.lit == "preserves" || t.lit == "settles" || t.lit == "finalizes")
 	return !word && t.kind != token.LBRACE && t.kind != token.SEMICOLON
 }
 
@@ -1167,6 +1176,11 @@ func (p *parser) loop(label string) Stmt {
 	}
 	s.Finite = over != nil
 	from := p.i
+	if over != nil && len(c) == 0 {
+		if all := p.oneByOne(over, label); all != nil {
+			return all
+		}
+	}
 	s.Body = p.block()
 	if over != nil {
 		if k := over.Key; k != nil && k.Name != "_" && len(c) > 0 {
@@ -1179,6 +1193,84 @@ func (p *parser) loop(label string) Stmt {
 		return over
 	}
 	return s
+}
+
+// oneByOne takes  for _, x := range []T{&a{}, &b{}} { ... }  as a block for each of them. They are
+// different objects, and mostly of different types, so there's little to say about all of them at once.
+// It returns nil for other loops.
+func (p *parser) oneByOne(over *Range, label string) Stmt {
+	lit, ok := over.Over.(*SliceLit)
+	if !ok || lit.Array != nil || over.Value == nil || over.Value.Name == "_" || len(lit.Vals) == 0 || len(lit.Vals) > 8 || slices.ContainsFunc(lit.Keys, func(k Expr) bool { return k != nil }) {
+		return nil
+	}
+	for _, v := range lit.Vals {
+		a, ok := v.(*AddressOf)
+		if !ok {
+			return nil
+		}
+		if _, ok := a.X.(*StructLit); !ok {
+			return nil
+		}
+	}
+	at := over.Loop.At
+	name := func(i int) *Ident { return &Ident{At: at, Name: "·each" + strconv.Itoa(i)} }
+	all := &Block{}
+	for i, v := range lit.Vals {
+		all.List = append(all.List, &Assign{At: at, Define: true, Names: []*Ident{name(i)}, Values: []Expr{v}, Type: lit.Type.Elem})
+	}
+	from, erased := p.i, len(p.erase)
+	for i := range lit.Vals {
+		p.i = from
+		p.erase = p.erase[:erased]
+		body := p.block()
+		// Here, continue leaves the block of this one, and break the one around all of them.
+		leave(body.List, label, false, false)
+		var first []Stmt
+		if k := over.Key; k != nil && k.Name != "_" {
+			first = append(first, &Assign{At: at, Define: true, Names: []*Ident{k}, Values: []Expr{&Num{At: at, N: int64(i)}}})
+		}
+		first = append(first, &Assign{At: at, Define: true, Names: []*Ident{over.Value}, Values: []Expr{name(i)}, Type: lit.Type.Elem})
+		all.List = append(all.List, &Breakable{Body: &Block{List: append(first, body.List...), End: body.End}, Label: "·next"})
+		all.End = body.End
+	}
+	return &Breakable{Body: all, Label: "·all"}
+}
+
+// leave renames the jumps of a loop for oneByOne. A break or continue without a label may belong to
+// something else in there.
+func leave(list []Stmt, label string, otherBreak, otherNext bool) {
+	for _, s := range list {
+		switch s := s.(type) {
+		case *Jump:
+			next := s.Go == token.CONTINUE
+			if s.Label == "" && (next && otherNext || !next && otherBreak) || s.Label != "" && s.Label != label {
+				continue
+			}
+			s.Label = "·all"
+			if next {
+				s.Go, s.Label = token.BREAK, "·next"
+			}
+		case *Block:
+			leave(s.List, label, otherBreak, otherNext)
+		case *Breakable:
+			leave(s.Body.List, label, true, otherNext)
+		case *If:
+			leave(s.Then.List, label, otherBreak, otherNext)
+			leave(s.Else, label, otherBreak, otherNext)
+		case *For:
+			leave(s.Body.List, label, true, true)
+		case *Range:
+			leave(s.Loop.Body.List, label, true, true)
+		case *Switch:
+			for _, k := range s.Cases {
+				leave(k.Body.List, label, otherBreak, otherNext)
+			}
+		case *Select:
+			for _, k := range s.Cases {
+				leave(k.Body.List, label, true, otherNext)
+			}
+		}
+	}
 }
 
 // names reads x, y, z and returns the token after them, without taking it.
@@ -1446,7 +1538,7 @@ func (p *parser) parse(isType bool) Expr {
 			}
 			p.want(token.RBRACK)
 			array.Elem = p.elemType()
-			if isType || p.header || p.peek().kind != token.LBRACE {
+			if isType || p.peek().kind != token.LBRACE {
 				return array
 			}
 			lit := p.elements(p.next().pos)
@@ -1457,7 +1549,7 @@ func (p *parser) parse(isType bool) Expr {
 			e = s
 			break
 		}
-		if isType || p.header || p.peek().kind != token.LBRACE {
+		if isType || p.peek().kind != token.LBRACE {
 			return s
 		}
 		lit := p.elements(p.next().pos)
@@ -1469,7 +1561,7 @@ func (p *parser) parse(isType bool) Expr {
 		back()
 		p.want(token.RBRACK)
 		m.Elem = p.elemType()
-		if isType || p.header || p.peek().kind != token.LBRACE {
+		if isType || p.peek().kind != token.LBRACE {
 			return m
 		}
 		lit := p.elements(p.next().pos)
