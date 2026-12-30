@@ -369,6 +369,8 @@ func TestZ3(t *testing.T) {
 		"other arguments":   {`package p; trusted type T; trusted pure func room(t *T) int; checked func F(a, b *T) requires room(a) > 3 ensures room(b) > 3 { }`, "can't prove"},
 		"below the largest": {`package p; pure func F(n int64) int64 requires 0 <= n && n < 9223372036854775807 ensures 0 < result { return n + 1 }`, ""},
 		"the largest":       {`package p; pure func F(n int64) int64 requires 0 <= n ensures 0 < result { return n + 1 }`, "can't prove"},
+		"one key":           {`package p; checked func F(m map[string]int, j, k string) { _, a := m[j]; _, b := m[k]; if a && b && len(m) == 1 { assert j == k } }`, ""},
+		"two keys":          {`package p; checked func F(m map[string]int, j, k string) { _, a := m[j]; _, b := m[k]; if a && b && len(m) == 2 { assert j == k } }`, "can't prove"},
 		"last digit":        {`package p; pure func F(n int) int requires n >= 0 ensures 0 <= result && result < 10 && 10*(n/10) + result == n { return n % 10 }`, ""},
 	} {
 		_, _, err := process("t.cube", []byte(c.src))
