@@ -88,63 +88,59 @@ package tenant
 
 // ---- Getting there
 
-// steps is how far there is to go. Each one waits for a good run, but 3 waits for the Namespace to go.
-     func steps(c Cluster) int {
-	if settled(c) {
-		return 0
-	}
-	if c.Space.Leaving {
-		return 3
-	}
-	if c.Tenant.Deleting {
-		if c.Space.There {
-			return 4 // it has to be deleted
-		}
-		return 1 // the finalizer has to come off
-	}
-	if c.Tenant.Held && !c.Added {
-		return 1 // the Namespace is missing
-	}
-	return 2 // so is the finalizer
-}
-
 // comes: a good run ends right now, or there's nothing left to do.
      func comes(c Cluster, e Event) bool { return isGood(e) || !c.Due && !c.Running }
 
      func acts(c Cluster, e Event) bool { return !c.Space.Leaving && comes(c, e) }
 
-                                                                                                                                                                                                  
+// CountsOn: every event follows the countdown, and whatever changes something brings it closer.
+                                                                                                                                                                                                                       
            
                 
-                                                                                                    
+                                                                                                                                 
                  
             
                                          
-                                                                                                                                                                       
+                                                                                                                                                                                                                                     
                 
-                                                                                                                     
+                                                                                                                                                          
                 
-                                                                                                                     
+                                                                                                                                                          
    
                    
-                                                                                                          
+                                                                                                                                          
                         
-                                                                                                                    
+                                                                                                                                                         
                  
-                                                                                                      
+                                                                                                                                    
              
-                                                                                              
+                                                                                                                        
                  
-                                                                                           
+                                                                                                                         
   
  
 
-// Comes: some time after t, a good run ends, or the controller has nothing left to do.
-//
-// Lean:  ∃ wait, comes (at (t + wait)) (what (t + wait))
-                                                                    
-            
-                                                                 
+     func isDue(c Cluster) bool { return c.Due }
+
+     func isBusy(c Cluster) bool { return c.Running }
+
+                                                                                     
+           
+                
+                                                 
+                 
+                                                  
+                   
+                                                    
+                        
+                                                         
+                 
+                                                  
+             
+                                              
+                 
+                                                  
+  
  
 
 // Goes: some time after t, the Namespace isn't on its way any more.
@@ -153,9 +149,9 @@ package tenant
                                                  
  
 
-// ComesOrGoes: what it waits for comes, or it's a step further already. A good run doesn't help while the Namespace
-// is on its way, and then it's enough that the Namespace goes.
-                                                                                                                                                                                                              
+// ComesOrGoes: a good run doesn't help while the Namespace is on its way, and then it's enough that the
+// Namespace goes.
+                                                                                                                                                                                                                                                                                                               
                            
                                                                                                                      
                    
@@ -168,32 +164,54 @@ package tenant
   
  
 
+// Every is CountsOn at every time after from.
+                                                          
+                                       
+                                                        
+                                                         
+                                                            
+                                                                                
+                                                                                                                                                                                                                                                         
+                                                                                                       
+                                                                                                                                            
+                                                  
+                     
+ 
+
 // GetsThere: from some time on, a Tenant has its Namespace, or it's deleted and the finalizer is off.
 //
-//   - starts: when the program starts, it looks at every Tenant. That's assumed.
-//   - calm: after from, the others change nothing. That's assumed.
-//   - fair: what's in the queue gets its run, and if that goes on for long enough, then one of these
-//     is a good one. That's assumed too.
-//   - ends: a Namespace that is on its way goes in the end. That's assumed.
-//   - wakes, guard and does: the controller keeps its contract. That's what gocube proves about the code.
+// The controller keeps its contract. That's what gocube proves about the code:
+//   - wakes, guard, does
+//
+// All of these are assumed:
+//   - starts: when the program starts, it looks at every Tenant.
+//   - calm: after from, the others change nothing.
+//   - turn: a run that is due starts some time.
+//   - ends: a run that goes on ends some time, or the program crashes.
+//   - works: failures stop some time. And as long as nothing changes, the caches catch up. See Works.
+//   - goes: a Namespace that is on its way goes in the end.
                                                               
                                        
                                                         
                                                          
                                                             
                                                                                 
-                                                                     
+                                                                                                                                                                               
+                                                                                                                                         
+                                                                                                                   
                                                                     
                                                                    
                                                                         
                                                                                                          
                                                                                                                                                                                
-                                                                                                         
-                                                                                                                                              
-                                                    
-                       
+                                                                                                                                                                                                                            
     
                                                                                                                                                                                   
-                                                                                 
+                                                                                                                                                                                                      
+           
+                                                                      
+                                                                                                                                              
+                                                                                                                                                                                                                                                                                                                               
+                                   
     
  

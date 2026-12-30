@@ -115,7 +115,7 @@ func TestBucketMistakes(t *testing.T) {
 		{"a run can stop anywhere", model, "return again || c.Due || settled(c)", "return true", "can't prove"},
 		{"a good run can end anywhere", model, "return !good || settled(c)", "return true", "can't prove"},
 		{"requests come from anywhere", model, "return c.Running //", "return true //", "can't prove"},
-		{"any request will do", model, "return !settled(c) || settled(apply(c, w))", "return true", "can't prove"},
+		{"any request will do", model, "return near(steps(c), steps(apply(c, w)), same(c, apply(c, w)))", "return true", "can't prove"},
 		{"a crash empties the queue", model, "Due: true, Running: false", "Due: false, Running: false", "can't prove"},
 		{"others may make a bucket", model, " && c.Bucket == to.Bucket\n", "\n", "can't prove"},
 		{"others may take the finalizer off", model, "return c.Site.Held == to.Site.Held && (", "return (", "can't prove"},

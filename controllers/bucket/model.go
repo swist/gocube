@@ -174,13 +174,24 @@ type Event struct { tag int; c1 *struct{ f0 Write }; c2 *struct{ f0 bool }; c3 *
 	default: panic("unreachable") }
 }
 
+// steps is how far there is to go. Each one is a request.
+     func steps(c World) int {
+	if settled(c) {
+		return 0
+	}
+	if c.Site.Deleting && c.Bucket || !c.Site.Held {
+		return 2 // the bucket has to go before the finalizer comes off, or the finalizer has to go on before the bucket
+	}
+	return 1
+}
+
 // kept: get there, and break nothing.
      func kept(c World, e Event) bool {
 	switch cube := e ; cube.tag {
 	case 0         :
 		return true
 	case 1          : w := cube.c1.f0; _ = w;
-		return !settled(c) || settled(apply(c, w))
+		return near(steps(c), steps(apply(c, w)), same(c, apply(c, w))) // it brings it closer, or changes nothing
 	case 2            : more := cube.c2.f0; _ = more;
 		return true
 	case 3                 : good := cube.c3.f0; _ = good; again := cube.c3.f1; _ = again;
@@ -207,6 +218,42 @@ type Event struct { tag int; c1 *struct{ f0 Write }; c2 *struct{ f0 bool }; c3 *
 		return true
 	case 5          : to := cube.c5.f0; _ = to;
 		return true
+	default: panic("unreachable") }
+}
+
+// isStart: a run starts.
+     func isStart(e Event) bool {
+	switch cube := e ; cube.tag {
+	case 0         :
+		return false
+	case 1          : w := cube.c1.f0; _ = w;
+		return false
+	case 2            : more := cube.c2.f0; _ = more;
+		return true
+	case 3                 : good := cube.c3.f0; _ = good; again := cube.c3.f1; _ = again;
+		return false
+	case 4          :
+		return false
+	case 5          : to := cube.c5.f0; _ = to;
+		return false
+	default: panic("unreachable") }
+}
+
+// isStop: a run is over, one way or another.
+     func isStop(e Event) bool {
+	switch cube := e ; cube.tag {
+	case 0         :
+		return false
+	case 1          : w := cube.c1.f0; _ = w;
+		return false
+	case 2            : more := cube.c2.f0; _ = more;
+		return false
+	case 3                 : good := cube.c3.f0; _ = good; again := cube.c3.f1; _ = again;
+		return true
+	case 4          :
+		return true
+	case 5          : to := cube.c5.f0; _ = to;
+		return false
 	default: panic("unreachable") }
 }
 
@@ -288,6 +335,7 @@ func _(a client.Reader, b interface { Get ( ctx context . Context , key client .
                                
                                                                                                                                                        
                                                                                                                                        
+                                                                                                                                                                                                      
                                                                                                                                                                             
                                                                                                                                                                      
                                                                                                                                                               
@@ -410,6 +458,3 @@ var _ func(*builder.Builder, reconcile.Reconciler) (error) = (*builder.Builder).
                   
                                    
                 
-
-
-const _ = ^uint(0)>>63 - 1 // gocube: this package is only checked for machines where an int has 64 bits

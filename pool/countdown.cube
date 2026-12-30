@@ -173,55 +173,55 @@ proof SettledAlso[Left func(t Moment) int, Ok func(t Moment) bool](zero func(t M
 
 // ---- The same for a cluster, or anything else that changes one event at a time
 
-// History is all that ever happens. S is what there is, E is what can happen, and after says what an event does.
-pure type History[S, E any, after func(s S, e E) S] struct {
+// History is all that ever happens. S is what there is, E is what can happen, and effect says what an event does.
+pure type History[S, E any, effect func(s S, e E) S] struct {
 	At      func(t Moment) S
 	What    func(t Moment) E
-	Follows proof(t Moment) At(Next(t)) == after(At(t), What(t))
+	Follows proof(t Moment) At(Next(t)) == effect(At(t), What(t))
 }
 
 // Follow: what holds after an event holds at the next time.
-proof Follow[S, E any, after func(s S, e E) S, H History[S, E, after], P func(s S) bool](t Moment, m P(after(H.At(t), H.What(t))) == true) P(H.At(Next(t))) == true {
+proof Follow[S, E any, effect func(s S, e E) S, H History[S, E, effect], P func(s S) bool](t Moment, m P(effect(H.At(t), H.What(t))) == true) P(H.At(Next(t))) == true {
 	return Transport(func(along Interval) any { return P(H.Follows(t)(along)) == true }, 1, 0, m)
 }
 
 // Always: what holds at the start, and what no event breaks, holds at every time.
-proof Always[S, E any, after func(s S, e E) S, H History[S, E, after], P func(s S) bool](
+proof Always[S, E any, effect func(s S, e E) S, H History[S, E, effect], P func(s S) bool](
 	starts P(H.At(Start())) == true,
-	stays func(t Moment, now P(H.At(t)) == true) P(after(H.At(t), H.What(t))) == true,
+	stays func(t Moment, now P(H.At(t)) == true) P(effect(H.At(t), H.What(t))) == true,
 	t Moment) P(H.At(t)) == true {
 	switch t {
 	case Start():
 		return starts
 	case Next(before):
-		return Follow[S, E, after, H, P](before, stays(before, Always[S, E, after, H, P](starts, stays, before)))
+		return Follow[S, E, effect, H, P](before, stays(before, Always[S, E, effect, H, P](starts, stays, before)))
 	}
 }
 
-// GetsToZero is the theorem that controllers use. steps says how far there is to go, and done what that has to do with
-// the claim.
-proof GetsToZero[S, E any, after func(s S, e E) S, H History[S, E, after], steps func(s S) int, acts func(s S, e E) bool, done func(s S) bool](
+// GetsToZero is the theorem that controllers use. distance says how far there is to go, helps says whether
+// an event is what it waits for, and done is the claim.
+proof GetsToZero[S, E any, effect func(s S, e E) S, H History[S, E, effect], distance func(s S) int, helps func(s S, e E) bool, done func(s S) bool](
 	from Moment,
-	zero func(s S, none isZero(steps(s)) == true) done(s) == true,
-	step func(t Moment) follows(steps(H.At(Later(t, from))), acts(H.At(Later(t, from)), H.What(Later(t, from))), steps(after(H.At(Later(t, from)), H.What(Later(t, from))))) == true,
-	fair func(t Moment) Sometime[func(u Moment) bool { return moves(steps(H.At(Later(t, from))), steps(H.At(Later(u, from))), acts(H.At(Later(u, from)), H.What(Later(u, from)))) }, t],
+	zero func(s S, none isZero(distance(s)) == true) done(s) == true,
+	step func(t Moment) follows(distance(H.At(Later(t, from))), helps(H.At(Later(t, from)), H.What(Later(t, from))), distance(effect(H.At(Later(t, from)), H.What(Later(t, from))))) == true,
+	fair func(t Moment) Sometime[func(u Moment) bool { return moves(distance(H.At(Later(t, from))), distance(H.At(Later(u, from))), helps(H.At(Later(u, from)), H.What(Later(u, from)))) }, t],
 ) Settled[func(t Moment) any { return done(H.At(t)) == true }] {
-	return SettledAlso[func(t Moment) int { return steps(H.At(t)) }, func(t Moment) bool { return done(H.At(t)) }](
-		func(t Moment, none isZero(steps(H.At(t))) == true) done(H.At(t)) == true { return zero(H.At(t), none) },
-		CountsDown[func(t Moment) int { return steps(H.At(t)) }, func(t Moment) bool { return acts(H.At(t), H.What(t)) }](from,
-			Countdown[func(t Moment) int { return steps(H.At(Later(t, from))) }, func(t Moment) bool { return acts(H.At(Later(t, from)), H.What(Later(t, from))) }]{
-				Follows: func(t Moment) follows(steps(H.At(Later(t, from))), acts(H.At(Later(t, from)), H.What(Later(t, from))), steps(H.At(Next(Later(t, from))))) == true {
-					return Follow[S, E, after, H, func(s S) bool { return follows(steps(H.At(Later(t, from))), acts(H.At(Later(t, from)), H.What(Later(t, from))), steps(s)) }](Later(t, from), step(t))
+	return SettledAlso[func(t Moment) int { return distance(H.At(t)) }, func(t Moment) bool { return done(H.At(t)) }](
+		func(t Moment, none isZero(distance(H.At(t))) == true) done(H.At(t)) == true { return zero(H.At(t), none) },
+		CountsDown[func(t Moment) int { return distance(H.At(t)) }, func(t Moment) bool { return helps(H.At(t), H.What(t)) }](from,
+			Countdown[func(t Moment) int { return distance(H.At(Later(t, from))) }, func(t Moment) bool { return helps(H.At(Later(t, from)), H.What(Later(t, from))) }]{
+				Follows: func(t Moment) follows(distance(H.At(Later(t, from))), helps(H.At(Later(t, from)), H.What(Later(t, from))), distance(H.At(Next(Later(t, from))))) == true {
+					return Follow[S, E, effect, H, func(s S) bool { return follows(distance(H.At(Later(t, from))), helps(H.At(Later(t, from)), H.What(Later(t, from))), distance(s)) }](Later(t, from), step(t))
 				},
 				Fair: fair,
 			}))
 }
 
 // Since is the same history, with a clock that starts at from.
-proof Since[S, E any, after func(s S, e E) S](h History[S, E, after], from Moment) History[S, E, after] {
-	return History[S, E, after]{
+proof Since[S, E any, effect func(s S, e E) S](h History[S, E, effect], from Moment) History[S, E, effect] {
+	return History[S, E, effect]{
 		At:      func(t Moment) S { return h.At(Later(t, from)) },
 		What:    func(t Moment) E { return h.What(Later(t, from)) },
-		Follows: func(t Moment) h.At(Next(Later(t, from))) == after(h.At(Later(t, from)), h.What(Later(t, from))) { return h.Follows(Later(t, from)) },
+		Follows: func(t Moment) h.At(Next(Later(t, from))) == effect(h.At(Later(t, from)), h.What(Later(t, from))) { return h.Follows(Later(t, from)) },
 	}
 }

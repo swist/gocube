@@ -181,13 +181,21 @@ type Event struct { tag int; c1 *struct{ f0 Write }; c2 *struct{ f0 bool }; c3 *
 	return c.There == to.There && c.Version == to.Version && c.Deploy == to.Deploy
 }
 
+// steps is how far there is to go. One request is enough here.
+     func steps(c Cluster) int {
+	if settled(c) {
+		return 0
+	}
+	return 1
+}
+
 // kept is the first thing that the controller has to do: get there, and break nothing.
      func kept(c Cluster, e Event) bool {
 	switch cube := e ; cube.tag {
 	case 0         :
 		return true
 	case 1          : w := cube.c1.f0; _ = w;
-		return !settled(c) || settled(apply(c, w)) // no request breaks a match
+		return !takes(c, w) || settled(changed(c, w)) // no request does half of it
 	case 2            : more := cube.c2.f0; _ = more;
 		return true
 	case 3                 : good := cube.c3.f0; _ = good; again := cube.c3.f1; _ = again;
@@ -214,6 +222,42 @@ type Event struct { tag int; c1 *struct{ f0 Write }; c2 *struct{ f0 bool }; c3 *
 		return true
 	case 5          : to := cube.c5.f0; _ = to;
 		return true
+	default: panic("unreachable") }
+}
+
+// isStart: a run starts.
+     func isStart(e Event) bool {
+	switch cube := e ; cube.tag {
+	case 0         :
+		return false
+	case 1          : w := cube.c1.f0; _ = w;
+		return false
+	case 2            : more := cube.c2.f0; _ = more;
+		return true
+	case 3                 : good := cube.c3.f0; _ = good; again := cube.c3.f1; _ = again;
+		return false
+	case 4          :
+		return false
+	case 5          : to := cube.c5.f0; _ = to;
+		return false
+	default: panic("unreachable") }
+}
+
+// isStop: a run is over, one way or another.
+     func isStop(e Event) bool {
+	switch cube := e ; cube.tag {
+	case 0         :
+		return false
+	case 1          : w := cube.c1.f0; _ = w;
+		return false
+	case 2            : more := cube.c2.f0; _ = more;
+		return false
+	case 3                 : good := cube.c3.f0; _ = good; again := cube.c3.f1; _ = again;
+		return true
+	case 4          :
+		return true
+	case 5          : to := cube.c5.f0; _ = to;
+		return false
 	default: panic("unreachable") }
 }
 

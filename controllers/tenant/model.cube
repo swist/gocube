@@ -200,13 +200,36 @@ pure func oneStep(c Cluster) bool { return settled(c) || c.Space.Leaving || c.Ad
 
 pure func isWanted(c Cluster) bool { return !c.Tenant.Deleting && !c.Space.Leaving }
 
+// steps is how far there is to go. Each one waits for a good run, but 4 waits for the Namespace to go.
+pure func steps(c Cluster) int {
+	if settled(c) {
+		return 0
+	}
+	if c.Space.Leaving {
+		return 4
+	}
+	if c.Tenant.Deleting {
+		if c.Space.There {
+			return 5 // it has to be deleted
+		}
+		return 1 // the finalizer has to come off
+	}
+	if !c.Tenant.Held {
+		return 3 // the finalizer has to go on
+	}
+	if c.Added {
+		return 2 // the run that did it has to end
+	}
+	return 1 // the Namespace is missing
+}
+
 // kept: a good run gets one step further, and no request goes back.
 pure func kept(c Cluster, e Event) bool {
 	switch e {
 	case Nothing():
 		return true
 	case Arrives(w):
-		return forward(c, w)
+		return near(steps(c), steps(apply(c, w)), same(c, apply(c, w))) // it brings it closer, or changes nothing
 	case Starts(more):
 		return true
 	case Ends(good, again):
@@ -217,17 +240,6 @@ pure func kept(c Cluster, e Event) bool {
 		return true
 	case Others(to):
 		return true
-	}
-}
-
-pure func forward(c Cluster, w Write) bool {
-	switch w {
-	case Update(held, seen, version, last):
-		return held || c.Tenant.Deleting || !settled(c)
-	case Create():
-		return !c.Tenant.Deleting
-	case Delete():
-		return c.Tenant.Deleting
 	}
 }
 
@@ -249,6 +261,46 @@ pure func wakes(c Cluster, e Event) bool {
 		return true
 	case Others(to):
 		return true
+	}
+}
+
+// isStart: a run starts.
+pure func isStart(e Event) bool {
+	switch e {
+	case Nothing():
+		return false
+	case Arrives(w):
+		return false
+	case Starts(more):
+		return true
+	case Ends(good, again):
+		return false
+	case Restarts():
+		return false
+	case Gone():
+		return false
+	case Others(to):
+		return false
+	}
+}
+
+// isStop: a run is over, one way or another.
+pure func isStop(e Event) bool {
+	switch e {
+	case Nothing():
+		return false
+	case Arrives(w):
+		return false
+	case Starts(more):
+		return false
+	case Ends(good, again):
+		return true
+	case Restarts():
+		return true
+	case Gone():
+		return false
+	case Others(to):
+		return false
 	}
 }
 
@@ -341,6 +393,7 @@ trusted type client.Reader interface {
 		ensures !run.Good || run.Calm
 		ensures whenIs(obj, func(t *api.Tenant) bool { return err != nil || t.Name == key.Name && t.ResourceVersion != "" })
 		ensures key.Name != run.Name || whenIs(obj, func(t *api.Tenant) bool { return err != nil || run.Now.Due || viewTenant(*t) == run.Now.Tenant })
+		ensures key.Name != run.Name || whenIs(obj, func(t *api.Tenant) bool { return err != nil || t.ResourceVersion != run.Now.Tenant.Version || viewTenant(*t) == run.Now.Tenant }) // a version is never used twice
 		ensures key.Name != run.Name || whenIs(obj, func(t *api.Tenant) bool { return err != nil || !has(t.Finalizers, finalizer) || t.DeletionTimestamp != nil || run.Now.Tenant.Held })
 		ensures key.Name != run.Name || whenIs(obj, func(t *api.Tenant) bool { return err != nil || t.DeletionTimestamp == nil || run.Now.Tenant.Deleting || !run.Now.Tenant.Held })
 		ensures key.Name != run.Name || whenIs(obj, func(t *api.Tenant) bool { return err != nil || !run.Calm || (t.DeletionTimestamp != nil) == run.Now.Tenant.Deleting })

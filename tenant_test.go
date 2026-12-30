@@ -179,7 +179,7 @@ func checkInControllers(t *testing.T, gocube string, files map[string]string) (s
 
 func tenantFiles(t *testing.T) map[string]string {
 	files := map[string]string{}
-	for _, name := range []string{"countdown.cube", "model.cube", "time.cube", "controller.cube"} {
+	for _, name := range []string{"countdown.cube", "turns.cube", "model.cube", "time.cube", "controller.cube"} {
 		src, err := os.ReadFile("controllers/tenant/" + name)
 		if err != nil {
 			t.Fatal(err)
@@ -209,7 +209,7 @@ func TestTenant(t *testing.T) {
 				deleted = tenants[0].deleted
 			}
 			body := whole[f:a] + deleted + whole[b:c] + made + whole[d:]
-			out, err := checkInControllers(t, gocube, map[string]string{"countdown.cube": files["countdown.cube"], "model.cube": files["model.cube"], "time.cube": files["time.cube"], "controller.cube": whole[:f] + body})
+			out, err := checkInControllers(t, gocube, map[string]string{"countdown.cube": files["countdown.cube"], "turns.cube": files["turns.cube"], "model.cube": files["model.cube"], "time.cube": files["time.cube"], "controller.cube": whole[:f] + body})
 			t.Logf("model: %.200s", out)
 			if (err == nil) != v.model || err != nil && !strings.Contains(out, "can't prove") {
 				t.Errorf("model: accepted is %v", err == nil)
@@ -231,8 +231,7 @@ func TestTenantMistakes(t *testing.T) {
 		"a run can stop anywhere":            {"model.cube", "return again || c.Due || settled(c) || c.Space.Leaving", "return true"},
 		"a good run can end anywhere":        {"model.cube", "return !good || oneStep(c)", "return true"},
 		"good runs may stand still":          {"model.cube", "c.Added && isWanted(c) && c.Tenant.Held", "isWanted(c)"},
-		"it may delete what it needs":        {"model.cube", "\tcase Delete():\n\t\treturn c.Tenant.Deleting\n", "\tcase Delete():\n\t\treturn true\n"},
-		"it may make it again":               {"model.cube", "\tcase Create():\n\t\treturn !c.Tenant.Deleting\n", "\tcase Create():\n\t\treturn true\n"},
+		"it may delete what it needs":        {"controller.cube", "\treturn ctrl.Result{}, client.IgnoreAlreadyExists(r.Create(ctx, space))", "\tif err := r.Delete(ctx, space); err != nil {\n\t\treturn ctrl.Result{}, err\n\t}\n\treturn ctrl.Result{}, client.IgnoreAlreadyExists(r.Create(ctx, space))"},
 		"nobody hears that it's gone":        {"model.cube", "Space: Space{There: false, Leaving: false}, Due: true", "Space: Space{There: false, Leaving: false}, Due: c.Due"},
 		"a crash empties the queue":          {"model.cube", "Due: true, Running: false", "Due: false, Running: false"},
 		"others may take the finalizer off":  {"model.cube", "return c.Tenant.Held == to.Tenant.Held && (", "return ("},
@@ -241,11 +240,14 @@ func TestTenantMistakes(t *testing.T) {
 		"the cache may forget the finalizer": {"model.cube", "|| t.DeletionTimestamp != nil || run.Now.Tenant.Held })", "|| true })"},
 		"RemoveFinalizer does nothing":       {"model.cube", "return !has(t.Finalizers, name) && removed", "return removed"},
 		"the Namespace needn't go":           {"time.cube", "return !c.Space.Leaving && comes(c, e)", "return comes(c, e)"},
-		"a good run comes, so it's gone":     {"time.cube", "return ComesOrGoes[Since[Cluster, Event, after](H, from)](t, fair(t), ends(t))", "return ComesOrGoes[Since[Cluster, Event, after](H, from)](t, fair(t), fair(t))"},
-		"it's deleted in one step":           {"time.cube", "\t\t\treturn 4 // it", "\t\t\treturn 1 // it"},
-		"it goes in no step":                 {"time.cube", "\tif c.Space.Leaving {\n\t\treturn 3\n\t}\n", ""},
-		"it's settled while it goes":         {"time.cube", "\t\treturn 3\n", "\t\treturn 0\n"},
-		"the finalizer is no step":           {"time.cube", "\treturn 2 // so", "\treturn 1 // so"},
+		"it's deleted in one step":           {"model.cube", "\t\t\treturn 5 // it", "\t\t\treturn 1 // it"},
+		"it goes in no step":                 {"model.cube", "\tif c.Space.Leaving {\n\t\treturn 4\n\t}\n", ""},
+		"it's settled while it goes":         {"model.cube", "\t\treturn 4\n", "\t\treturn 0\n"},
+		"the finalizer is no step":           {"model.cube", "\t\treturn 3 // the", "\t\treturn 1 // the"},
+		"a request may change it for fun":    {"model.cube", "return near(steps(c), steps(apply(c, w)), same(c, apply(c, w)))", "return steps(apply(c, w)) <= steps(c)"},
+		"a version is used twice":            {"model.cube", "t.ResourceVersion != run.Now.Tenant.Version || ", "true || "},
+		"a run that ends is a start":         {"time.cube", "isDue, isBusy, isStart, isStop,", "isDue, isBusy, isStop, isStart,"},
+		"it writes the Tenant in every run":  {"controller.cube", "if controllerutil.AddFinalizer(&tenant, finalizer) {", "if controllerutil.AddFinalizer(&tenant, finalizer) || true {"},
 		"Reconcile promises too much":        {"controller.cube", "kept(run.Now, Ends(run.Good,", "kept(run.Now, Ends(true,"},
 		"it doesn't look at Namespaces":      {"controller.cube", "\t\tWatches(&corev1.Namespace{}, &handler.EnqueueRequestForObject{}).\n", ""},
 		"it looks at others":                 {"controller.cube", "Watches(&corev1.Namespace{},", "Watches(&corev1.Pod{},"},

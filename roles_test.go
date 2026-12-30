@@ -28,7 +28,7 @@ func TestRoles(t *testing.T) {
 		{"only makes the role", file, makeBinding, "	return ctrl.Result{}, nil\n", ends},
 		{"only deletes the role", file, one, "", "client.Writer.Update requires"},
 		{"stops if there's no binding", file, one, strings.Replace(one, " && !apierrors.IsNotFound(err)", "", 1), ends},
-		{"Create for the binding", file, makeBinding, "	return ctrl.Result{}, r.Create(ctx, binding)\n", ends},
+		{"Create for the binding", file, makeBinding, "	return ctrl.Result{}, r.Create(ctx, binding)\n", "client.Writer.Create requires"},
 		{"one with another name", file, "&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: name}}", "&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: req.Name}}", "can't prove"},
 		{"without the namespace", file, `		role.Labels = map[string]string{"website-namespace": req.Namespace, "website": req.Name}`, `		role.Labels = map[string]string{"website": req.Name}`, "can't prove"},
 	})
