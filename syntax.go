@@ -280,10 +280,11 @@ type Decl struct {
 
 	Fields []Field // of a bundle or a value, see bundle.go
 
-	toks  []tok // of its file, which First and the like are about
-	Std   bool  // it's from std, see std.go
-	Alias bool  // trusted type A = B
-	Whole bool  // a trusted struct that has no other fields
+	toks    []tok    // of its file, which First and the like are about
+	Std     bool     // it's from std, see std.go
+	Alias   bool     // trusted type A = B
+	Whole   bool     // a trusted struct that has no other fields
+	Missing []string // and which others it has, if Go knows
 
 	Stop     int  // one past the end of an interface, where Last is only about its name
 	Template bool // it's a trusted type with parameters, or a method of one, see templates.go

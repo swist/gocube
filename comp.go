@@ -336,6 +336,60 @@ func (c Ctx) logic(e *Call) (Term, Value) {
 	return TPrim{Op: "logic", Args: []Term{goal}}, VPath{vBool, v, VLit{true}}
 }
 
+// sameByLogic checks SameByLogic(x, y), a path between two values that the prover can show to be equal.
+//
+// ByLogic gives a path in bool, from x == y to true. This is a path in the type of x. It's only right
+// for types where == in a contract is the same as Path, and each value is an island of its own.
+// See sameParts.
+func (c Ctx) sameByLogic(e *Call) (Term, Value) {
+	if len(e.Args) != 2 {
+		fail(e.Pos(), "SameByLogic needs two values")
+	}
+	x, ty := c.infer(e.Args[0])
+	y := c.check(e.Args[1], ty)
+	xv, yv := eval(c.Env, x), eval(c.Env, y)
+	goal := c.sameParts(e.Pos(), ty, xv, yv)
+	c.mustProve(e.Pos(), "that these are the same", goal)
+	return TPrim{Op: "arith", Args: []Term{x, y}}, VPath{ty, xv, yv}
+}
+
+// sameParts says that x and y are equal. What is the same by computing needs no prover.
+func (c Ctx) sameParts(at token.Pos, ty, x, y Value) Value {
+	if equal(c.level(), x, y) {
+		return VLit{true}
+	}
+	// What the prover can't compare is looked at in both cases of a condition. Often it's the same in
+	// each.
+	if !decidable(ty) {
+		if v, ok := x.(VIf); ok {
+			return choose(v.Cond, func() Value { return c.sameParts(at, ty, v.Then, y) }, func() Value { return c.sameParts(at, ty, v.Else, y) })
+		}
+		if v, ok := y.(VIf); ok {
+			return choose(v.Cond, func() Value { return c.sameParts(at, ty, x, v.Then) }, func() Value { return c.sameParts(at, ty, x, v.Else) })
+		}
+	}
+	if d, ok := ty.(VData); ok && d.D.Struct && !d.D.Partial && d.D.Mutex == "" && len(d.D.Guards) == 0 {
+		var all []Value
+		for i, f := range d.D.Cons[0].Fields {
+			all = append(all, c.sameParts(at, eval(d.Args, f), structField(d.D, d.Args, i, x), structField(d.D, d.Args, i, y)))
+		}
+		return both(all...)
+	}
+	if d, ok := ty.(VData); ok && d.D.Partial {
+		fail(at, "the prover can't compare these, because %s", d.D.others())
+	}
+	if !decidable(ty) {
+		fail(at, "these aren't the same by computing, and the prover can't compare values of type %s\n    left   %s\n    right  %s", c.show(ty), c.show(x), c.show(y))
+	}
+	return eval(c.Env, c.fieldwise(ty, c.quote(x), c.quote(y)))
+}
+
+// decidable reports whether == in a contract is Path for this type, which the prover knows how to use.
+func decidable(ty Value) bool {
+	t, ok := ty.(VPrim)
+	return ok && (isNum(t) || t.Op == "bool" || t.Op == "string" || t.Op == "map" && decidable(t.Args[1]))
+}
+
 // byLogicToo gives the proof of want if t is a ByLogic about another bool that is always the same as the
 // one in want. That can be the case for two ways to write the same ifs: if a { if b ... } or if b { if a ... }.
 func (c Ctx) byLogicToo(t Term, got, want Value) Term {

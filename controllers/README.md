@@ -19,6 +19,8 @@ gocube build ./website ./hosts ./rollout ./bucket ./roles ./tenant
 
 What they have in common is in [`kube`](kube): the queue, the runs, and the proof that they get there ([lesson 36](../LESSON-36.md)). To write one of your own, see [how to prove a controller correct, and live](PROVING.md).
 
+[`sites`](sites) is a conversion webhook that loses nothing ([lesson 39](../LESSON-39.md)).
+
 This is a module of its own, so that gocube itself needs nothing from Kubernetes.
 
 ```sh

@@ -346,6 +346,7 @@ func (ck *Checker) trust(d *Decl) {
 	if d.Sort == "struct" {
 		ck.structure(d)
 		ck.Globals[d.Name].Data.Partial = !d.Whole
+		ck.Globals[d.Name].Data.Missing = d.Missing
 		return
 	}
 	c := ck.newCtx(d)

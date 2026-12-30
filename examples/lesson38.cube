@@ -1,0 +1,119 @@
+//go:build ignore
+
+package main
+
+import (
+	"fmt"
+	"maps"
+)
+
+// ---- Annotations. None at all is nil, and never an empty map.
+
+pure func Without(notes map[string]string, key string) map[string]string {
+	rest := maps.Clone(notes)
+	delete(rest, key)
+	if len(rest) == 0 {
+		return nil
+	}
+	return rest
+}
+
+pure func With(notes map[string]string, key, value string) map[string]string ensures len(result) > 0 {
+	if notes == nil {
+		return map[string]string{key: value}
+	}
+	more := maps.Clone(notes)
+	more[key] = value
+	return more
+}
+
+// ---- 1. V4 has a Zone. V3 has no field for it, so it goes in an annotation.
+
+pure type V3 struct {
+	Replicas    int
+	Annotations map[string]string
+} requires (Annotations == nil || len(Annotations) > 0) &&
+	every(Annotations, func(key, value string) bool { return key != "zone" || value != "" })
+
+pure type V4 struct {
+	Replicas    int
+	Zone        string
+	Annotations map[string]string
+} requires (Annotations == nil || len(Annotations) > 0) &&
+	every(Annotations, func(key, value string) bool { return key != "zone" })
+
+pure func V3ToV4(old V3) V4 {
+	return V4{old.Replicas, old.Annotations["zone"], Without(old.Annotations, "zone")}
+}
+
+pure func V4ToV3(new V4) V3 {
+	if new.Zone == "" {
+		return V3{new.Replicas, new.Annotations}
+	}
+	return V3{new.Replicas, With(new.Annotations, "zone", new.Zone)}
+}
+
+proof V3Survives(old V3) V4ToV3(V3ToV4(old)) == old { return SameByLogic(V4ToV3(V3ToV4(old)), old) }
+proof V4Survives(new V4) V3ToV4(V4ToV3(new)) == new { return SameByLogic(V3ToV4(V4ToV3(new)), new) }
+
+proof V3IsV4() Path(any, V3, V4) {
+	return PathFromConversion(V3, V4, V3ToV4, V4ToV3, V3Survives, V4Survives)
+}
+
+pure func Upgrade(all []V3) []V4 {
+	return Transport(func(along Interval) any { return []V3IsV4()(along) }, 0, 1, all)
+}
+
+pure func Downgrade(all []V4) []V3 {
+	return Transport(func(along Interval) any { return []V3IsV4()(along) }, 1, 0, all)
+}
+
+// ---- 2. Old has nowhere to put a Zone. So the rest goes beside it.
+
+pure type Old struct {
+	Replicas int
+}
+
+pure type New struct {
+	Replicas int
+	Zone     string
+}
+
+pure type Pair[A, B any] struct {
+	First  A
+	Second B
+}
+
+pure func Split(new New) Pair[Old, string] { return Pair[Old, string]{Old{new.Replicas}, new.Zone} }
+pure func Merge(p Pair[Old, string]) New { return New{p.First.Replicas, p.Second} }
+
+proof Stay[A any](x A) Path(A, x, x) {
+	return func(along Interval) A { return x }
+}
+
+proof MergeSplit(new New) Merge(Split(new)) == new { return Stay(new) }
+proof SplitMerge(p Pair[Old, string]) Split(Merge(p)) == p { return Stay(p) }
+
+proof NewIsPair() Path(any, New, Pair[Old, string]) {
+	return PathFromConversion(New, Pair[Old, string], Split, Merge, MergeSplit, SplitMerge)
+}
+
+// Code that only knows Old.
+pure func Double(old Old) Old { return Old{old.Replicas * 2} }
+
+pure func DoubleFirst(p Pair[Old, string]) Pair[Old, string] {
+	return Pair[Old, string]{Double(p.First), p.Second}
+}
+
+pure func DoubleNew() func(New) New {
+	return Transport(func(along Interval) any { return func(NewIsPair()(along)) NewIsPair()(along) }, 1, 0, DoubleFirst)
+}
+
+proof ZoneStays(new New) DoubleNew()(new).Zone == new.Zone { return Stay(new.Zone) }
+
+func main() {
+	all := []V4{{2, "eu", nil}, {1, "", map[string]string{"team": "a"}}}
+	fmt.Println(Downgrade(all))
+	fmt.Println(Upgrade(Downgrade(all)))
+	fmt.Println(DoubleNew()(New{3, "eu"}))
+}

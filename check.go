@@ -50,7 +50,7 @@ type Global struct {
 
 // builtin names can be shadowed by a parameter, but not by a declaration.
 var builtin = map[string]bool{
-	"any": true, "Interval": true, "Path": true, "Transport": true, "CloseBox": true, "When": true, "PathFromConversion": true, "ByArithmetic": true, "ByLogic": true,
+	"any": true, "Interval": true, "Path": true, "Transport": true, "CloseBox": true, "When": true, "PathFromConversion": true, "ByArithmetic": true, "ByLogic": true, "SameByLogic": true,
 	"int": true, "bool": true, "string": true, "byte": true, "error": true, "append": true, "copy": true, "cap": true, "make": true, "panic": true,
 	"true": true, "false": true, "nil": true, "len": true, "Build": true, "delete": true, "close": true,
 	"uint": true, "int8": true, "int16": true, "int32": true, "uint8": true, "uint16": true, "uint32": true, "int64": true, "uint64": true,
@@ -66,30 +66,31 @@ type Checker struct {
 	Dir            string            // where the go command has to run
 	Files          *token.FileSet
 	Bundles        map[string]*Bundle
-	Build          bool                    // Build is used in code that is kept
-	Missing        map[token.Pos]string    // type arguments that were left out, see infer.go
-	Boxes          map[*Ident]*boxVar      // variables that may need a box, see box.go
-	PointerMethods map[string]bool         // the names of all methods that want a pointer
-	Given          map[token.Pos]token.Pos // where a slice in a variable went to a struct, by declaration
-	Impure         token.Pos               // where a func that isn't pure, but could look like it, was put away
-	PureCall       token.Pos               // where a pure func or a contract calls a func in a field
-	InBrackets     map[string]bool         // types of parameters in [ ]
-	Deep           map[string]bool         // fields with slices of which something writes to the inner ones
-	LooksAt        map[param]bool          // see looksAt
-	Viewed         map[Expr]bool           // where a view is made, which gives nobody a value
-	Taken          map[string]bool         // names that other files of the package declare
-	Sync           bool                    // sync.WaitGroup is used
-	In             token.Pos               // the func whose body is checked
-	Copied         int                     // how many variables were copied for its calls, which grows with the cases
-	Cells          int                     // to number the memory that funcs hold
-	Axioms         []Fact                  // what is trusted about variables, see trusted.go
-	Grows          map[string]bool         // the names of fields that are appended to, or that hold a map that is written to
-	Replaced       map[string]bool         // the names of fields that are assigned to
-	Touched        map[string]bool         // and of those where a part is, or that something points to
-	Answers        map[asked][]Fact        // what was proved or not before
-	Logs           map[string]*funcLog     // who waits for what, see hangs.go
-	Enders         map[string]bool         // the trusted types whose values may end, see cancel.go
-	Bodies         []func()                // the bodies of checked funcs, which may use each other
+	Build          bool                         // Build is used in code that is kept
+	Missing        map[token.Pos]string         // type arguments that were left out, see infer.go
+	Boxes          map[*Ident]*boxVar           // variables that may need a box, see box.go
+	PointerMethods map[string]bool              // the names of all methods that want a pointer
+	Given          map[token.Pos]token.Pos      // where a slice in a variable went to a struct, by declaration
+	Impure         token.Pos                    // where a func that isn't pure, but could look like it, was put away
+	PureCall       token.Pos                    // where a pure func or a contract calls a func in a field
+	InBrackets     map[string]bool              // types of parameters in [ ]
+	Deep           map[string]bool              // fields with slices of which something writes to the inner ones
+	LooksAt        map[param]bool               // see looksAt
+	Viewed         map[Expr]bool                // where a view is made, which gives nobody a value
+	Taken          map[string]bool              // names that other files of the package declare
+	Sync           bool                         // sync.WaitGroup is used
+	In             token.Pos                    // the func whose body is checked
+	Copied         int                          // how many variables were copied for its calls, which grows with the cases
+	Cells          int                          // to number the memory that funcs hold
+	Axioms         []Fact                       // what is trusted about variables, see trusted.go
+	Grows          map[string]bool              // the names of fields that are appended to, or that hold a map that is written to
+	Replaced       map[string]bool              // the names of fields that are assigned to
+	Touched        map[string]bool              // and of those where a part is, or that something points to
+	Answers        map[asked][]Fact             // what was proved or not before
+	Logs           map[string]*funcLog          // who waits for what, see hangs.go
+	Enders         map[string]bool              // the trusted types whose values may end, see cancel.go
+	Conversions    map[token.Pos]conversionText // each Transport in code that is kept, see convert.go
+	Bodies         []func()                     // the bodies of checked funcs, which may use each other
 	Consts         map[string]*constDecl
 
 	// For interfaces, see interfaces.go.
@@ -549,7 +550,10 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 			c.leaks(e, c.Env[i], c.Locals[i].Type)
 			return TVar{len(c.Locals) - 1 - i}, c.Locals[i].Type
 		}
-		if c.Pure && (e.Name == "any" || e.Name == "Interval" || e.Name == "Path" || e.Name == "Transport" || e.Name == "CloseBox" || e.Name == "ByArithmetic" || e.Name == "ByLogic" || e.Name == "PathFromConversion") {
+		if c.Pure && (e.Name == "any" || e.Name == "Interval" || e.Name == "Path" || e.Name == "Transport" || e.Name == "CloseBox" || e.Name == "ByArithmetic" || e.Name == "ByLogic" || e.Name == "SameByLogic" || e.Name == "PathFromConversion") {
+			if c.Owner && !c.Spec {
+				fail(e.At, "%s can't be used here. If it's for Transport, put that in a pure func, and call that", e.Name)
+			}
 			fail(e.At, "%s can't be used like this in a pure func, only in a proof", e.Name)
 		}
 		if g := c.Globals[e.Name]; g != nil {
@@ -748,7 +752,10 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 			av := eval(c.Env, a)
 			return TPath{a, c.check(e.Args[1], av), c.check(e.Args[2], av)}, VUniv{Level: l}
 		}
-		if id, ok := e.Fn.(*Ident); ok && id.Name == "Transport" && c.lookup("Transport") < 0 && !c.Pure {
+		if id, ok := e.Fn.(*Ident); ok && id.Name == "Transport" && c.lookup("Transport") < 0 && c.Pure {
+			return c.transportKept(e, id)
+		}
+		if id, ok := e.Fn.(*Ident); ok && id.Name == "Transport" && c.lookup("Transport") < 0 {
 			if len(e.Args) != 4 {
 				fail(id.At, "Transport needs four arguments: Transport(line of types, from, to, value)")
 			}
@@ -770,6 +777,8 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 				return c.arith(e)
 			case "ByLogic":
 				return c.logic(e)
+			case "SameByLogic":
+				return c.sameByLogic(e)
 			case "PathFromConversion":
 				return c.conversion(e)
 			}
@@ -789,7 +798,7 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 		var head Expr = e
 		for call, ok := head.(*Call); ok; call, ok = head.(*Call) {
 			if id, ok := call.Fn.(*Ident); ok && call != e && c.lookup(id.Name) < 0 &&
-				(id.Name == "Path" || id.Name == "Transport" || id.Name == "CloseBox" || id.Name == "ByArithmetic" || id.Name == "ByLogic" || id.Name == "PathFromConversion" || id.Name == "len") {
+				(id.Name == "Path" || id.Name == "Transport" || id.Name == "CloseBox" || id.Name == "ByArithmetic" || id.Name == "ByLogic" || id.Name == "SameByLogic" || id.Name == "PathFromConversion" || id.Name == "len") {
 				break // these are complete on their own
 			}
 			if id, ok := call.Fn.(*Ident); ok && call != e && c.Spec && !call.Bracket && c.lookup(id.Name) < 0 && c.Globals[id.Name] == nil &&
@@ -1052,6 +1061,9 @@ func (c Ctx) special(e *Call) (Term, Value, bool) {
 		}
 	}
 	if t, ty := c.specCall(e); t != nil {
+		return t, ty, true
+	}
+	if t, ty := c.cloneCall(e); t != nil {
 		return t, ty, true
 	}
 	if s, ok := e.Fn.(*Slice); ok && len(e.Args) == 1 { // []byte(s), which copies them

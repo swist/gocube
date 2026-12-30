@@ -96,6 +96,9 @@ They assume that you know Go and have seen a little Lean. Many end with an exerc
 32. [Waiting until it's gone](LESSON-32.md)
 33. [Liveness once, for every controller](LESSON-33.md)
 36. [One proof for many packages](LESSON-36.md)
+37. [Conversions that Go can run](LESSON-37.md)
+38. [Upgrades that add a field](LESSON-38.md)
+39. [A conversion webhook](LESSON-39.md)
 
 To prove something about your own Kubernetes controller, start with [this page](controllers/PROVING.md).
 

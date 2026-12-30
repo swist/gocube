@@ -1,0 +1,167 @@
+//go:build ignore
+
+// V4 has a field that V3 has no room for. So a V4 doesn't survive the trip, and gocube says so.
+
+package main
+
+import "fmt"
+
+proof Stay[A any](x A) Path(A, x, x) {
+	return func(along Interval) A { return x }
+}
+
+// JoinTypes goes along one path between types, and then along another.
+proof JoinTypes[A, B, C any](aToB Path(any, A, B), bToC Path(any, B, C)) Path(any, A, C) {
+	return func(along Interval) any {
+		return CloseBox(any, 0, 1, aToB(along),
+			When(along == 0, func(up Interval) any { return A }),
+			When(along == 1, func(up Interval) any { return bToC(up) }))
+	}
+}
+
+// ---- Three versions of the same settings
+
+data RunState {
+	Running()
+	Paused()
+}
+
+pure type V1 struct {
+	Paused   bool
+	Replicas int
+}
+
+pure type V2 struct {
+	Replicas int
+	State    RunState
+}
+
+pure type V3 struct {
+	Extra int // replicas above the first one
+	State RunState
+}
+
+// ---- What you write: there, back, and a proof for each round trip
+
+pure func V1ToV2(old V1) V2 {
+	if old.Paused {
+		return V2{Replicas: old.Replicas, State: Paused()}
+	}
+	return V2{Replicas: old.Replicas, State: Running()}
+}
+
+pure func V2ToV1(new V2) V1 {
+	switch new.State {
+	case Running():
+		return V1{Paused: false, Replicas: new.Replicas}
+	case Paused():
+		return V1{Paused: true, Replicas: new.Replicas}
+	}
+}
+
+pure func V2ToV3(old V2) V3 { return V3{Extra: old.Replicas - 1, State: old.State} }
+pure func V3ToV2(new V3) V2 { return V2{Replicas: new.Extra + 1, State: new.State} }
+
+// One field at a time, so that if and switch have a variable to look at.
+proof V1Fields(paused bool, n int) V2ToV1(V1ToV2(V1{paused, n})) == V1{paused, n} {
+	if paused {
+		return Stay(V1{true, n})
+	}
+	return Stay(V1{false, n})
+}
+
+proof V2Fields(n int, state RunState) V1ToV2(V2ToV1(V2{n, state})) == V2{n, state} {
+	switch state {
+	case Running():
+		return Stay(V2{n, Running()})
+	case Paused():
+		return Stay(V2{n, Paused()})
+	}
+}
+
+proof V1Survives(old V1) V2ToV1(V1ToV2(old)) == old { return V1Fields(old.Paused, old.Replicas) }
+proof V2Survives(new V2) V1ToV2(V2ToV1(new)) == new { return V2Fields(new.Replicas, new.State) }
+
+proof V2SurvivesV3(old V2) V3ToV2(V2ToV3(old)) == old { return Stay(old) }
+proof V3Survives(new V3) V2ToV3(V3ToV2(new)) == new { return Stay(new) }
+
+proof V1IsV2() Path(any, V1, V2) {
+	return PathFromConversion(V1, V2, V1ToV2, V2ToV1, V1Survives, V2Survives)
+}
+
+proof V2IsV3() Path(any, V2, V3) {
+	return PathFromConversion(V2, V3, V2ToV3, V3ToV2, V2SurvivesV3, V3Survives)
+}
+
+proof V1IsV3() Path(any, V1, V3) {
+	return JoinTypes(V1IsV2(), V2IsV3())
+}
+
+// ---- What you get
+
+pure func Upgrade(all []V1) []V3 {
+	return Transport(func(along Interval) any { return []V1IsV3()(along) }, 0, 1, all)
+}
+
+pure func Downgrade(all []V3) []V1 {
+	return Transport(func(along Interval) any { return []V1IsV3()(along) }, 1, 0, all)
+}
+
+// Code that only knows V1, used on V3.
+pure func TogglePause(s V1) V1 { return V1{Paused: !s.Paused, Replicas: s.Replicas} }
+
+pure func TogglePauseV3() func(V3) V3 {
+	return Transport(func(along Interval) any { return func(V1IsV3()(along)) V1IsV3()(along) }, 0, 1, TogglePause)
+}
+
+// ---- And the proofs come along
+
+// Nothing is lost, along any path. This is proved once.
+proof ThereAndBack[A, B any](aToB Path(any, A, B), a A) a == Transport(
+	func(i Interval) any { return aToB(i) }, 1, 0, Transport(func(i Interval) any { return aToB(i) }, 0, 1, a)) {
+	return func(along Interval) A {
+		return Transport(func(i Interval) any { return aToB(i) }, along, 0,
+			Transport(func(i Interval) any { return aToB(i) }, 0, along, a))
+	}
+}
+
+proof ListIsList() Path(any, []V1, []V3) {
+	return func(along Interval) any { return []V1IsV3()(along) }
+}
+
+proof NothingLost(all []V1) all == Downgrade(Upgrade(all)) {
+	return ThereAndBack(ListIsList(), all)
+}
+
+// Toggling twice does nothing. Here it is for V1, field by field.
+proof ToggleFields(paused bool, n int) TogglePause(TogglePause(V1{paused, n})) == V1{paused, n} {
+	if paused {
+		return Stay(V1{true, n})
+	}
+	return Stay(V1{false, n})
+}
+
+proof ToggleTwice(s V1) TogglePause(TogglePause(s)) == s { return ToggleFields(s.Paused, s.Replicas) }
+
+// And here for V3. It doesn't look at a V3 at all.
+proof ToggleTwiceV3(s V3) TogglePauseV3()(TogglePauseV3()(s)) == s {
+	return Transport(func(along Interval) any {
+		return func(x V1IsV3()(along)) Path(V1IsV3()(along), Toggle(along)(Toggle(along)(x)), x)
+	}, 0, 1, ToggleTwice)(s)
+}
+
+proof Toggle(along Interval) func(x V1IsV3()(along)) V1IsV3()(along) {
+	return Transport(func(k Interval) any { return func(V1IsV3()(k)) V1IsV3()(k) }, 0, along, TogglePause)
+}
+
+pure type V4 struct {
+	Extra int
+	State RunState
+	Zone  string
+}
+
+pure func V3ToV4(old V3) V4 { return V4{Extra: old.Extra, State: old.State, Zone: ""} }
+pure func V4ToV3(new V4) V3 { return V3{Extra: new.Extra, State: new.State} }
+
+proof V3SurvivesV4(old V3) V4ToV3(V3ToV4(old)) == old { return Stay(old) }
+proof V4Survives(new V4) V3ToV4(V4ToV3(new)) == new { return Stay(new) }

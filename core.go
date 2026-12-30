@@ -192,6 +192,7 @@ type Data struct {
 	Names    []string // of its fields
 	Embedded []string // those that have the name of their type
 	Partial  bool     // it may have other fields too, see trust
+	Missing  []string // and some of their names
 	Requires []Term   // conditions on its type parameters and fields
 	Mutex    string   // the field that is a sync.Mutex, if there is one
 	RW       bool     // whether that is a sync.RWMutex
@@ -707,6 +708,18 @@ func coe(line, from, to, a Value) Value {
 			}
 			return VCon{C: con.C, Args: out, Params: apply(line, to).(VData).Args}
 		}
+		if movable(d.D) { // a struct is known by its fields, even if it isn't written out
+			out := make([]Value, len(d.D.Names))
+			for k, f := range d.D.Cons[0].Fields {
+				typ := VLam{"i", func(i Value) Value { return eval(apply(line, i).(VData).Args, f) }}
+				out[k] = coe(typ, from, to, structField(d.D, apply(line, from).(VData).Args, k, a))
+			}
+			return VCon{C: d.D.Cons[0], Args: out, Params: apply(line, to).(VData).Args}
+		}
+	}
+	if p, ok := whole.(VPrim); ok && p.Op == "[]" { // a slice is known by its length and its elements
+		elem := VLam{"i", func(i Value) Value { return apply(line, i).(VPrim).Args[0] }}
+		return prim("build", prim("len", a), VLam{"k", func(k Value) Value { return coe(elem, from, to, prim("at", a, k)) }})
 	}
 	if p, ok := whole.(VPrim); ok && len(p.Args) == 0 {
 		return a // int and bool are the same type all along the line

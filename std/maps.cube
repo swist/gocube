@@ -1,0 +1,6 @@
+package maps
+
+import "maps"
+
+// The checker knows that this is a new map with the same in it, see cloneCall.
+trusted pure func maps.Clone[K comparable, V any](m map[K]V) map[K]V

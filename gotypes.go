@@ -91,7 +91,7 @@ func goPackage(dir, path string) *types.Package {
 type goText struct {
 	name      func(path, name string) string // what a package is called
 	mentioned map[string]bool                // the fields that matter
-	whole     map[string]bool                // the structs that have all their fields
+	missing   map[string][]string            // for each struct, the fields that were left out
 }
 
 // typ writes a type, or reports that it can't.
@@ -376,18 +376,22 @@ func hasPointers(t types.Type, seen []types.Type) bool {
 func (g goText) structDecl(full string, u *types.Struct) string {
 	var fields, needs []string
 	small := isPlainKey(u) // then all of it matters, because it may be compared
-	g.whole[full] = small
+	var missing []string
+	defer func() { g.missing[full] = missing }()
 	for i := range u.NumFields() {
 		f := u.Field(i)
-		if !f.Exported() || !f.Embedded() && !small && !g.mentioned[f.Name()] { // nobody can tell that it's missing
+		if !f.Exported() || !f.Embedded() && !small && !g.mentioned[f.Name()] { // nobody can tell that it's missing, but see losesUnseen
+			missing = append(missing, f.Name())
 			continue
 		}
 		t, ok := g.typ(f.Type())
 		if !ok {
+			missing = append(missing, f.Name())
 			continue
 		}
 		if _, pointer := types.Unalias(f.Type()).(*types.Pointer); pointer {
 			if f.Embedded() {
+				missing = append(missing, f.Name())
 				continue
 			}
 			needs = append(needs, fmt.Sprintf("(%s == nil || frozen(%s))", f.Name(), f.Name()))
@@ -549,14 +553,14 @@ func dirOf(file *token.File) string {
 // fromGo gives the declarations for names, such as corev1.Pod, that nobody has declared.
 // paths says which package each name in front of the dot is.
 func fromGo(files *token.FileSet, dir string, paths map[string]string, names []string, mentioned map[string]bool, called func(path, name string) string) ([]*Decl, *parser) {
-	whole := map[string]bool{}
+	missing := map[string][]string{}
 	slices.Sort(names)
 	var text strings.Builder
 	text.WriteString("package p\n")
 	for _, n := range names {
 		pkg, name, _ := strings.Cut(n, ".")
 		if p := goPackage(dir, paths[pkg]); p != nil {
-			g := goText{called, mentioned, whole}
+			g := goText{called, mentioned, missing}
 			if s := g.decl(p, name); s != "" {
 				text.WriteString(s + "\n" + g.copies(p, name))
 			}
@@ -567,7 +571,8 @@ func fromGo(files *token.FileSet, dir string, paths map[string]string, names []s
 	f.SetLinesForContent(src)
 	decls, p := parseWith(f, src, map[string]*Con{}, nil)
 	for _, d := range decls {
-		d.Std, d.Whole = true, whole[d.Name]
+		left, known := missing[d.Name]
+		d.Std, d.Missing, d.Whole = true, left, known && len(left) == 0
 	}
 	return decls, p
 }
