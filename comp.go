@@ -336,6 +336,79 @@ func (c Ctx) logic(e *Call) (Term, Value) {
 	return TPrim{Op: "logic", Args: []Term{goal}}, VPath{vBool, v, VLit{true}}
 }
 
+// sameByLogic checks SameByLogic(x, y), a path between two values that the prover can show to be equal.
+//
+// ByLogic gives a path in bool, from x == y to true. This is a path in the type of x. It's only right
+// for types where == in a contract is the same as Path, and each value is an island of its own.
+// See sameParts.
+func (c Ctx) sameByLogic(e *Call) (Term, Value) {
+	if len(e.Args) != 2 {
+		fail(e.Pos(), "SameByLogic needs two values")
+	}
+	x, ty := c.infer(e.Args[0])
+	y := c.check(e.Args[1], ty)
+	xv, yv := eval(c.Env, x), eval(c.Env, y)
+	goal := c.sameParts(e.Pos(), ty, xv, yv)
+	for _, f := range onlyKeys(c.level(), goal, nil) {
+		c = c.assume(f, true)
+	}
+	c.mustProve(e.Pos(), "that these are the same", goal)
+	return TPrim{Op: "arith", Args: []Term{x, y}}, VPath{ty, xv, yv}
+}
+
+// sameParts says that x and y are equal. What is the same by computing needs no prover.
+func (c Ctx) sameParts(at token.Pos, ty, x, y Value) Value {
+	if equal(c.level(), x, y) {
+		return VLit{true}
+	}
+	if d, ok := ty.(VData); ok && d.D.Struct && !d.D.Partial && d.D.Mutex == "" && len(d.D.Guards) == 0 {
+		var all []Value
+		for i, f := range d.D.Cons[0].Fields {
+			all = append(all, c.sameParts(at, eval(d.Args, f), structField(d.D, d.Args, i, x), structField(d.D, d.Args, i, y)))
+		}
+		return both(all...)
+	}
+	if !decidable(ty) {
+		fail(at, "these aren't the same by computing, and the prover can't compare values of type %s\n    left   %s\n    right  %s", c.show(ty), c.show(x), c.show(y))
+	}
+	return eval(c.Env, c.fieldwise(ty, c.quote(x), c.quote(y)))
+}
+
+// decidable reports whether == in a contract is Path for this type, which the prover knows how to use.
+func decidable(ty Value) bool {
+	t, ok := ty.(VPrim)
+	return ok && (isNum(t) || t.Op == "bool" || t.Op == "string" || t.Op == "map" && decidable(t.Args[1]))
+}
+
+// onlyKeys adds, for each map m and key k that v looks up in it: if m has k and only one key, then
+// each key of m is k. The prover doesn't count keys itself.
+func onlyKeys(level int, v Value, known []Value) []Value {
+	switch v := v.(type) {
+	case VIf:
+		for _, x := range []Value{v.Cond, v.Then, v.Else} {
+			known = onlyKeys(level, x, known)
+		}
+	case VPrim:
+		for _, a := range v.Args {
+			known = onlyKeys(level, a, known)
+		}
+		if v.Op != "has" {
+			break
+		}
+		m, k, ty := v.Args[0], v.Args[1], v.Args[2]
+		is := func(j Value) Value { return VLam{"_", func(Value) Value { return sameKey(ty, j, k) }} }
+		all := prim("every", m, VLam{"j", is}, ty, VLit{true})
+		f := implies(both(v, prim("==", prim("len", m), VLit{int64(1)})), all)
+		for _, x := range known {
+			if equal(level, x, f) {
+				return known
+			}
+		}
+		known = append(known, f)
+	}
+	return known
+}
+
 // linear is a sum of unknown ints, each some number of times. Overflow is fine:
 // if a sum is zero modulo 2^64, it is modulo 2^32 too.
 type linear struct {

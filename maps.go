@@ -390,6 +390,35 @@ func (c Ctx) deleteCall(e *Call, next func(Ctx) Term) Term {
 	return c.newMap(place, prim("del", eval(c.Env, t), k, ty.(VPrim).Args[0]), next)
 }
 
+// isClone reports whether e is a call of maps.Clone.
+func isClone(e *Call) bool {
+	if e.Bracket || len(e.Args) != 1 {
+		return false
+	}
+	if id, ok := e.Fn.(*Ident); ok {
+		return id.Name == "maps.Clone"
+	}
+	sel, ok := e.Fn.(*Sel)
+	return ok && sel.Name == "Clone" && isIdent(sel.X, "maps")
+}
+
+// cloneCall handles maps.Clone(m). In the theory a map is a value, so a copy of m is m. That
+// nobody else has the copy is up to isNew. What is in the map isn't copied, so it can't be
+// something that has memory of its own.
+func (c Ctx) cloneCall(e *Call) (Term, Value) {
+	if g := c.Globals["maps.Clone"]; g == nil || g.Decl == nil || !g.Decl.Std || !isClone(e) || c.lookup("maps") >= 0 {
+		return nil, nil
+	}
+	m, ty := c.peek(e.Args[0])
+	if !isMap(ty) {
+		fail(e.Pos(), "maps.Clone needs a map, but this has type %s", c.show(ty))
+	}
+	if elem := ty.(VPrim).Args[1]; !decidable(elem) || isMap(elem) {
+		fail(e.Pos(), "maps.Clone only works here for maps of numbers, bools or strings, because the rest of what is in it isn't copied")
+	}
+	return m, ty
+}
+
 // mayWriteMap makes sure that nobody else sees the map at a place change.
 func (c Ctx) mayWriteMap(place Expr) {
 	switch p := place.(type) {

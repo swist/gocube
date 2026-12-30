@@ -480,6 +480,7 @@ var builtinDoc = map[string]string{
 	"When":               "**When(along == 0, func(up Interval) A { ... })**: a wall of a `CloseBox`, there where the condition holds.",
 	"PathFromConversion": "**PathFromConversion(A, B, there, back, thereAndBack, backAndThere)**: a path between two types that convert without loss. `Transport` along it runs the conversion.\n\nIn papers: `ua`, univalence.",
 	"whenIs":             "**whenIs(x, func(p *T) bool { return P })**: if there's a `*T` in the interface `x`, then `P` is true of it.",
+	"SameByLogic":        "**SameByLogic(x, y)**: a path between two values, if the prover can show that they're equal. For numbers, bools, strings, and structs and maps of those.\n\nIn Lean: `by grind`.",
 	"ByLogic":            "**ByLogic(goal, h1, h2)**: a path from the bool `goal` to `true`, if it follows from the others. Each of those is a path to `true` or `false`.\n\nIn Lean: `grind [h1, h2]`.",
 	"ByArithmetic":       "**ByArithmetic(a, b)**: a path between two ints that `+` and `-` make equal.\n\nIn Lean: `ring`.",
 	"Build":              "**Build[A](n, f)**: the slice of `f(0)` up to `f(n-1)`.",

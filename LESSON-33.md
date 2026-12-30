@@ -94,7 +94,7 @@ examples/newfield.cube:167:62: type mismatch
     want  Path(V4, V4{Extra: new.Extra, State: new.State, Zone: ""}, new)
 ```
 
-Real upgrades often look like this, and such a conversion isn't a path.
+Real upgrades often look like this. [Lesson 34](LESSON-34.md) gives the new field a place to go, and then it works.
 
 **A path that comes in as an argument.** Paths are erased, so when the program runs there's nothing to call:
 

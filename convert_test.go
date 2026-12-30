@@ -159,3 +159,76 @@ func TestNewFieldExample(t *testing.T) {
 		t.Errorf("want an error about Zone, got %v", err)
 	}
 }
+
+// TestNewFieldKept is about a new field that goes in an annotation. Without either of the
+// conditions, something is lost.
+func TestNewFieldKept(t *testing.T) {
+	b, err := os.ReadFile("examples/lesson34.cube")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(b)
+	_, out, err := process("lesson34", b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "return func(a New) New { return Merge(DoubleFirst(Split(a))) }"; !strings.Contains(string(out), want) {
+		t.Errorf("this isn't in the Go: %s", want)
+	}
+	for _, c := range []struct{ name, old, new, msg string }{
+		{"an empty zone in V3", `key != "zone" || value != ""`, `key == key || value != ""`, "the same"},
+		{"a zone in V4's annotations", `return key != "zone" })`, `return key != "zone" || value != "" })`, "the same"},
+		{"empty or nil", `requires (Annotations == nil || len(Annotations) > 0) &&
+	every(Annotations, func(key, value string) bool { return key != "zone" })`, `requires every(Annotations, func(key, value string) bool { return key != "zone" })`, "V3 requires"},
+		{"another key on the way back", `With(new.Annotations, "zone", new.Zone)`, `With(new.Annotations, "zones", new.Zone)`, "the same"},
+		{"the zone is forgotten", `With(new.Annotations, "zone", new.Zone)`, `new.Annotations`, "the same"},
+		{"empty stays empty", `return nil
+	}
+	return rest`, `return rest
+	}
+	return rest`, "V4 requires"},
+	} {
+		if !strings.Contains(src, c.old) {
+			t.Fatalf("%s: that isn't in the lesson", c.name)
+		}
+		if _, _, err := process(c.name, []byte(strings.Replace(src, c.old, c.new, 1))); err == nil {
+			t.Errorf("%s: accepted", c.name)
+		} else if !strings.Contains(err.Error(), c.msg) {
+			t.Errorf("%s: wrong error: %v", c.name, err)
+		}
+	}
+}
+
+func TestSameByLogic(t *testing.T) {
+	const head = "package p\nimport \"maps\"\npure type P struct { N int; M map[string]int }\n"
+	for name, src := range map[string]string{
+		"put in either order": `proof F(m map[int]int, h Path(bool, m == nil, false)) Path(map[int]int, Put(Put(m, 1, 1), 2, 2), Put(Put(m, 2, 2), 1, 1)) { return SameByLogic(Put(Put(m, 1, 1), 2, 2), Put(Put(m, 2, 2), 1, 1)) }
+pure func Put(m map[int]int, k, v int) map[int]int { if m == nil { return nil }; n := maps.Clone(m); n[k] = v; return n }`,
+		"fields":            `proof F(b bool, p P) Path(P, Swap(Swap(p, b), b), p) { return SameByLogic(Swap(Swap(p, b), b), p) }
+pure func Swap(p P, b bool) P { if b { return P{-p.N, p.M} }; return P{p.N, p.M} }`,
+		"a copy is a copy":  `checked func F(m map[int]int) requires m != nil && reads(m) { n := maps.Clone(m); n[1] = 5; assert n[1] == 5 && n[2] == m[2] }`,
+		"the first is safe": `checked func F() { m := map[int]int{1: 1}; n := maps.Clone(m); n[1] = 2; assert m[1] == 1 && n[1] == 2 }`,
+	} {
+		if _, _, err := process(name, []byte(head+src)); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for name, c := range map[string][2]string{
+		"not the same":     {`proof F(m, n int) Path(int, m, n) { return SameByLogic(m, n) }`, "the same"},
+		"nil and empty":    {`proof F() Path(map[int]int, nil, map[int]int{}) { return SameByLogic(E(), map[int]int{}) }
+pure func E() map[int]int { return nil }`, "the same"},
+		"one key, not all": {`proof F(m map[int]int) Path(map[int]int, G(m), m) { return SameByLogic(G(m), m) }
+pure func G(m map[int]int) map[int]int { if _, ok := m[1]; ok && len(m) == 2 { return map[int]int{1: m[1]} }; return m }`, "the same"},
+		"funcs":            {`proof F(f, g func(int) int) Path(func(int) int, f, g) { return SameByLogic(f, g) }`, "can't compare"},
+		"types":            {`proof F[A any](x, y A) Path(A, x, y) { return SameByLogic(x, y) }`, "can't compare"},
+		"in pure":          {`pure func F(x int) int { return SameByLogic(x, x) }`, "only in a proof"},
+		"slices inside":    {`checked func F(m map[int][]int) requires m != nil && reads(m) { n := maps.Clone(m) }`, "isn't copied"},
+		"nil copy":         {`checked func F() { var m map[int]int; n := maps.Clone(m); n[1] = 1 }`, "nil"},
+	} {
+		if _, _, err := process(name, []byte(head+c[0])); err == nil {
+			t.Errorf("%s: accepted", name)
+		} else if !strings.Contains(err.Error(), c[1]) {
+			t.Errorf("%s: wrong error: %v", name, err)
+		}
+	}
+}

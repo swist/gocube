@@ -510,6 +510,9 @@ func isNew(e Expr) bool {
 	case *Ident:
 		return e.Name == "nil"
 	case *Call:
+		if isClone(e) {
+			return true
+		}
 		if _, ok := e.Fn.(*Slice); ok && !e.Bracket { // []byte(s), which copies a string
 			return true
 		}

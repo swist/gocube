@@ -50,7 +50,7 @@ type Global struct {
 
 // builtin names can be shadowed by a parameter, but not by a declaration.
 var builtin = map[string]bool{
-	"any": true, "Interval": true, "Path": true, "Transport": true, "CloseBox": true, "When": true, "PathFromConversion": true, "ByArithmetic": true, "ByLogic": true,
+	"any": true, "Interval": true, "Path": true, "Transport": true, "CloseBox": true, "When": true, "PathFromConversion": true, "ByArithmetic": true, "ByLogic": true, "SameByLogic": true,
 	"int": true, "bool": true, "string": true, "byte": true, "error": true, "append": true, "copy": true, "cap": true, "make": true, "panic": true,
 	"true": true, "false": true, "nil": true, "len": true, "Build": true, "delete": true, "close": true,
 	"uint": true, "int8": true, "int16": true, "int32": true, "uint8": true, "uint16": true, "uint32": true, "int64": true, "uint64": true,
@@ -545,7 +545,7 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 			c.leaks(e, c.Env[i], c.Locals[i].Type)
 			return TVar{len(c.Locals) - 1 - i}, c.Locals[i].Type
 		}
-		if c.Pure && (e.Name == "any" || e.Name == "Interval" || e.Name == "Path" || e.Name == "Transport" || e.Name == "CloseBox" || e.Name == "ByArithmetic" || e.Name == "ByLogic" || e.Name == "PathFromConversion") {
+		if c.Pure && (e.Name == "any" || e.Name == "Interval" || e.Name == "Path" || e.Name == "Transport" || e.Name == "CloseBox" || e.Name == "ByArithmetic" || e.Name == "ByLogic" || e.Name == "SameByLogic" || e.Name == "PathFromConversion") {
 			if c.Owner && !c.Spec {
 				fail(e.At, "%s can't be used here. If it's for Transport, put that in a pure func, and call that", e.Name)
 			}
@@ -775,6 +775,8 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 				return c.arith(e)
 			case "ByLogic":
 				return c.logic(e)
+			case "SameByLogic":
+				return c.sameByLogic(e)
 			case "PathFromConversion":
 				return c.conversion(e)
 			}
@@ -794,7 +796,7 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 		var head Expr = e
 		for call, ok := head.(*Call); ok; call, ok = head.(*Call) {
 			if id, ok := call.Fn.(*Ident); ok && call != e && c.lookup(id.Name) < 0 &&
-				(id.Name == "Path" || id.Name == "Transport" || id.Name == "CloseBox" || id.Name == "ByArithmetic" || id.Name == "ByLogic" || id.Name == "PathFromConversion" || id.Name == "len") {
+				(id.Name == "Path" || id.Name == "Transport" || id.Name == "CloseBox" || id.Name == "ByArithmetic" || id.Name == "ByLogic" || id.Name == "SameByLogic" || id.Name == "PathFromConversion" || id.Name == "len") {
 				break // these are complete on their own
 			}
 			if id, ok := call.Fn.(*Ident); ok && call != e && c.Spec && !call.Bracket && c.lookup(id.Name) < 0 && c.Globals[id.Name] == nil &&
@@ -1057,6 +1059,9 @@ func (c Ctx) special(e *Call) (Term, Value, bool) {
 		}
 	}
 	if t, ty := c.specCall(e); t != nil {
+		return t, ty, true
+	}
+	if t, ty := c.cloneCall(e); t != nil {
 		return t, ty, true
 	}
 	if s, ok := e.Fn.(*Slice); ok && len(e.Args) == 1 { // []byte(s), which copies them
