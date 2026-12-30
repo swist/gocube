@@ -95,7 +95,7 @@ var twoWays = []struct {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, r.Update(ctx, &deploy)
-`, true, false},
+`, false, false},
 	{"scales up only", `	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: req.Name, Namespace: req.Namespace}}
 	d.Spec.Replicas = &replicas
 	d.Spec.Template.Spec.Containers = containers
@@ -261,6 +261,28 @@ var twoWays = []struct {
 	}
 	_ = r.Update(ctx, &deploy)
 	return ctrl.Result{}, nil
+`, false, false},
+	{"comes back in a second", `	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: req.Name, Namespace: req.Namespace}}
+	d.Spec.Replicas = &replicas
+	d.Spec.Template.Spec.Containers = containers
+	if err := ctrl.SetControllerReference(&site, d, r.Scheme); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.Create(ctx, d); err != nil {
+		var deploy appsv1.Deployment
+		if err := r.Get(ctx, req.NamespacedName, &deploy); err != nil {
+			return ctrl.Result{RequeueAfter: 1000000000}, nil
+		}
+		deploy.Spec.Replicas = &replicas
+		deploy.Spec.Template.Spec.Containers = containers
+		if err := ctrl.SetControllerReference(&site, &deploy, r.Scheme); err != nil {
+			return ctrl.Result{RequeueAfter: 1000000000}, nil
+		}
+		if err := r.Update(ctx, &deploy); err != nil {
+			return ctrl.Result{RequeueAfter: 1000000000}, nil
+		}
+	}
+	return ctrl.Result{}, nil
 `, true, false},
 	{"creates after any error", `	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: req.Name, Namespace: req.Namespace}}
 	d.Spec.Replicas = &replicas
@@ -297,7 +319,7 @@ var twoWays = []struct {
 	deploy.Spec.Replicas = &replicas
 	deploy.Spec.Template.Spec.Containers = containers
 	return ctrl.Result{}, r.Update(ctx, &deploy)
-`, true, false},
+`, false, false},
 	{"creates first", `	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: req.Name, Namespace: req.Namespace}}
 	d.Spec.Replicas = &replicas
 	d.Spec.Template.Spec.Containers = containers
@@ -431,19 +453,32 @@ func TestWebsiteMistakes(t *testing.T) {
 	needsKubernetes(t)
 	gocube := buildGocube(t)
 	for name, c := range map[string]struct{ file, from, to string }{
-		"Update does nothing":          {"model.cube", "return Server{Site: s.Site, There: true, Deploy: d, Version: version}\n	case Delete", "return s\n	case Delete"},
-		"Create does nothing":          {"model.cube", "return Server{Site: s.Site, There: true, Deploy: d, Version: version}\n	case Update", "return s\n	case Update"},
-		"Update ignores the version":   {"model.cube", `!s.There || seen != "" && seen != s.Version`, `!s.There || seen == "" || seen != ""`},
-		"a good run may read old ones": {"model.cube", "return now.There && viewDeploy(d) == now.Deploy && d.ResourceVersion == now.Version", "return now.There"},
-		"Get may fail in a good run":   {"model.cube", "return !run.Good || err == nil })", "return true })"},
-		"Update isn't checked":         {"model.cube", "		return !matches(s) || matches(apply(s, w)) // no", "		return true // no"},
-		"a good run can end anywhere":  {"model.cube", "		return matches(s) // a good", "		return true // a good"},
-		"others may go on":             {"model.cube", "	case Others(s2):\n		return false\n	}\n}\n\n// ---- One", "	case Others(s2):\n		return true\n	}\n}\n\n// ---- One"},
-		"a crash is a good run":        {"model.cube", "	case Nothing():\n		return false", "	case Nothing():\n		return true"},
-		"it also has to do more":       {"model.cube", "return s.There && s.Deploy.Scaled", "return s.There && s.Version == \"1\" && s.Deploy.Scaled"},
-		"right after the good run":     {"time.cube", "		From:  Next(t),", "		From:  t,"},
-		"without the contract":         {"time.cube", "	does func(wait Time) kept(H.At(Later(wait, from)), H.What(Later(wait, from))) == true,", "	does func(wait Time) isCalm(H.What(Later(wait, from))) == true,"},
-		"Reconcile promises too much":  {"controller.cube", "ensures !run.Good || ", "ensures "},
+		"Update does nothing":                      {"model.cube", "There: true, Deploy: d, Version: version, Due: c.Due || c.Deploy.Owned || d.Owned", "There: true, Deploy: c.Deploy, Version: version, Due: c.Due || c.Deploy.Owned || d.Owned"},
+		"Create does nothing":                      {"model.cube", "There: true, Deploy: d, Version: version, Due: c.Due || d.Owned", "There: false, Deploy: d, Version: version, Due: c.Due || d.Owned"},
+		"Update ignores the version":               {"model.cube", "c.There && (seen == \"\" || seen == c.Version)", "c.There && seen == \"\""},
+		"a good run may read old ones":             {"model.cube", "return now.There && viewDeploy(d, now.Site.UID) == now.Deploy && d.ResourceVersion == now.Version", "return now.There"},
+		"Get may fail in a good run":               {"model.cube", "return !run.Good || err == nil || !run.Now.Site.Wanted })", "return true })"},
+		"requests aren't checked":                  {"model.cube", "		return !settled(c) || settled(apply(c, w)) // no", "		return true // no"},
+		"a good run can end anywhere":              {"model.cube", "		return !good || settled(c) // a good", "		return true // a good"},
+		"a run can stop anywhere":                  {"model.cube", "		return again || c.Due || settled(c)", "		return true"},
+		"others may go on":                         {"model.cube", "	case Others(to):\n		return false\n	}\n}\n\n// ---- One", "	case Others(to):\n		return true\n	}\n}\n\n// ---- One"},
+		"a crash is a good run":                    {"model.cube", "	case Restarts():\n		return false", "	case Restarts():\n		return true"},
+		"a crash empties the queue":                {"model.cube", "Due: true, Running: false", "Due: false, Running: false"},
+		"a change by others is missed":             {"model.cube", "Due: c.Due || heard(c, to)", "Due: c.Due"},
+		"a change of the owner is missed":          {"model.cube", "(ours(c) || ours(to)) && !same(c, to)", "ours(c) && ours(to) && !same(c, to)"},
+		"a request is missed":                      {"model.cube", "Due: c.Due || c.Deploy.Owned || d.Owned", "Due: c.Due"},
+		"the owner doesn't matter":                 {"model.cube", "return matches(c) && (!c.Site.Wanted || c.Deploy.Owned)", "return matches(c)"},
+		"it also has to do more":                   {"model.cube", "c.There && c.Deploy.Scaled &&", "c.There && c.Version == \"1\" && c.Deploy.Scaled &&"},
+		"a Website from the cache can be anything": {"model.cube", "return err != nil || missed(run) || viewSite(*s) == run.Now.Site })", "return true })"},
+		"right after the good run":                 {"time.cube", "		From:  Next(t),", "		From:  t,"},
+		"without the contract":                     {"time.cube", "	does func(wait Time) kept(H.At(Later(wait, from)), H.What(Later(wait, from))) == true,", "	does func(wait Time) isCalm(H.What(Later(wait, from))) == true,"},
+		"the queue is empty at the start":          {"time.cube", "	starts goingOn(H.At(Start())) == true,\n	wakes func(t Time) wakes(H.At(t), H.What(t)) == true,\n	calm", "	starts settled(H.At(Start())) == false,\n	wakes func(t Time) wakes(H.At(t), H.What(t)) == true,\n	calm"},
+		"Reconcile promises too much":              {"controller.cube", "Ends(run.Good, err != nil || result.RequeueAfter > 0))\n	ensures", "Ends(true, err != nil || result.RequeueAfter > 0))\n	ensures"},
+		"it doesn't look at Deployments":           {"controller.cube", "		Owns(&appsv1.Deployment{}).\n", ""},
+		"it looks at others":                       {"controller.cube", "		Owns(&appsv1.Deployment{}).\n", "		Owns(&corev1.Pod{}).\n"},
+		"it doesn't look at Websites":              {"controller.cube", "		For(&api.Website{}).\n", "		For(&corev1.Pod{}).\n"},
+		"it leaves out some with a filter":         {"controller.cube", "		For(&api.Website{}).\n", "		WithEventFilter(predicate.GenerationChangedPredicate{}).\n		For(&api.Website{}).\n"},
+		"it leaves out some changes":               {"controller.cube", "Owns(&appsv1.Deployment{}).", "Owns(&appsv1.Deployment{}, builder.WithPredicates())."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -463,6 +498,11 @@ func TestWebsiteMistakes(t *testing.T) {
 						t.Fatalf("%q is there %d times", c.from, strings.Count(text, c.from))
 					}
 					text = strings.Replace(text, c.from, c.to, 1)
+					for _, pkg := range []string{"builder", "predicate"} {
+						if strings.Contains(c.to, pkg+".") {
+							text = strings.Replace(text, "import (\n", "import (\n	\"sigs.k8s.io/controller-runtime/pkg/"+pkg+"\"\n", 1)
+						}
+					}
 				}
 				if err := os.WriteFile(filepath.Join(dir, f), []byte(text), 0o644); err != nil {
 					t.Fatal(err)
@@ -474,7 +514,7 @@ func TestWebsiteMistakes(t *testing.T) {
 			if err == nil {
 				t.Error("accepted")
 			}
-			t.Logf("%.300s", out)
+			t.Logf("%.220s", out)
 		})
 	}
 }

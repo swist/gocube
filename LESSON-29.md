@@ -146,7 +146,7 @@ can't prove what API.Send requires
 | the state of the cluster during a run | works with the real client, see [lesson 30](LESSON-30.md) | nothing |
 | that the contracts are what the theorem needs | both use `kept` and `after`, see lesson 30 | a rule that turns the contract of a checked func into a `proof`. Until then you have to see for yourself that no contract was left out |
 | what loops keep | you write it | nothing, but it's more to write |
-| what wakes the controller | not there | it reads your builder, so it may be best where it is |
+| what wakes the controller | works for `For` and `Owns`, see lesson 30 | options, and handlers of your own |
 
 The contract as a proof would be new in the checker. It's about Go in general and not about Kubernetes.
 
