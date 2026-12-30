@@ -111,9 +111,9 @@ That also allows a controller to do one thing and come back later, which many do
 
 ## Compared with `settles` and `finalizes`
 
-I gave 19 versions of this controller to both. They agree on 18: 5 correct ones are accepted, and 13 wrong ones are refused.
+I gave 19 versions of this controller to both. They agree on all of them: 5 correct ones are accepted, and 14 wrong ones are refused.
 
-The other one is wrong, and `finalizes` accepts it:
+This is one of the wrong ones. `finalizes` used to accept it, and this comparison is how that came out:
 
 ```go
 		controllerutil.RemoveFinalizer(&tenant, finalizer)

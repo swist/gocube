@@ -82,7 +82,7 @@ var tenantTwoWays = []struct {
 		controllerutil.RemoveFinalizer(&tenant, finalizer)
 		_ = r.Update(ctx, &tenant)
 		return ctrl.Result{}, nil
-`, makesTenantSpace, false, true},
+`, makesTenantSpace, false, false},
 	{"never deletes", `		controllerutil.RemoveFinalizer(&tenant, finalizer)
 		return ctrl.Result{}, r.Update(ctx, &tenant)
 `, makesTenantSpace, false, false},
