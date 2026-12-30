@@ -91,8 +91,9 @@ They assume that you know Go and have seen a little Lean. Many end with an exerc
 28. [Finalizers, and controllers that delete](LESSON-28.md)
 29. [The cluster as a file that you can read](LESSON-29.md)
 30. [The same, with the real client](LESSON-30.md)
+31. [What was true when you looked](LESSON-31.md)
 
-[DESIGN-MEMORY.md](DESIGN-MEMORY.md) explains the choices behind lessons 10 to 30, and what could come next.
+[DESIGN-MEMORY.md](DESIGN-MEMORY.md) explains the choices behind lessons 10 to 31, and what could come next.
 
 There are also functors and other generics over generics, erased to one plain copy per use, in [`examples/functor.cube`](examples/functor.cube).
 

@@ -28,7 +28,10 @@ import (
 	"strconv"
 )
 
-type classic struct{ next int }
+type classic struct {
+	next int
+	body *Block // of the whole func
+}
 
 func (ck *Checker) classicGo(d *Decl) {
 	if d.Body == nil || d.Classic {
@@ -36,7 +39,7 @@ func (ck *Checker) classicGo(d *Decl) {
 	}
 	d.Classic = true
 	ck.errGroups(d)
-	k := &classic{}
+	k := &classic{body: d.Body}
 	lists := []*[]Stmt{&d.Body.List}
 	visit(d.Body, func(n any) {
 		switch n := n.(type) {
@@ -100,7 +103,7 @@ func (k *classic) adds(list *[]Stmt) {
 				found = nil
 			}
 		}
-		if found == nil {
+		if found == nil && !changedAnywhere(k.body, n) {
 			for j := range rest {
 				if body := roundsOf(rest[j], n); body != nil {
 					found = oneEach(body, wg)
@@ -255,6 +258,22 @@ func changesNames(s any, e Expr) (found bool) {
 	return found
 }
 
+// changedAnywhere reports whether a variable in n could change without that being visible where it
+// happens: in a func literal, or through a pointer.
+func changedAnywhere(body *Block, n Expr) (found bool) {
+	visit(body, func(m any) {
+		switch m := m.(type) {
+		case *FuncLit:
+			found = found || changesNames(m.Body, n)
+		case *Routine:
+			found = found || changesNames(m.Body, n)
+		case *AddressOf:
+			found = found || changesNames(m, n)
+		}
+	})
+	return found
+}
+
 // roundsOf gives the body of s if that is a loop that surely has n rounds.
 func roundsOf(s Stmt, n Expr) *Block {
 	size := func(e Expr) bool { // n is e or len(e)
@@ -280,6 +299,9 @@ func roundsOf(s Stmt, n Expr) *Block {
 	switch s := s.(type) {
 	case *Range:
 		if size(s.Over) {
+			return s.Loop.Body
+		}
+		if xs, ok := s.Over.(*Part); ok && xs.From == nil && xs.To != nil && looksSame(n, xs.To) { // xs[:n]
 			return s.Loop.Body
 		}
 	case *For:
@@ -447,14 +469,38 @@ func roomy(d *Decl, list []Stmt, i int) token.Pos {
 	if !ok || !isIdent(made.Fn, "make") || len(made.Args) != 2 {
 		return 0
 	}
+	if _, isChan := made.Args[0].(*ChanType); !isChan || !onlyHere(d, s.Names[0].Name, true) {
+		return 0
+	}
+	if oncePerRound(d, list[i+1:], s.Names[0].Name, made.Args[1]) {
+		return made.Pos()
+	}
 	k, ok := made.Args[1].(*Num)
-	if _, isChan := made.Args[0].(*ChanType); !ok || !isChan || !onlyHere(d, s.Names[0].Name, true) {
+	if !ok {
 		return 0
 	}
 	if n, ok := mostSent(list[i+1:], s.Names[0].Name); ok && n <= k.N {
 		return made.Pos()
 	}
 	return 0
+}
+
+// oncePerRound recognises a loop with n rounds that sends at most once on ch in each, if nothing
+// else sends. So ch, which was just made with room for n, has room for all of them.
+func oncePerRound(d *Decl, list []Stmt, ch string, n Expr) bool {
+	for j, s := range list {
+		if body := roundsOf(s, n); body != nil {
+			most, ok := mostWays(body.List, ch)
+			if after, ok2 := mostSent(list[j+1:], ch); ok && ok2 && most <= 1 && after == 0 {
+				return !changedAnywhere(d.Body, n)
+			}
+			return false
+		}
+		if most, ok := mostSent([]Stmt{s}, ch); !ok || most > 0 || changesNames(s, n) {
+			return false
+		}
+	}
+	return false
 }
 
 // mostSent counts the sends on ch, whichever way they go. In a loop, or in a func that could run

@@ -6,6 +6,12 @@ import (
 )
 
 trusted type labels.Set map[string]string
+trusted type labels.Selector interface {
+	Matches(l labels.Labels) bool
+	Empty() bool
+	String() string
+	...
+}
 trusted func labels.Everything() labels.Selector
 	ensures result != nil
 trusted func labels.Nothing() labels.Selector
