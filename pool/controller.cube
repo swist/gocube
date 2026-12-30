@@ -1,0 +1,42 @@
+// Package pool scales a number of machines, one at a time. It gets there, and lesson 33 says why.
+package pool
+
+// API is the server as one run sees it.
+pure type API struct {
+	Now  Pool
+	Good bool // this run is a good one: nothing fails, and it reads what there is
+}
+
+// Get may show an old number, but once the others have stopped, it knows how many there should be.
+trusted func (a *API) Get() (seen Pool, err error)
+	preserves owns(a)
+	ensures a.Now == old(a.Now) && a.Good == old(a.Good)
+	ensures err != nil || seen.Want == a.Now.Want
+	ensures !a.Good || err == nil && seen.Have == a.Now.Have
+
+// Scale fails if there aren't seen machines any more.
+trusted func (a *API) Scale(seen, to int) (err error)
+	preserves owns(a)
+	requires 0 <= to && to <= 1000
+	requires seen != a.Now.Have || kept(a.Now, Scales(scaled(a.Now, to)))
+	ensures a.Good == old(a.Good)
+	ensures a.Now == old(a.Now) || seen == old(a.Now).Have && a.Now == scaled(old(a.Now), to)
+	ensures !a.Good || seen != old(a.Now).Have || a.Now == scaled(old(a.Now), to)
+
+// Reconcile adds or removes one machine.
+checked func Reconcile(a *API) error
+	preserves owns(a)
+	ensures kept(a.Now, Finishes(a.Good))
+{
+	seen, err := a.Get()
+	if err != nil {
+		return err
+	}
+	if seen.Have < seen.Want {
+		return a.Scale(seen.Have, seen.Have+1)
+	}
+	if seen.Have > seen.Want {
+		return a.Scale(seen.Have, seen.Have-1)
+	}
+	return nil
+}

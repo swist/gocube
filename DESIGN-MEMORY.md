@@ -187,6 +187,12 @@ How checked code deals with memory that changes. Lessons 10 to 17 work today. **
 - **The package's own contracts replace those in `std`.** So the model needs no support from the checker, and two packages can have different ones.
 - **The queue is one bool**, which also counts changes that the watch hasn't delivered yet. So the model needs no list of events, and an old read is fine if the controller will hear of it.
 
+[Lesson 33](LESSON-33.md) has one proof about time for all of them.
+
+- **The small model is a number, and not a controller.** A state machine for a typical controller would be the other choice. But then each controller has to be like that one, and the Tenant isn't like the Website. All of them have a distance.
+- **An event may do nothing, as often as it likes.** So nobody has to say how many events do nothing. In exchange, what the countdown waits for has to come again and again, and that's assumed.
+- **It only has to come while the number stays the same.** So a stage can wait for something else than a run, such as a Namespace that goes.
+
 ## Later
 
 **The rest of the Kubernetes rules as a file.** That needs a way to use the contract of a checked func in a proof, and one model for all types of objects. Lesson 29 has a table.

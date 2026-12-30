@@ -1,0 +1,46 @@
+package pool
+
+// time.cube: the proof that it gets there. The number of runs that takes depends on the pool. What is the
+// same for every controller is in countdown.cube.
+
+// steps is how far there is to go: one good run for each machine. A run that has changed the number still
+// has to end.
+pure func steps(p Pool) int {
+	if p.Moved {
+		return far(p) + 1
+	}
+	return far(p)
+}
+
+pure func acts(p Pool, e Event) bool { return isGood(e) }
+
+proof CountsOn(p Pool, e Event, does kept(p, e) == true, calm isCalm(e) == true) follows(steps(p), acts(p, e), steps(after(p, e))) == true {
+	switch e {
+	case Nothing():
+		return ByLogic(follows(steps(p), acts(p, Nothing()), steps(after(p, Nothing()))), does)
+	case Scales(to):
+		return ByLogic(follows(steps(p), acts(p, Scales(to)), steps(after(p, Scales(to)))), does)
+	case Finishes(good):
+		return ByLogic(follows(steps(p), acts(p, Finishes(good)), steps(after(p, Finishes(good)))), does)
+	case Others(to):
+		return ByLogic(follows(steps(p), acts(p, Others(to)), steps(after(p, Others(to)))), calm)
+	}
+}
+
+// GetsThere: from some time on, the pool has as many machines as it should have.
+//
+//   - calm: after from, the others change nothing. That's assumed.
+//   - fair: whenever you look, there's still a good run to come. That's assumed too.
+//   - does: the controller keeps its contract. That's what gocube proves about the code.
+proof GetsThere[H History[Pool, Event, after]](from Moment,
+	calm func(t Moment) isCalm(H.What(Later(t, from))) == true,
+	does func(t Moment) kept(H.At(Later(t, from)), H.What(Later(t, from))) == true,
+	fair func(t Moment) Sometime[func(u Moment) bool { return moves(steps(H.At(Later(t, from))), steps(H.At(Later(u, from))), acts(H.At(Later(u, from)), H.What(Later(u, from)))) }, t],
+) Settled[func(t Moment) any { return settled(H.At(t)) == true }] {
+	return GetsToZero[Pool, Event, after, H, steps, acts, settled](from,
+		func(p Pool, none isZero(steps(p)) == true) settled(p) == true { return ByLogic(settled(p), none) },
+		func(t Moment) follows(steps(H.At(Later(t, from))), acts(H.At(Later(t, from)), H.What(Later(t, from))), steps(after(H.At(Later(t, from)), H.What(Later(t, from))))) == true {
+			return CountsOn(H.At(Later(t, from)), H.What(Later(t, from)), does(t), calm(t))
+		},
+		fair)
+}

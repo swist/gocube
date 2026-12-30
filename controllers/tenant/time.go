@@ -3,72 +3,8 @@
 //line time.cube:1:1
 package tenant
 
-// time.cube: from single events to "from some time on, it matches". Everything here is a proof, and
-// nothing in it is about Kubernetes but the words. AlwaysSafe and GetsThere are the two claims. See lesson 32.
-
-// (Kubernetes has a Time already.)
-type Moment struct { tag int; c1 *struct{ f0 Moment } }; func Start() Moment { return Moment{tag: 0} }; func Next(x0 Moment) Moment { return Moment{tag: 1, c1: &struct{ f0 Moment }{x0}} }             
-        
-                    
- 
-
-     func Later(wait, from Moment) Moment {
-	switch cube := wait ; cube.tag {
-	case 0       :
-		return from
-	case 1       : w := cube.c1.f0; _ = w;
-		return Next(Later(w, from))
-	default: panic("unreachable") }
-}
-
-// Settled: from some time on, Ok holds for ever.
-//
-// Lean:  ∃ from, ∀ wait, Ok (from + wait)
-                                                 
-             
-                                               
- 
-
-                                       
-                                                
-                                                                
-              
-              
-            
-              
-                                                                  
-  
- 
-
-// Settles is the theorem of lesson 26.
-                                           
-                                               
-                                                
-                                      
-                    
-                 
-                                                     
-                                                            
-    
-  
- 
-
-// Waiting twice is waiting once, for longer.
-                                                                                          
-           
-              
-                                                              
-              
-                                                                                   
-  
- 
-
-// History is all that ever happens to one Tenant.
-                          
-                               
-                             
-                                                             
- 
+// time.cube: from single events to "from some time on, it's settled". AlwaysSafe and GetsThere are the two claims.
+// What is the same for every controller is in countdown.cube. See lessons 32 and 33.
 
 // ---- At every time
 
@@ -139,374 +75,96 @@ type Moment struct { tag int; c1 *struct{ f0 Moment } }; func Start() Moment { r
   
  
 
-// Follow: what holds after an event holds at the next time.
-                                                                                                                            
-                                                                                              
- 
-
-                               
-                                       
-                                                        
-                                     
-           
-              
-               
-                   
-                                                                                                                                 
-  
- 
-
 // AlwaysSafe: no Namespace is ever left behind. Nobody has to be calm for this, and no run has to be good.
 //
 // Lean:  ∀ t, safe (at t)
-                            
+                                                   
                                     
                                                          
                                   
-           
-              
-               
-                   
-                                                                                                                              
-  
+                                                      
+                                                                                                                                               
  
 
 // ---- Getting there
 
-// These stay as they are once the others have stopped. A Tenant that somebody deleted goes from the
-// last one here to the one before, and never back.
-     func isHeld(c Cluster) bool    { return isWanted(c) && c.Tenant.Held && !c.Added }
-     func isEmpty(c Cluster) bool   { return c.Tenant.Deleting && !c.Space.There && !c.Space.Leaving }
-     func isLeaving(c Cluster) bool { return c.Tenant.Deleting && (c.Space.Leaving || !c.Space.There) }
-     func isDeleted(c Cluster) bool { return c.Tenant.Deleting }
-
-                                                                                                                                                                          
-           
-                
-                                                                      
-                 
-            
-                                         
-                                                                                                  
-                
-                                                                         
-                
-                                                                         
-   
-                   
-                                                                         
-                        
-                                                                              
-                 
-                                                                       
-             
-                                                                   
-                 
-                                                                       
-  
- 
-
-                                                                                                                                                                           
-           
-                
-                                                                       
-                 
-            
-                                         
-                                                                                                   
-                
-                                                                          
-                
-                                                                          
-   
-                   
-                                                                          
-                        
-                                                                               
-                 
-                                                                        
-             
-                                                                    
-                 
-                                                                        
-  
- 
-
-                                                                                                                                                                     
-           
-                
-                                                                     
-                 
-            
-                                         
-                                                                                                 
-                
-                                                                        
-                
-                                                                        
-   
-                   
-                                                                        
-                        
-                                                                             
-                 
-                                                                      
-             
-                                                                  
-                 
-                                                                      
-  
- 
-
-                                                                                                                                                                        
-           
-                
-                                                                      
-                 
-            
-                                         
-                                                                                                  
-                
-                                                                         
-                
-                                                                         
-   
-                   
-                                                                         
-                        
-                                                                              
-                 
-                                                                       
-             
-                                                                   
-                 
-                                                                       
-  
- 
-
-                                                                                                                                                                              
-           
-                
-                                                                        
-                 
-            
-                                         
-                                                                                                    
-                
-                                                                           
-                
-                                                                           
-   
-                   
-                                                                           
-                        
-                                                                                
-                 
-                                                                         
-             
-                                                                     
-                 
-                                                                         
-  
- 
-
-                                                                                                                                                                              
-           
-                
-                                                                        
-                 
-            
-                                         
-                                                                                                    
-                
-                                                                           
-                
-                                                                           
-   
-                   
-                                                                           
-                        
-                                                                                
-                 
-                                                                         
-             
-                                                                     
-                 
-                                                                         
-  
- 
+// steps is how far there is to go. Each one waits for a good run, but 3 waits for the Namespace to go.
+     func steps(c Cluster) int {
+	if settled(c) {
+		return 0
+	}
+	if c.Space.Leaving {
+		return 3
+	}
+	if c.Tenant.Deleting {
+		if c.Space.There {
+			return 4 // it has to be deleted
+		}
+		return 1 // the finalizer has to come off
+	}
+	if c.Tenant.Held && !c.Added {
+		return 1 // the Namespace is missing
+	}
+	return 2 // so is the finalizer
+}
 
 // comes: a good run ends right now, or there's nothing left to do.
      func comes(c Cluster, e Event) bool { return isGood(e) || !c.Due && !c.Running }
 
-                                                                                                                                
-           
-                
-                                           
-                 
-                                           
-                   
-                                           
-                        
-                                           
-                 
-                                           
-             
-                                           
-                 
-                                           
-  
- 
+     func acts(c Cluster, e Event) bool { return !c.Space.Leaving && comes(c, e) }
 
-// If it isn't done after that, then it has put the finalizer on.
-                                                                                                                                                                                              
+                                                                                                                                                                                                  
            
                 
-                                                                         
+                                                                                                    
                  
-                                                                          
+            
+                                         
+                                                                                                                                                                       
+                
+                                                                                                                     
+                
+                                                                                                                     
+   
                    
-                                                                            
+                                                                                                          
                         
-                                                                                 
+                                                                                                                    
                  
-                                                                          
+                                                                                                      
              
-                                                                      
+                                                                                              
                  
-                                                                          
+                                                                                           
   
  
 
 // Comes: some time after t, a good run ends, or the controller has nothing left to do.
 //
 // Lean:  ∃ wait, comes (at (t + wait)) (what (t + wait))
-                                             
+                                                                    
             
                                                                  
  
 
 // Goes: some time after t, the Namespace isn't on its way any more.
-                                            
+                                                                   
             
                                                  
  
 
-// Quiet is what we count on once the others have stopped, and what the controller does.
-                                   
-                                                
-                                 
-                                
-                                                         
-                                                       
-                                               
- 
-
-// ByCase looks at a bool, and remembers what it was.
-                                                                                                                                 
-       
-                                                       
+// ComesOrGoes: what it waits for comes, or it's a step further already. A good run doesn't help while the Namespace
+// is on its way, and then it's enough that the Namespace goes.
+                                                                                                                                                                                                              
+                           
+                                                                                                                     
+                   
+                                                                                                                                                  
+   
   
-                                                      
- 
-
-// Keep: what no calm event breaks holds from then on.
-                                                         
-                                                                                                                                                     
-                                                                                 
-                                                                    
-                                                                      
-                                                                                             
+                                                                                                                    
                   
- 
-
-                                                                                                                                           
-                                                                        
-           
-                                                                                                                            
-  
- 
-
-                                                                                                      
-                                                                                                                           
- 
-
-// The finalizer is on: one good run makes the Namespace.
                                                                                                                                                  
-                                                                                             
-                             
-                                                         
- 
-
-// A Tenant that nobody has deleted: a good run puts the finalizer on, or it's done.
-                                                                                                                                                     
-                                                                                                               
-                                                                                                                            
-                                                  
-    
-                                                                                                                             
-                                                                                                       
-                                                                                                                                                               
-                                                                     
-    
- 
-
-// The Namespace is gone: one good run takes the finalizer off.
-                                                                                                                                                   
-                                                                                             
-                             
-                                                           
- 
-
-// The Namespace is on its way: wait until it's gone.
-                                                                                                                                                       
-                                                                                                     
-                                                              
-                 
- 
-
-// Somebody has deleted the Tenant: a good run deletes the Namespace, or it's done.
-                                                                                                                                                       
-                                                                                                               
-                                                                                                                            
-                                                  
-    
-                                                                                                                             
-                                                                                                           
-                                   
-                                                                 
-    
- 
-
-// QuietSettles: a Namespace from an earlier Tenant may still be on its way. After that, it's one of the two.
-                                                                                                           
-                                                                                                                             
-                                                                                                                                          
-                                                                        
-    
-                                                                                                                                           
-                                                                                                                                                           
-    
- 
-
-// Unshift: a clock that starts at from shows the same history.
-                                                                                                                                                                                       
-                                                                        
-                            
-                                                                                    
-                                                                                                                                          
-    
-  
- 
-
-// Since is the same history, with a clock that starts at from.
-                                             
-                
-                                                               
-                                                               
-                                                                                                             
-                                   
-    
   
  
 
@@ -518,21 +176,24 @@ type Moment struct { tag int; c1 *struct{ f0 Moment } }; func Start() Moment { r
 //     is a good one. That's assumed too.
 //   - ends: a Namespace that is on its way goes in the end. That's assumed.
 //   - wakes, guard and does: the controller keeps its contract. That's what gocube proves about the code.
-                                       
+                                                              
                                        
                                                         
                                                          
                                                             
                                                                                 
-                                              
-                                             
+                                                                     
+                                                                    
                                                                    
-                                                                            
-              
-              
-              
-                                                                                                                      
-              
-                                                                                                                         
+                                                                        
+                                                                                                         
+                                                                                                                                                                               
+                                                                                                         
+                                                                                                                                              
+                                                    
+                       
+    
+                                                                                                                                                                                  
+                                                                                 
     
  

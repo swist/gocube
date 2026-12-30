@@ -179,7 +179,7 @@ func checkInControllers(t *testing.T, gocube string, files map[string]string) (s
 
 func tenantFiles(t *testing.T) map[string]string {
 	files := map[string]string{}
-	for _, name := range []string{"model.cube", "time.cube", "controller.cube"} {
+	for _, name := range []string{"countdown.cube", "model.cube", "time.cube", "controller.cube"} {
 		src, err := os.ReadFile("controllers/tenant/" + name)
 		if err != nil {
 			t.Fatal(err)
@@ -209,7 +209,7 @@ func TestTenant(t *testing.T) {
 				deleted = tenants[0].deleted
 			}
 			body := whole[f:a] + deleted + whole[b:c] + made + whole[d:]
-			out, err := checkInControllers(t, gocube, map[string]string{"model.cube": files["model.cube"], "time.cube": files["time.cube"], "controller.cube": whole[:f] + body})
+			out, err := checkInControllers(t, gocube, map[string]string{"countdown.cube": files["countdown.cube"], "model.cube": files["model.cube"], "time.cube": files["time.cube"], "controller.cube": whole[:f] + body})
 			t.Logf("model: %.200s", out)
 			if (err == nil) != v.model || err != nil && !strings.Contains(out, "can't prove") {
 				t.Errorf("model: accepted is %v", err == nil)
@@ -240,9 +240,12 @@ func TestTenantMistakes(t *testing.T) {
 		"Delete works at once":               {"model.cube", "return n.Name != run.Name || !apierrors.IsNotFound(err) || !run.Before.Space.There", "return true"},
 		"the cache may forget the finalizer": {"model.cube", "|| t.DeletionTimestamp != nil || run.Now.Tenant.Held })", "|| true })"},
 		"RemoveFinalizer does nothing":       {"model.cube", "return !has(t.Finalizers, name) && removed", "return removed"},
-		"right after the good run":           {"time.cube", "\t\tFrom:  t,\n", "\t\tFrom:  Start(),\n"},
-		"it never has to go":                 {"time.cube", "\t\tEnds:  ends,\n", ""},
-		"one run is enough":                  {"time.cube", "return LeavingSettles[H](", "return EmptySettles[H]("},
+		"the Namespace needn't go":           {"time.cube", "return !c.Space.Leaving && comes(c, e)", "return comes(c, e)"},
+		"a good run comes, so it's gone":     {"time.cube", "return ComesOrGoes[Since[Cluster, Event, after](H, from)](t, fair(t), ends(t))", "return ComesOrGoes[Since[Cluster, Event, after](H, from)](t, fair(t), fair(t))"},
+		"it's deleted in one step":           {"time.cube", "\t\t\treturn 4 // it", "\t\t\treturn 1 // it"},
+		"it goes in no step":                 {"time.cube", "\tif c.Space.Leaving {\n\t\treturn 3\n\t}\n", ""},
+		"it's settled while it goes":         {"time.cube", "\t\treturn 3\n", "\t\treturn 0\n"},
+		"the finalizer is no step":           {"time.cube", "\treturn 2 // so", "\treturn 1 // so"},
 		"Reconcile promises too much":        {"controller.cube", "kept(run.Now, Ends(run.Good,", "kept(run.Now, Ends(true,"},
 		"it doesn't look at Namespaces":      {"controller.cube", "\t\tWatches(&corev1.Namespace{}, &handler.EnqueueRequestForObject{}).\n", ""},
 		"it looks at others":                 {"controller.cube", "Watches(&corev1.Namespace{},", "Watches(&corev1.Pod{},"},

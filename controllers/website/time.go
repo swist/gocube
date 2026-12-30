@@ -3,111 +3,11 @@
 //line time.cube:1:1
 package website
 
-// time.cube: from single events to "from some time on, it matches". Everything here is a proof, and
-// nothing in it is about Kubernetes but the words. GetsThere at the end is the claim. Lesson 30 has the way there.
-
-type Time struct { tag int; c1 *struct{ f0 Time } }; func Start() Time { return Time{tag: 0} }; func Next(x0 Time) Time { return Time{tag: 1, c1: &struct{ f0 Time }{x0}} }           
-        
-                  
- 
-
-     func Later(wait, from Time) Time {
-	switch cube := wait ; cube.tag {
-	case 0       :
-		return from
-	case 1       : w := cube.c1.f0; _ = w;
-		return Next(Later(w, from))
-	default: panic("unreachable") }
-}
-
-// Settled: from some time on, Ok holds for ever.
-//
-// Lean:  ∃ from, ∀ wait, Ok (from + wait)
-                                               
-           
-                                             
- 
-
-                                     
-                                              
-                                                            
-              
-              
-            
-              
-                                                                  
-  
- 
-
-// Settles is the theorem of lesson 26.
-                                         
-                                             
-                                              
-                                    
-                    
-                 
-                                                   
-                                                            
-    
-  
- 
-
-// Waiting twice is waiting once, for longer.
-                                                                                        
-           
-              
-                                                            
-              
-                                                                                 
-  
- 
-
-// History is all that ever happens to one Website.
-                          
-                             
-                           
-                                                           
- 
-
-// comes: a good run ends right now, or there's nothing left to do.
-     func comes(c Cluster, e Event) bool { return isGood(e) || !c.Due && !c.Running }
+// time.cube: from single events to "from some time on, it's settled". GetsThere at the end is the claim.
+// What is the same for every controller is in countdown.cube. See lessons 30 and 33.
 
 // goingOn: the controller is done, or it's at work, or it will be. This holds at every time.
      func goingOn(c Cluster) bool { return c.Due || c.Running || settled(c) }
-
-                                                                                                                                                                       
-           
-                
-                                                 
-                 
-                                                                    
-                   
-                                                                      
-                        
-                                                                           
-                 
-                                                                    
-                 
-                                                                    
-  
- 
-
-                                                                                                                                                 
-           
-                
-                                             
-                 
-                                                                
-                   
-                                                                  
-                        
-                                                                       
-                 
-                                                                
-                 
-                                                                
-  
- 
 
 // If a request changes a Deployment that is ours, or makes it ours, then another run is due.
                                                                                              
@@ -139,67 +39,67 @@ type Time struct { tag int; c1 *struct{ f0 Time } }; func Start() Time { return 
   
  
 
-// Follow: what holds after an event holds at the next time.
-                                                                                                                          
+// steps is how far there is to go. One good run is enough here.
+     func steps(c Cluster) int {
+	if settled(c) {
+		return 0
+	}
+	return 1
+}
+
+// comes: a good run ends right now, or there's nothing left to do.
+     func comes(c Cluster, e Event) bool { return isGood(e) || !c.Due && !c.Running }
+
+                                                                                                                                                                       
+           
+                
                                                                                               
- 
-
-// AlwaysGoingOn: at every time the cluster matches, or a run is going on, or one is due.
-//
-// Lean:  ∀ t, goingOn (at t)
-                               
-                                       
-                                                      
-                                   
-           
-              
-               
+                 
+                                                                                                
                    
-                                                                                                                                 
+                                                                                                    
+                        
+                                                                                                              
+                 
+                                                                                                
+                 
+                                                                                            
   
  
 
-// Unshift: a clock that starts at from shows the same history.
-                                                                                                                                                                                 
-                                                                      
-                            
-                                                                                  
-                                                                                                                                          
-    
-  
- 
-
-// ComesAfter: some time after from, a good run ends, or the controller has nothing left to do.
+// Comes: some time after t, a good run ends, or the controller has nothing left to do.
 //
-// Lean:  ∃ wait, comes (at (from + wait)) (what (from + wait))
-                                                   
-           
-                                                                        
+// Lean:  ∃ wait, comes (at (t + wait)) (what (t + wait))
+                                                                    
+            
+                                                                 
  
 
 // GetsThere: from some time on, the cluster matches, and it stays like that.
 //
 //   - starts: when the program starts, it looks at every Website. That's assumed.
 //   - calm: the others have stopped, and the caches have seen what they did. That's assumed.
-//   - fair: what's in the queue gets its run, and if that goes on for long enough, then one of these
-//     is a good one. That's assumed too.
+//   - fair: what's in the queue gets its run, and whenever you look, there's still a good one to come. That's assumed too.
 //   - wakes and does: the controller keeps its contract. That's what gocube proves about the code.
-                                      
+                                                              
                                        
-                                                      
-                                                                
-                                                                                       
-                          
-                                                                 
-                                 
-                                                                                          
-                                                                    
-   
-                                                                                                                             
-                                                                                                                                                                                 
+                                                        
+                                                            
+                                                                                
+                                                                     
+                                                                   
+                                                                         
+                                                                                                         
+                                                                                                                                                                                
+                                                                                  
+                                                                                                                                              
+                                                    
+                       
     
-                                                                                                       
-                                                                                                                                  
+                                                                                                                                                                                   
+                                                                                                                                                                           
+                       
+                                                                                                                                                                                                                    
     
-                         
+    
  

@@ -466,7 +466,7 @@ func TestModel(t *testing.T) {
 				head = strings.Replace(head, "import (\n", "import (\n\t\"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil\"\n", 1)
 			}
 			src := head + body + tail
-			if got := accepted(t, map[string]string{"model.cube": read("model.cube"), "time.cube": read("time.cube"), "controller.cube": src}); got != c.model {
+			if got := accepted(t, map[string]string{"countdown.cube": read("countdown.cube"), "model.cube": read("model.cube"), "time.cube": read("time.cube"), "controller.cube": src}); got != c.model {
 				t.Errorf("model: accepted is %v", got)
 			}
 		})
@@ -495,9 +495,9 @@ func TestWebsiteMistakes(t *testing.T) {
 		"the owner doesn't matter":                 {"model.cube", "return matches(c) && (!c.Site.Wanted || c.Deploy.Owned)", "return matches(c)"},
 		"it also has to do more":                   {"model.cube", "c.There && c.Deploy.Scaled &&", "c.There && c.Version == \"1\" && c.Deploy.Scaled &&"},
 		"a Website from the cache can be anything": {"model.cube", "return err != nil || missed(run) || viewSite(*s) == run.Now.Site })", "return true })"},
-		"right after the good run":                 {"time.cube", "		From:  Next(t),", "		From:  t,"},
-		"without the contract":                     {"time.cube", "	does func(wait Time) kept(H.At(Later(wait, from)), H.What(Later(wait, from))) == true,", "	does func(wait Time) isCalm(H.What(Later(wait, from))) == true,"},
-		"the queue is empty at the start":          {"time.cube", "	starts goingOn(H.At(Start())) == true,\n	wakes func(t Time) wakes(H.At(t), H.What(t)) == true,\n	calm", "	starts settled(H.At(Start())) == false,\n	wakes func(t Time) wakes(H.At(t), H.What(t)) == true,\n	calm"},
+		"it's settled at once":                     {"time.cube", "	return 1\n", "	return 0\n"},
+		"without the contract":                     {"time.cube", "	does func(t Moment) kept(H.At(Later(t, from)), H.What(Later(t, from))) == true,", "	does func(t Moment) isCalm(H.What(Later(t, from))) == true,"},
+		"the queue is empty at the start":          {"time.cube", "	starts goingOn(H.At(Start())) == true,", "	starts settled(H.At(Start())) == false,"},
 		"Reconcile promises too much":              {"controller.cube", "Ends(run.Good, err != nil || result.RequeueAfter > 0))\n	ensures", "Ends(true, err != nil || result.RequeueAfter > 0))\n	ensures"},
 		"it doesn't look at Deployments":           {"controller.cube", "		Owns(&appsv1.Deployment{}).\n", ""},
 		"it looks at others":                       {"controller.cube", "		Owns(&appsv1.Deployment{}).\n", "		Owns(&corev1.Pod{}).\n"},
@@ -512,7 +512,7 @@ func TestWebsiteMistakes(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { os.RemoveAll(dir) })
-			for _, f := range []string{"model.cube", "time.cube", "controller.cube"} {
+			for _, f := range []string{"countdown.cube", "model.cube", "time.cube", "controller.cube"} {
 				src, err := os.ReadFile("controllers/website/" + f)
 				if err != nil {
 					t.Fatal(err)

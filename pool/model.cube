@@ -1,0 +1,86 @@
+package pool
+
+// model.cube: what we believe about the server.
+
+// Pool is a number of machines, and how many there should be. Moved is only for the proof: whether this
+// run has changed the number.
+pure type Pool struct {
+	Want, Have int
+	Moved      bool
+} requires 0 <= Want && Want <= 1000 && 0 <= Have && Have <= 1000
+
+pure func scaled(p Pool, to int) Pool
+	requires 0 <= to && to <= 1000
+{
+	return Pool{Want: p.Want, Have: to, Moved: true}
+}
+
+data Event {
+	Nothing()           // also a crash, or a request that failed
+	Scales(to Pool)     // a request of the controller that worked
+	Finishes(good bool) // a run ends. It was a good one if nothing failed and it read what there was
+	Others(to Pool)     // somebody else changes something
+}
+
+pure func after(p Pool, e Event) Pool {
+	switch e {
+	case Nothing():
+		return p
+	case Scales(to):
+		return to
+	case Finishes(good):
+		return Pool{Want: p.Want, Have: p.Have, Moved: false}
+	case Others(to):
+		return to
+	}
+}
+
+pure func settled(p Pool) bool { return p.Have == p.Want }
+
+// far is how many machines are missing, or too many.
+pure func far(p Pool) int {
+	if p.Have < p.Want {
+		return p.Want - p.Have
+	}
+	return p.Have - p.Want
+}
+
+// kept is what the controller has to do: a request brings it closer, and a good run sends one.
+pure func kept(p Pool, e Event) bool {
+	switch e {
+	case Nothing():
+		return true
+	case Scales(to):
+		return to.Want == p.Want && to.Moved && far(to) < far(p)
+	case Finishes(good):
+		return !good || p.Moved || settled(p)
+	case Others(to):
+		return true
+	}
+}
+
+pure func isGood(e Event) bool {
+	switch e {
+	case Nothing():
+		return false
+	case Scales(to):
+		return false
+	case Finishes(good):
+		return good
+	case Others(to):
+		return false
+	}
+}
+
+pure func isCalm(e Event) bool {
+	switch e {
+	case Nothing():
+		return true
+	case Scales(to):
+		return true
+	case Finishes(good):
+		return true
+	case Others(to):
+		return false
+	}
+}
