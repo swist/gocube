@@ -743,37 +743,3 @@ func instance(e VPrim, k Value) Value {
 	table := e.Args[3].(VLit).V.(bool)
 	return implies(isElement(table, e.Args[0], k, e.Args[2]), apply(apply(e.Args[1], k), element(table, e.Args[0], k, e.Args[2])))
 }
-
-// asKey is a key that comes up in what is known, and its type.
-type asKey struct{ k, ty Value }
-
-// keysIn adds the keys that v looks up to known.
-func keysIn(level int, v Value, known []asKey) []asKey {
-	add := func(k, ty Value) {
-		for _, x := range known {
-			if equal(level, x.ty, ty) && equal(level, x.k, k) {
-				return
-			}
-		}
-		known = append(known, asKey{k, ty})
-	}
-	switch v := v.(type) {
-	case VPrim:
-		for _, a := range v.Args {
-			known = keysIn(level, a, known)
-		}
-		switch v.Op {
-		case "has", "get":
-			add(v.Args[1], v.Args[2])
-		case "at":
-			add(v.Args[1], vInt)
-		}
-	case VCon:
-		for _, a := range v.Args {
-			known = keysIn(level, a, known)
-		}
-	case VElim:
-		known = keysIn(level, v.X, known)
-	}
-	return known
-}

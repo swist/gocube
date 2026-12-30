@@ -79,7 +79,7 @@ As a test, one function with nested loops, `break`, `continue` and shadowing is 
 
 - You can't assign to slice elements yet, so a sort is out of reach. That needs a model of memory, because two slices can share the same elements.
 - Contracts can't say "for every element" yet.
-- `x + y` and `x / y` are still unknown numbers to the prover, so binary search doesn't go through yet.
+- `x * y` is an unknown number to the prover, unless one of them is a constant. Binary search does go through, see `examples/search.cube`. With `(low + high) / 2` it's refused, because that sum can wrap around, which is [a famous mistake](https://research.google/blog/extra-extra-read-all-about-it-nearly-all-binary-searches-and-mergesorts-are-broken/).
 - What follows an `if` is checked once per branch, so a function with many ifs in a row gets slow to check.
 
 ## Your turn

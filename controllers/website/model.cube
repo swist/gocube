@@ -9,6 +9,7 @@ import (
 	"context"
 
 	"github.com/swist/gocube/controllers/api"
+	"github.com/swist/gocube/controllers/kube"
 	appsv1 "k8s.io/api/apps/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -21,12 +22,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
-
-// Only contracts use these, and Go wants every import to be used.
-var _ = apierrors.IsNotFound
-var _ = reconcile.TerminalError
-var _ = builder.ControllerManagedBy
-var _ predicate.Predicate
 
 // ---- What the proof sees of an object
 
@@ -80,27 +75,23 @@ pure func imageOf(d appsv1.Deployment) string {
 
 // ---- The cluster
 
-pure type Cluster struct {
+pure type State struct {
 	Site    Site
 	There   bool // whether there's a Deployment
 	Deploy  Deploy
 	Version string
-
-	// The queue of the controller. Due also counts a change that the watch hasn't told it about yet.
-	Due     bool // whether another run will start
-	Running bool // whether one is going on. There's never more than one for the same Website
 }
 
 // matches is what the controller is for. Read this one first.
-pure func matches(c Cluster) bool {
+pure func matches(c State) bool {
 	return !c.Site.Wanted ||
 		c.There && c.Deploy.Scaled && c.Deploy.Replicas == c.Site.Replicas && c.Deploy.Image == c.Site.Image
 }
 
 // settled is a match that the controller hears about if somebody breaks it.
-pure func settled(c Cluster) bool { return matches(c) && (!c.Site.Wanted || c.Deploy.Owned) }
+pure func settled(c State) bool { return matches(c) && (!c.Site.Wanted || c.Deploy.Owned) }
 
-pure func ours(c Cluster) bool { return c.There && c.Deploy.Owned }
+pure func ours(c State) bool { return c.There && c.Deploy.Owned }
 
 data Write {
 	Create(d Deploy, version string)
@@ -109,7 +100,7 @@ data Write {
 }
 
 // takes says whether the server does what a request asks for.
-pure func takes(c Cluster, w Write) bool {
+pure func takes(c State, w Write) bool {
 	switch w {
 	case Create(d, version):
 		return !c.There // or the name is taken
@@ -120,170 +111,62 @@ pure func takes(c Cluster, w Write) bool {
 	}
 }
 
-// apply is what happens if a request arrives.
-pure func apply(c Cluster, w Write) Cluster {
-	if takes(c, w) {
-		return changed(c, w)
-	}
-	return c
-}
-
-// A change to a Deployment puts its owner in the queue, before the change and after it.
-pure func changed(c Cluster, w Write) Cluster {
+// changed is what there is after that. If a request changes nothing, then the version stays.
+pure func changed(c State, w Write) State {
 	switch w {
 	case Create(d, version):
-		return Cluster{Site: c.Site, There: true, Deploy: d, Version: version, Due: c.Due || d.Owned, Running: c.Running}
+		return State{Site: c.Site, There: true, Deploy: d, Version: version}
 	case Update(d, seen, version):
-		return Cluster{Site: c.Site, There: true, Deploy: d, Version: version, Due: c.Due || c.Deploy.Owned || d.Owned, Running: c.Running}
+		return State{Site: c.Site, There: true, Deploy: d, Version: version}
 	case Delete():
-		return Cluster{Site: c.Site, There: false, Deploy: c.Deploy, Version: c.Version, Due: c.Due || c.Deploy.Owned, Running: c.Running}
+		return State{Site: c.Site, There: false, Deploy: c.Deploy, Version: c.Version}
 	}
 }
 
-// ---- What can happen
-
-data Event {
-	Nothing()               // also a request that failed
-	Arrives(w Write)        // a request of the controller
-	Starts(more bool)       // a run starts. Something else may still be in the queue
-	Ends(good, again bool)  // a run ends. It was a good one if nothing failed and it read what there was
-	Restarts()              // the program crashes and starts again, and then it looks at every Website
-	Others(to Cluster)      // somebody else changes something
-}
-
-pure func after(c Cluster, e Event) Cluster {
-	switch e {
-	case Nothing():
-		return c
-	case Arrives(w):
-		return apply(c, w)
-	case Starts(more):
-		return Cluster{Site: c.Site, There: c.There, Deploy: c.Deploy, Version: c.Version, Due: more, Running: true}
-	case Ends(good, again):
-		return Cluster{Site: c.Site, There: c.There, Deploy: c.Deploy, Version: c.Version, Due: c.Due || again, Running: false}
-	case Restarts():
-		return Cluster{Site: c.Site, There: c.There, Deploy: c.Deploy, Version: c.Version, Due: true, Running: false}
-	case Others(to):
-		return Cluster{Site: to.Site, There: to.There, Deploy: to.Deploy, Version: to.Version, Due: c.Due || heard(c, to), Running: c.Running}
-	}
-}
-
-// heard says whether the controller hears of a change by somebody else: if it's to the Website, or to
+// heard says whether a change puts the Website in the queue: if it's to the Website, or to
 // a Deployment that has it as its owner, before or after.
-pure func heard(c, to Cluster) bool {
+pure func heard(c, to State) bool {
 	return c.Site != to.Site || (ours(c) || ours(to)) && !same(c, to)
 }
 
-pure func same(c, to Cluster) bool {
+pure func same(c, to State) bool {
 	return c.There == to.There && c.Version == to.Version && c.Deploy == to.Deploy
 }
 
-// kept is the first thing that the controller has to do: get there, and break nothing.
-pure func kept(c Cluster, e Event) bool {
-	switch e {
-	case Nothing():
-		return true
-	case Arrives(w):
-		return !settled(c) || settled(apply(c, w)) // no request breaks a match
-	case Starts(more):
-		return true
-	case Ends(good, again):
-		return !good || settled(c) // a good run ends in one
-	case Restarts():
-		return true
-	case Others(to):
-		return true
+// steps is how far there is to go. One request is enough here.
+pure func steps(c State) int {
+	if settled(c) {
+		return 0
 	}
+	return 1
 }
 
-// wakes is the second one: it only stops if it's done, or if it will be called again.
-pure func wakes(c Cluster, e Event) bool {
-	switch e {
-	case Nothing():
-		return true
-	case Arrives(w):
-		return true
-	case Starts(more):
-		return true
-	case Ends(good, again):
-		return again || c.Due || settled(c)
-	case Restarts():
-		return true
-	case Others(to):
-		return true
-	}
-}
+// anything: others can do whatever they want.
+pure func anything(from, to State) bool { return true }
 
-pure func isGood(e Event) bool {
-	switch e {
-	case Nothing():
-		return false
-	case Arrives(w):
-		return false
-	case Starts(more):
-		return false
-	case Ends(good, again):
-		return good
-	case Restarts():
-		return false
-	case Others(to):
-		return false
-	}
-}
-
-pure func isCalm(e Event) bool {
-	switch e {
-	case Nothing():
-		return true
-	case Arrives(w):
-		return true
-	case Starts(more):
-		return true
-	case Ends(good, again):
-		return true
-	case Restarts():
-		return true
-	case Others(to):
-		return false
+// controller is all this for kube.GetsThere, with the two proofs that it asks for.
+proof controller() kube.Model[State, Write] {
+	return kube.Model[State, Write]{
+		Takes: takes, Changed: changed, May: anything, Heard: heard, Settled: settled, Steps: steps,
+		Counts: func(s State) kube.StepsFit(settled(s), steps(s)) == true { return ByLogic(kube.StepsFit(settled(s), steps(s))) },
+		Quiet: func(from, to State) kube.StaysSettled(settled(from), true, heard(from, to), settled(to)) == true {
+			return ByLogic(kube.StaysSettled(settled(from), true, heard(from, to), settled(to)))
+		},
 	}
 }
 
 // ---- One run
 
-// Run is what one call of Reconcile has to do with. No code can see it.
-pure type Run struct {
-	Now    Cluster
-	Before Cluster              // right before the last request arrived
-	Key    types.NamespacedName // the Website that this is about
-	Calm   bool                 // nobody else changes anything, and the caches know what others did before
-	Good   bool                 // also nothing fails, and what it reads is what there is
-}
-
-proof var run Run
+proof var run kube.Run[State, types.NamespacedName]
 
 pure func isIt(d appsv1.Deployment, key types.NamespacedName) bool {
 	return d.Name == key.Name && d.Namespace == key.Namespace
 }
 
 // newVersion is the version that the server gives an object when it stores it.
-trusted proof newVersion(c Cluster) string
+trusted proof newVersion(c State) string
 
-// goesOn is what others may have done from one call to the next.
-pure func goesOn(from, to Cluster) bool {
-	return to.Due || !from.Due && !heard(from, to)
-}
-
-// still is what a calm run can count on.
-pure func still(from, to Cluster) bool { return from.Site == to.Site && same(from, to) }
-
-pure func became(now, c Cluster) bool { return still(c, now) && now.Due == c.Due }
-
-pure func sameRun(a, b Run) bool { return a.Key == b.Key && a.Calm == b.Calm && a.Good == b.Good }
-
-// missed says that the controller will hear of something that it doesn't know yet.
-pure func missed(r Run) bool { return r.Now.Due && !r.Calm }
-
-proof isNow(d appsv1.Deployment, now Cluster) bool {
+proof isNow(d appsv1.Deployment, now State) bool {
 	return now.There && viewDeploy(d, now.Site.UID) == now.Deploy && d.ResourceVersion == now.Version
 }
 
@@ -293,34 +176,17 @@ trusted type client.Reader interface {
 	Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error
 		requires obj != nil
 		preserves owns(obj) && owns(&run)
-		ensures sameRun(run, old(run)) && goesOn(old(run.Now), run.Now)
-		ensures !run.Calm || still(old(run.Now), run.Now)
-		ensures !run.Good || run.Calm
+		ensures kube.GoneOn(controller(), old(run), run)
 		ensures whenIs(obj, func(s *api.Website) bool { return err != nil || s.Name == key.Name && s.Namespace == key.Namespace })
-		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return err != nil || missed(run) || viewSite(*s) == run.Now.Site })
-		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return !apierrors.IsNotFound(err) || missed(run) || !run.Now.Site.Wanted })
-		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return !run.Good || err == nil || !run.Now.Site.Wanted })
+		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return err != nil || kube.Missed(run) || viewSite(*s) == run.Now.State.Site })
+		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return !apierrors.IsNotFound(err) || kube.Missed(run) || !run.Now.State.Site.Wanted })
+		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return !run.Good || err == nil || !run.Now.State.Site.Wanted })
 		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return err != nil || isIt(*d, key) && d.ResourceVersion != "" })
-		ensures key != run.Key || whenIs(obj, func(d *appsv1.Deployment) bool { return err != nil || run.Now.Due || isNow(*d, run.Now) || !controls(d.OwnerReferences, run.Now.Site.UID) && !ours(run.Now) })
-		ensures key != run.Key || whenIs(obj, func(d *appsv1.Deployment) bool { return !apierrors.IsNotFound(err) || run.Now.Due || !ours(run.Now) })
-		ensures key != run.Key || whenIs(obj, func(d *appsv1.Deployment) bool { return !run.Good || err == nil && isNow(*d, run.Now) || !run.Now.There && apierrors.IsNotFound(err) })
+		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return !apierrors.IsNotFound(err) || d.Name == old(d.Name) && d.Namespace == old(d.Namespace) })
+		ensures key != run.Key || whenIs(obj, func(d *appsv1.Deployment) bool { return err != nil || run.Now.Due || isNow(*d, run.Now.State) || !controls(d.OwnerReferences, run.Now.State.Site.UID) && !ours(run.Now.State) })
+		ensures key != run.Key || whenIs(obj, func(d *appsv1.Deployment) bool { return !apierrors.IsNotFound(err) || run.Now.Due || !ours(run.Now.State) })
+		ensures key != run.Key || whenIs(obj, func(d *appsv1.Deployment) bool { return !run.Good || err == nil && isNow(*d, run.Now.State) || !run.Now.State.There && apierrors.IsNotFound(err) })
 	...
-}
-
-// reached says when a request arrived: others may have been faster.
-pure func reached(was, now Run) bool {
-	return sameRun(was, now) && goesOn(was.Now, now.Before) && (!now.Calm || still(was.Now, now.Before))
-}
-
-// did says what a request w to our Deployment did. An error can also mean that only the answer got lost.
-pure func did(now Run, w Write, err error) bool {
-	if !takes(now.Before, w) {
-		return err != nil && became(now.Now, now.Before)
-	}
-	if err == nil {
-		return became(now.Now, changed(now.Before, w))
-	}
-	return !now.Good && (became(now.Now, now.Before) || became(now.Now, changed(now.Before, w)))
 }
 
 // Each request has to keep what kept says, unless it's about another object. A request to change or
@@ -331,32 +197,32 @@ trusted type client.Writer interface {
 		preserves owns(obj) && owns(&run)
 		requires whenIs(obj, func(s *api.Website) bool { return false })
 		requires whenIs(obj, func(d *appsv1.Deployment) bool {
-			return !run.Calm || !isIt(*d, run.Key) || kept(run.Now, Arrives(Create(viewDeploy(*d, run.Now.Site.UID), newVersion(run.Now))))
+			return !isIt(*d, run.Key) || kube.Allowed(controller(), run, Create(viewDeploy(*d, run.Now.State.Site.UID), newVersion(run.Now.State)))
 		})
 		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return isIt(old(*d), run.Key) || run == old(run) })
-		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return !isIt(old(*d), run.Key) || reached(old(run), run) })
+		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return !isIt(old(*d), run.Key) || kube.Reached(controller(), old(run), run) })
 		ensures whenIs(obj, func(d *appsv1.Deployment) bool {
-			return !isIt(old(*d), run.Key) || did(run, Create(viewDeploy(old(*d), run.Before.Site.UID), newVersion(run.Before)), err)
+			return !isIt(old(*d), run.Key) || kube.Did(controller(), run, Create(viewDeploy(old(*d), run.Before.State.Site.UID), newVersion(run.Before.State)), err)
 		})
-		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return !isIt(old(*d), run.Key) || !run.Good || !run.Before.There || apierrors.IsAlreadyExists(err) })
+		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return !isIt(old(*d), run.Key) || !run.Good || !run.Before.State.There || apierrors.IsAlreadyExists(err) })
 	Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error
 		requires obj != nil
 		preserves owns(obj) && owns(&run)
 		requires whenIs(obj, func(s *api.Website) bool { return false })
 		requires whenIs(obj, func(d *appsv1.Deployment) bool {
-			return !run.Calm || !isIt(*d, run.Key) || kept(run.Now, Arrives(Update(viewDeploy(*d, run.Now.Site.UID), d.ResourceVersion, newVersion(run.Now))))
+			return !isIt(*d, run.Key) || kube.Allowed(controller(), run, Update(viewDeploy(*d, run.Now.State.Site.UID), d.ResourceVersion, newVersion(run.Now.State)))
 		})
 		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return isIt(old(*d), run.Key) || run == old(run) })
-		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return !isIt(old(*d), run.Key) || reached(old(run), run) })
+		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return !isIt(old(*d), run.Key) || kube.Reached(controller(), old(run), run) })
 		ensures whenIs(obj, func(d *appsv1.Deployment) bool {
-			return !isIt(old(*d), run.Key) || did(run, Update(viewDeploy(old(*d), run.Before.Site.UID), old(d.ResourceVersion), newVersion(run.Before)), err)
+			return !isIt(old(*d), run.Key) || kube.Did(controller(), run, Update(viewDeploy(old(*d), run.Before.State.Site.UID), old(d.ResourceVersion), newVersion(run.Before.State)), err)
 		})
 	Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error
 		requires obj != nil && reads(obj)
 		preserves owns(&run)
 		requires whenIs(obj, func(s *api.Website) bool { return false })
-		requires whenIs(obj, func(d *appsv1.Deployment) bool { return !run.Calm || !isIt(*d, run.Key) || kept(run.Now, Arrives(Delete())) })
-		ensures run == old(run) || reached(old(run), run) && did(run, Delete(), err)
+		requires whenIs(obj, func(d *appsv1.Deployment) bool { return !isIt(*d, run.Key) || kube.Allowed(controller(), run, Delete()) })
+		ensures run == old(run) || kube.Reached(controller(), old(run), run) && kube.Did(controller(), run, Delete(), err)
 	Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error
 		requires false
 	DeleteAllOf(ctx context.Context, obj client.Object, opts ...client.DeleteAllOfOption) error
@@ -376,6 +242,42 @@ trusted func ctrl.SetControllerReference(owner, controlled metav1.Object, scheme
 	ensures err != nil || whenIs(owner, func(s *api.Website) bool {
 		return whenIs(controlled, func(d *appsv1.Deployment) bool { return controls(d.OwnerReferences, s.UID) })
 	})
+
+trusted func client.ObjectKeyFromObject(obj client.Object) client.ObjectKey
+	requires obj != nil && reads(obj)
+	ensures whenIs(obj, func(s *api.Website) bool { return result.Name == s.Name && result.Namespace == s.Namespace })
+	ensures whenIs(obj, func(d *appsv1.Deployment) bool { return isIt(*d, result) })
+
+// Whether all the rest of an object is as it was, too. Nobody here knows that.
+trusted proof asItWas(d Deploy) bool
+
+// It's Get, and then Create or Update. If f changes nothing, then it sends nothing.
+trusted func controllerutil.CreateOrUpdate(ctx context.Context, c client.Client, obj client.Object, f controllerutil.MutateFn) (controllerutil.OperationResult, error) {
+	key := client.ObjectKeyFromObject(obj)
+	if err := c.Get(ctx, key, obj); err != nil {
+		if !apierrors.IsNotFound(err) {
+			return "unchanged", err
+		}
+		if err := f(); err != nil {
+			return "unchanged", err
+		}
+		err := c.Create(ctx, obj)
+		return "created", err
+	}
+	d, ours := obj.(*appsv1.Deployment)
+	var was Deploy
+	if ours {
+		was = viewDeploy(*d, run.Now.State.Site.UID)
+	}
+	if err := f(); err != nil {
+		return "unchanged", err
+	}
+	if asItWas(was) && (!ours || viewDeploy(*d, run.Now.State.Site.UID) == was) {
+		return "unchanged", nil
+	}
+	err := c.Update(ctx, obj)
+	return "updated", err
+}
 
 trusted func metav1.IsControlledBy(obj metav1.Object, owner metav1.Object) bool
 	requires obj != nil && owner != nil && reads(obj) && reads(owner)
@@ -408,7 +310,18 @@ trusted func (b *builder.Builder) Owns(object client.Object, opts ...builder.Own
 	ensures hearsSites(*b) == old(hearsSites(*b))
 trusted func (b *builder.Builder) WithEventFilter(p predicate.Predicate) *builder.Builder
 	requires false
+
+// Complete asks for a Reconcile with this contract. It calls that for one Website after the other, and run
+// is about the one that it calls it for.
+trusted type reconcile.Reconciler interface {
+	Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error)
+		preserves owns(&run)
+		requires run.Key == req.NamespacedName
+		ensures kube.Kept(controller(), run.Now, kube.Ends(run.Good, err != nil || result.RequeueAfter > 0))
+		ensures kube.Wakes(controller(), run.Now, kube.Ends(run.Good, err != nil || result.RequeueAfter > 0))
+}
 trusted func (b *builder.Builder) Complete(r reconcile.Reconciler) error
 	requires r != nil
+	preserves owns(&run)
 	requires owns(b) && hearsSites(*b) && hearsDeployments(*b)
 	ensures owns(b)

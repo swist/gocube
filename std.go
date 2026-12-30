@@ -89,7 +89,7 @@ func packageName(path string) string {
 
 // prepare makes a checker for a file. It returns the file's declarations, together with
 // those from std that they use, in the order in which they have to be checked.
-func prepare(files *token.FileSet, file *token.File, decls []*Decl, p *parser, taken map[string]bool) (*Checker, []*Decl) {
+func prepare(files *token.FileSet, file *token.File, decls []*Decl, p *parser, sh *shared, taken map[string]bool) (*Checker, []*Decl) {
 	ck := newChecker()
 	ck.File, ck.Files, ck.Taken = file, files, taken
 	names := map[string]string{} // of a package that was read, to its path
@@ -112,8 +112,14 @@ func prepare(files *token.FileSet, file *token.File, decls []*Decl, p *parser, t
 	for _, d := range decls {
 		mine[d.Name] = true
 	}
+	for _, name := range slices.Sorted(maps.Keys(sh.names)) {
+		add(sh.names[name], name)
+	}
 	consts := map[string]*constDecl{}
-	var lib []*Decl
+	lib := slices.DeleteFunc(slices.Clone(sh.decls), func(d *Decl) bool { return mine[d.Name] })
+	for _, d := range lib { // what they trust also takes the place of what is in std
+		mine[d.Name] = true
+	}
 	mentioned := map[string]bool{} // any name in the file, or in what is known of its packages
 	mentions := func(p *parser) {
 		for _, t := range p.toks {
@@ -123,10 +129,9 @@ func prepare(files *token.FileSet, file *token.File, decls []*Decl, p *parser, t
 		}
 	}
 	mentions(p)
-	if mentioned["settles"] {
-		for _, n := range []string{"ObjectMeta", "Name", "Namespace", "GenerateName", "ResourceVersion", "UID", "Generation", "OwnerReferences", "DeletionTimestamp", "Finalizers", "Spec", "Status", "RequeueAfter"} {
-			mentioned[n] = true
-		}
+	for _, q := range sh.parsers {
+		mentions(q)
+		maps.Copy(consts, q.consts)
 	}
 	load := func() {
 		for len(todo) > 0 {
@@ -137,9 +142,9 @@ func prepare(files *token.FileSet, file *token.File, decls []*Decl, p *parser, t
 				continue
 			}
 			f := files.AddFile("std/"+im.path+".cube", -1, len(src))
-			more, q := parseWith(f, src, map[string]*Con{}, func(own string, imports []imported) map[string]string {
-				as := map[string]string{own: im.name}
-				for _, x := range imports {
+			more, q := parseWith(f, src, map[string]*Con{}, func(toks []tok) []tok {
+				as := map[string]string{toks[1].lit: im.name}
+				for _, x := range imports(toks) {
 					if x.path == im.path {
 						continue
 					}
@@ -154,7 +159,12 @@ func prepare(files *token.FileSet, file *token.File, decls []*Decl, p *parser, t
 					}
 					as[x.name] = to
 				}
-				return as
+				for i, t := range toks {
+					if to, ok := as[t.lit]; ok && t.kind == token.IDENT && toks[i+1].kind == token.PERIOD && toks[i-1].kind != token.PERIOD {
+						toks[i].lit = to
+					}
+				}
+				return toks
 			})
 			for _, d := range more {
 				if !mine[d.Name] {
@@ -202,6 +212,9 @@ func prepare(files *token.FileSet, file *token.File, decls []*Decl, p *parser, t
 				wide = true
 			}
 			name := t.lit
+			if strings.Contains(name, ".") { // see share.go
+				used[name] = true
+			}
 			if i > 1 && toks[i-1].kind == token.PERIOD {
 				used["."+t.lit] = true
 				name = toks[i-2].lit + "." + t.lit
@@ -228,20 +241,11 @@ func prepare(files *token.FileSet, file *token.File, decls []*Decl, p *parser, t
 			used[name+".Group"], used[".Wait"] = true, true
 		}
 	}
-	if mentioned["settles"] {
-		for name, path := range names {
-			if path == errorsPath {
-				for _, n := range []string{"IsNotFound", "IsAlreadyExists", "IsConflict"} {
-					used[name+"."+n] = true
-				}
-			}
-		}
-	}
 	asked := map[string]bool{}
 	for more := true; more; {
 		more = false
 		lib = slices.DeleteFunc(lib, func(d *Decl) bool {
-			need := used[d.Name]
+			need := used[d.Name] || slices.ContainsFunc(d.Cons, func(c *Con) bool { return used[c.Name] })
 			if d.Method {
 				i := strings.LastIndex(d.Name, ".")
 				need = used[d.Name[i:]] && (used[d.Name[:i]] || mine[d.Name[:i]])

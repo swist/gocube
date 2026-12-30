@@ -1,0 +1,174 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// unseen has what the cluster doesn't show: its only Website is called web, so that a fixed name is right.
+var unseen = map[string]bool{"CreateOrUpdate for another name": true}
+
+// TestSimulate runs the controllers from the .go files in a cluster where requests fail, caches are late,
+// controllers stop at any point and others change things, until some time (controllers/simulate). It's
+// written in Go, and doesn't know the models: so it's a check of the models themselves. What gocube accepts
+// has to get there and stay there. The ones that it refuses are there to see that the cluster is hard enough.
+func TestSimulate(t *testing.T) {
+	needsKubernetes(t)
+	dir, err := os.MkdirTemp("controllers", "model-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	src, err := os.ReadFile("controllers/website/controller.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole := string(src)
+	from, to := strings.Index(whole, "\tvar deploy appsv1.Deployment\n"), strings.Index(whole, "// SetupWithManager")
+	uses, list := "", ""
+	for i, c := range websites {
+		if c.body == "" {
+			continue // that is the one in the directory
+		}
+		text := strings.Replace(whole[:from], "package website", fmt.Sprintf("package p%d", i), 1) + c.body + "}\n\n" + whole[to:]
+		if strings.Contains(c.body, "controllerutil.") {
+			text = strings.Replace(text, "import (\n", "import (\n\t\"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil\"\n", 1)
+		}
+		if !strings.Contains(c.body, "apierrors.") {
+			text = strings.Replace(text, "\tapierrors \"k8s.io/apimachinery/pkg/api/errors\"\n", "", 1)
+		}
+		if !strings.Contains(c.body, "metav1.") {
+			text = strings.Replace(text, "\tmetav1 \"k8s.io/apimachinery/pkg/apis/meta/v1\"\n", "", 1)
+		}
+		if !strings.Contains(c.body, "containers") {
+			text = strings.Replace(text, "\tcontainers :=", "\t_ =", 1)
+		}
+		if !strings.Contains(c.body, "replicas") {
+			text = strings.Replace(text, "\treplicas := int32(1)\n", "\treplicas := int32(1)\n\t_ = replicas\n", 1)
+		}
+		if err := os.MkdirAll(filepath.Join(dir, fmt.Sprint("p", i)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprint("p", i), "controller.go"), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		uses += fmt.Sprintf("\t\"github.com/swist/gocube/controllers/%s/p%d\"\n", filepath.Base(dir), i)
+		list += fmt.Sprintf("\ttry(%q, simulate.Program{Wakes: \"Owns\", Matches: website1, New: func(c client.Client, s *runtime.Scheme) reconcile { return (&p%d.Reconciler{Client: c, Scheme: s}).Reconcile }})\n", c.name, i)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte(strings.NewReplacer("// USES\n", uses, "// LIST\n", list).Replace(simulateMain)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("go", "run", "./"+filepath.Base(dir))
+	cmd.Dir = "controllers"
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v\n%.3000s", err, out)
+	}
+	good := map[string]bool{"hosts": true, "rollout": true, "website": true}
+	for _, c := range websites {
+		if c.body != "" {
+			good[c.name] = c.model
+		}
+	}
+	seen := 0
+	for _, part := range strings.Split(string(out), "\n== ")[1:] {
+		head, log, _ := strings.Cut(part, "\n")
+		name, result, _ := strings.Cut(head, ": ")
+		accepted, known := good[name]
+		if !known {
+			t.Fatalf("what is %q?", name)
+		}
+		seen++
+		switch fine := result == "fine"; {
+		case accepted && !fine:
+			t.Errorf("%s is accepted, but: %s\n%s", name, result, log)
+		case !accepted && fine != unseen[name]:
+			t.Errorf("%s is refused, and the cluster says: %s\n%s", name, result, log)
+		default:
+			t.Logf("%s: accepted %v, %s", name, accepted, result)
+		}
+	}
+	if seen != len(good) {
+		t.Errorf("%d of %d ran:\n%.2000s", seen, len(good), out)
+	}
+}
+
+const simulateMain = `package main
+
+import (
+	"context"
+	"fmt"
+	"slices"
+
+	"github.com/swist/gocube/controllers/api"
+	"github.com/swist/gocube/controllers/hosts"
+	"github.com/swist/gocube/controllers/rollout"
+	"github.com/swist/gocube/controllers/simulate"
+	"github.com/swist/gocube/controllers/website"
+	appsv1 "k8s.io/api/apps/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+// USES
+)
+
+type reconcile = func(context.Context, ctrl.Request) (ctrl.Result, error)
+type deployments = map[types.NamespacedName]appsv1.Deployment
+
+func has(d appsv1.Deployment, image string) bool {
+	cs := d.Spec.Template.Spec.Containers
+	return len(cs) == 1 && cs[0].Image == image
+}
+
+func website1(site api.Website, all deployments) bool {
+	d, ok := all[client.ObjectKeyFromObject(&site)]
+	want := int32(1)
+	if site.Spec.Replicas != nil {
+		want = *site.Spec.Replicas
+	}
+	return ok && d.Spec.Replicas != nil && *d.Spec.Replicas == want && has(d, site.Spec.Image) && metav1.IsControlledBy(&d, &site)
+}
+
+func rollout1(site api.Website, all deployments) bool {
+	d, ok := all[client.ObjectKeyFromObject(&site)]
+	return site.Spec.Image == "" || ok && has(d, site.Spec.Image) && metav1.IsControlledBy(&d, &site) && site.Status.ReadyReplicas == d.Status.ReadyReplicas
+}
+
+func hosts1(site api.Website, all deployments) bool {
+	for _, host := range site.Spec.Hosts {
+		d, ok := all[types.NamespacedName{Namespace: site.Namespace, Name: site.Name + "-" + host}]
+		if !ok || !has(d, site.Spec.Image) || !metav1.IsControlledBy(&d, &site) {
+			return false
+		}
+	}
+	for key, d := range all {
+		if metav1.IsControlledBy(&d, &site) && !slices.ContainsFunc(site.Spec.Hosts, func(host string) bool { return key.Name == site.Name+"-"+host }) {
+			return false
+		}
+	}
+	return true
+}
+
+func try(name string, p simulate.Program) {
+	for seed := uint64(1); seed <= 3000; seed++ {
+		if err := simulate.Try(p, seed); err != nil {
+			fmt.Printf("\n== %s: goes wrong\n%v", name, err)
+			return
+		}
+	}
+	fmt.Printf("\n== %s: fine\n", name)
+}
+
+func main() {
+	try("website", simulate.Program{Wakes: "Owns", Matches: website1, New: func(c client.Client, s *runtime.Scheme) reconcile { return (&website.Reconciler{Client: c, Scheme: s}).Reconcile }})
+	try("rollout", simulate.Program{Wakes: "Owns", Matches: rollout1, New: func(c client.Client, s *runtime.Scheme) reconcile { return (&rollout.Reconciler{Client: c, Scheme: s}).Reconcile }})
+	try("hosts", simulate.Program{Wakes: "Owns", Hosts: true, Matches: hosts1, New: func(c client.Client, s *runtime.Scheme) reconcile { return (&hosts.Reconciler{Client: c, Scheme: s}).Reconcile }})
+// LIST
+}
+`

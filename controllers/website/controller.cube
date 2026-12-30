@@ -5,6 +5,7 @@ import (
 	"context"
 
 	"github.com/swist/gocube/controllers/api"
+	"github.com/swist/gocube/controllers/kube"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -24,8 +25,9 @@ pure type Reconciler struct {
 checked func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error)
 	requires reads(r)
 	preserves owns(&run)
-	ensures run.Key != req.NamespacedName || kept(run.Now, Ends(run.Good, err != nil || result.RequeueAfter > 0))
-	ensures run.Key != req.NamespacedName || wakes(run.Now, Ends(run.Good, err != nil || result.RequeueAfter > 0))
+	requires run.Key == req.NamespacedName
+	ensures kube.Kept(controller(), run.Now, kube.Ends(run.Good, err != nil || result.RequeueAfter > 0))
+	ensures kube.Wakes(controller(), run.Now, kube.Ends(run.Good, err != nil || result.RequeueAfter > 0))
 {
 	var site api.Website
 	if err := r.Get(ctx, req.NamespacedName, &site); err != nil {
@@ -74,6 +76,7 @@ checked func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 // SetupWithManager tells the manager when to call Reconcile.
 checked func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error
 	requires frozen(r) && mgr != nil
+	preserves owns(&run)
 {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&api.Website{}).

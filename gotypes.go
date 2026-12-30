@@ -27,7 +27,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -38,7 +37,6 @@ type compiled struct {
 	dir     string
 	exports map[string]string // package path to the file with its types
 	asked   map[string]bool
-	dirs    map[string]string // package path to where its source is
 	imp     types.Importer
 }
 
@@ -54,7 +52,7 @@ func goPackage(dir, path string) *types.Package {
 	defer compiledLock.Unlock()
 	c := compiledIn[dir]
 	if c == nil {
-		c = &compiled{dir: dir, exports: map[string]string{}, asked: map[string]bool{}, dirs: map[string]string{}}
+		c = &compiled{dir: dir, exports: map[string]string{}, asked: map[string]bool{}}
 		c.imp = importer.ForCompiler(token.NewFileSet(), "gc", func(path string) (io.ReadCloser, error) {
 			if c.exports[path] == "" {
 				return nil, fmt.Errorf("no types for %s", path)
@@ -68,18 +66,18 @@ func goPackage(dir, path string) *types.Package {
 			return nil
 		}
 		c.asked[path] = true
-		cmd := exec.Command("go", "list", "-e", "-export", "-deps", "-json=ImportPath,Export,Dir", "--", path)
+		cmd := exec.Command("go", "list", "-e", "-export", "-deps", "-json=ImportPath,Export", "--", path)
 		cmd.Dir = dir
 		out, err := cmd.Output()
 		if err != nil {
 			return nil
 		}
 		for d := json.NewDecoder(bytes.NewReader(out)); ; {
-			var p struct{ ImportPath, Export, Dir string }
+			var p struct{ ImportPath, Export string }
 			if d.Decode(&p) != nil {
 				break
 			}
-			c.exports[p.ImportPath], c.dirs[p.ImportPath] = p.Export, p.Dir
+			c.exports[p.ImportPath] = p.Export
 		}
 	}
 	pkg, err := c.imp.Import(path)
@@ -87,49 +85,6 @@ func goPackage(dir, path string) *types.Package {
 		return nil
 	}
 	return pkg
-}
-
-// markedAbove reports whether the comments right above a type have one of these markers. They aren't in
-// the compiled package, so this looks at the source.
-func (ck *Checker) markedAbove(name string, markers ...string) bool {
-	dir := ck.Dir
-	if path, _ := ck.origin(name); path != "" {
-		if goPackage(ck.Dir, path) == nil {
-			return false
-		}
-		compiledLock.Lock()
-		dir = compiledIn[ck.Dir].dirs[path]
-		compiledLock.Unlock()
-	}
-	files, _ := os.ReadDir(cmp.Or(dir, "."))
-	start := regexp.MustCompile(`^\s*(pure |checked )?(type )?` + regexp.QuoteMeta(shortName(name)) + ` struct\b`)
-	for _, f := range files {
-		if ext := filepath.Ext(f.Name()); ext != ".go" && ext != ".cube" || strings.HasSuffix(f.Name(), "_test.go") {
-			continue
-		}
-		src, err := os.ReadFile(filepath.Join(dir, f.Name()))
-		if err != nil || !bytes.Contains(src, []byte(shortName(name)+" struct")) {
-			continue
-		}
-		lines := strings.Split(string(src), "\n")
-		for i, l := range lines {
-			if !start.MatchString(l) {
-				continue
-			}
-			for i--; i >= 0; i-- {
-				above := strings.TrimSpace(lines[i])
-				if above != "" && !strings.HasPrefix(above, "//") {
-					break
-				}
-				for _, m := range markers {
-					if strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(above, "//")), "+") && strings.Contains(above, m) {
-						return true
-					}
-				}
-			}
-		}
-	}
-	return false
 }
 
 // goText writes Go's types in the words of a .cube file.
@@ -333,8 +288,8 @@ func (g goText) decl(pkg *types.Package, name string) string {
 	return ""
 }
 
-// copies gives contracts for the methods that copy something from Kubernetes, which are all
-// generated from the type.
+// copies gives contracts for the methods that copy a value and what it points to, as
+// Kubernetes generates them for its types.
 func (g goText) copies(pkg *types.Package, name string) string {
 	t, ok := pkg.Scope().Lookup(name).(*types.TypeName)
 	if !ok || t.IsAlias() || !g.mentioned["DeepCopy"] && !g.mentioned["DeepCopyInto"] {

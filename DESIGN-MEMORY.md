@@ -153,22 +153,14 @@ How checked code deals with memory that changes. Lessons 10 to 17 work today. **
 - **`Cluster` is yours**, and not a type with everything in it. So the match can only talk about kinds that you named, and that's also the list of what has to wake the controller.
 - **An object from the server is a deep copy.** What its pointers point to is equal, and the pointers themselves never are.
 
-## Choices made for one child for each item
+## Choices made for lists and finalizers
 
-- **One item stands for all.** `every` in the match becomes a claim about an item that nobody chose. So the prover never has to guess for which item it needs something, which is what makes nested `every`s slow.
-- **Nobody writes invariants for the cluster.** There are few that make sense: a part of the match always holds, or once its turn has come, and an object is as it was until then. The checker tries all of them and drops what doesn't last. What it looks for doesn't depend on your code, so an invariant with another shape is never found.
-- **Owners are checked for each object of the match**, and only if somebody else can break it with that one.
-- **After server-side apply, a zero says nothing.** In Go it can mean "I don't care", so the checker takes it that way.
-- **An error in a list counts as an error.** The checker keeps track of whether something in `errs` isn't nil, and not of how many there are.
-
-## Choices made for finalizers
-
-- **One claim, and not a list of steps.** "If the finalizer is off, it's clean" also says that it has to be on before anything is made. A rule about the order of calls would refuse other orders that are fine.
-- **A third kind of run**, which knows both what it read and what is on the server. Good runs know only the second, and any run only the first.
-- **Reads from the cache say nothing about children there.** It would be easier to believe them, and most controllers do. But then the checker would accept the most common mistake.
-- **An object that was deleted may still be there.** The claim has to say whether that's good enough.
-- **Several runs need no number.** It's enough that a run makes one thing right, and that no write breaks one. `decreases` is still there for the rest.
-- **Things outside of the cluster are facts that don't change**, and the checker forgets them after a func that makes one. A state for them, as for the cluster, would be more exact, but then somebody has to describe it.
+- **One item stands for all.** The model has one Deployment, for a name that nobody chose. So it needs no map, and the prover never has to guess for which item it needs something.
+- **A good run believes that requests about other names succeed.** Otherwise the proof about one name would need the state of all the others. The proof for each of those shows it.
+- **You write what a loop keeps.** gocube used to look for that itself, but only for a few shapes that made sense for controllers. A general way to find invariants would be welcome here.
+- **One claim, and not a list of steps.** "If the finalizer is off, there's no child" also says that it has to be on before anything is made. A rule about the order of calls would refuse other orders that are fine.
+- **Reads from the cache say nothing about children that are gone.** It would be easier to believe them, and most controllers do. But then the most common mistake would be accepted.
+- **Things outside of the cluster are a part of the model like any other.** They have a state, and requests that change it.
 
 ## Choices made for the cluster as a file
 
@@ -185,11 +177,41 @@ How checked code deals with memory that changes. Lessons 10 to 17 work today. **
 - **An interface may hide that a method uses one**, if only code outside of the package calls that method through it. The manager needs that. Otherwise the caller would believe that nothing has changed.
 - **`whenIs` is only for contracts**, and it says nothing if the type isn't known. Code has a type switch for that.
 - **The package's own contracts replace those in `std`.** So the model needs no support from the checker, and two packages can have different ones.
+- **A `trusted func` can have a body.** `CreateOrUpdate` calls your func in the middle, and a contract for that would have to say everything about both halves. So a call is checked as if the body stood there. That's slower, because each call has all the ways through it.
+- **What `Reconcile` has to promise is a contract of an interface.** Then a controller that leaves out a part can't be handed to the manager, and no new rule is needed for that.
 - **The queue is one bool**, which also counts changes that the watch hasn't delivered yet. So the model needs no list of events, and an old read is fine if the controller will hear of it.
+
+[Lesson 33](LESSON-33.md) has one proof about time for all of them.
+
+- **The small model is a number, and not a controller.** A state machine for a typical controller would be the other choice. But then each controller has to be like that one, and the Tenant isn't like the Website. All of them have a distance.
+- **An event may do nothing, as often as it likes.** So nobody has to say how many events do nothing. In exchange, what the countdown waits for has to come again and again.
+- **That it comes is proved from what the controller writes.** The caches only catch up if things stop changing. So each request that changes something has to lower the number, and that's a limit on how often it can happen.
+- **It only has to come while the number stays the same.** So a stage can wait for something else than a run, such as a Namespace that goes.
+
+## Choices made for Z3
+
+- **Z3 answers yes or no, and the rest stays here.** gocube still decides what has to be proved, and paths, transport and the like never get to Z3. It only sees conditions: numbers, equalities and cases.
+- **An int is a whole number that wraps, and not 64 bits.** Z3 can also compute with bits, but then a single `x < y && y < z` is a circuit. In return, `x & y` still only has a few rules.
+- **Z3 gets no `every`.** It could, and would then guess for which index it needs one. That often ends without an answer, and a proof that works today may fail after a small change elsewhere. So `smt.go` puts in each index and each key that comes up. What is left is a kind of question that Z3 can always answer, if it gets the time.
+- **It's a program of its own, and gocube has no dependencies.** The other way is to link its C library, which needs a C compiler. A question takes less than a millisecond, or about 20 for the largest ones about controllers.
+- **The limit is on steps, not on time.** So a proof that works on one computer works on another one, with the same version of Z3.
+- **Nothing rechecks a yes.** Z3 can write down why, and in Lean, the steps of `omega` and `grind` are checked. That would be the way to have less to trust.
+
+## Proofs from another package
+
+`kube.GetsThere(controller(), ...)` in `controllers/website` uses a proof in `controllers/kube` ([lesson 36](LESSON-36.md)).
+
+- **The other package is read and checked again**, from its `.cube` files. The alternative is to believe its generated Go, which has no proofs in it, or to write down what was checked. Then something would have to notice when that is old. Checking `kube` takes less than a tenth of a second, so I didn't.
+- **The name of the package becomes a part of each name.** `Moment` is `kube.Moment` everywhere, also in errors. So the checker has one list of declarations, as before, and didn't need to learn about packages.
+- **Only packages of the same module.** For others, gocube would have to know what `go.mod` and the module cache say.
+- **What a package trusts, its users trust too.** If two packages say something about the same func, then using both is refused.
+- **An import that only proofs use isn't in the Go that comes out**, because Go doesn't allow one that nothing uses.
 
 ## Later
 
-**The rest of the Kubernetes rules as a file.** That needs a way to use the contract of a checked func in a proof, and one model for all types of objects. Lesson 29 has a table.
+**Views of an object, and "for each field of `T`".** The controllers share the queue, the runs and the proof about time, but each one says for itself what `Create` does to a Deployment, and which of its fields matter. To share that too, a proof would have to be about any type with a name, labels and owners, and a view would have to go over the fields of `T`.
+
+**ByLogic for each kind of request.** `ByLogic(P(w))` doesn't try each case of a `data` value `w`, so you write a `switch` with the same line in every case.
 
 **Counting what's left in the cluster.** A controller that scales up and down by the length of a list needs the number of objects with some property.
 
@@ -212,4 +234,4 @@ How checked code deals with memory that changes. Lessons 10 to 17 work today. **
 - **[Goose](https://tchajed.github.io/sys-verif-fa25/notes/ownership.html)** (MIT) translates Go to a language inside a proof assistant, where you prove things by hand in Iris. A struct splits into its fields there, which is what mutexes need here. It also treats a slice's spare capacity as separate memory, because `append` may write to it.
 - **[Iris](https://6826.csail.mit.edu/2020/lec/l16-iris.md)** is the logic under Goose. A lock there gives you what it guards, and wants it back when you unlock. As there, ownership here is a separate kind of statement, and ordinary facts are the special case that can be copied.
 
-The main difference is what the memory layer sits on. There it is a program logic of its own, checked by an SMT solver or built inside a proof assistant. Here it is a thin layer over a cubical checker, and it isn't proved sound.
+The main difference is what the memory layer sits on. There it is a program logic of its own, checked by an SMT solver (Gobra uses Z3 too) or built inside a proof assistant. Here it is a thin layer over a cubical checker, and it isn't proved sound.

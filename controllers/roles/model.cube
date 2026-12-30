@@ -1,0 +1,464 @@
+package roles
+
+// model.cube: what this package believes about Kubernetes. If a proof about the controller is right and
+// the controller isn't, then look here.
+//
+// The controller makes a ClusterRole and a ClusterRoleBinding for each Website. The model follows only
+// one of the two, and doesn't say which. So what's proved goes for both.
+
+import (
+	"context"
+
+	"github.com/swist/gocube/controllers/api"
+	"github.com/swist/gocube/controllers/kube"
+	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+)
+
+// ---- The world
+
+pure type Site struct {
+	There    bool
+	Deleting bool // whether somebody has deleted it. It stays until all finalizers are off
+	Held     bool // whether our finalizer is on
+	Version  string
+}
+
+// Child is the ClusterRole or the binding.
+pure type Child struct {
+	There   bool
+	Ours    bool // whether its labels name the Website
+	Version string
+}
+
+pure type State struct {
+	Site  Site
+	Child Child
+}
+
+// settled is what the controller is for: a Website has its child, with the right labels, and if somebody
+// deletes the Website, then the finalizer comes off. Read this and safe first.
+pure func settled(c State) bool {
+	if !c.Site.There {
+		return true
+	}
+	if c.Site.Deleting {
+		return !c.Site.Held
+	}
+	return c.Site.Held && ours(c)
+}
+
+pure func ours(c State) bool { return c.Child.There && c.Child.Ours }
+
+// safe says that no child is left behind: if there's one, then the finalizer is on.
+pure func safe(c State) bool { return c.Site.Held || !c.Child.There }
+
+data Write {
+	Update(held bool, seen, version string, last bool) // to the Website. last: no other finalizer is on it
+	Create(ours bool, version string)                  // the child
+	Change(ours bool, seen, version string)            // to the child
+	Delete()                                           // the child
+}
+
+// takes says whether the server does what a request asks for.
+pure func takes(c State, w Write) bool {
+	switch w {
+	case Update(held, seen, version, last):
+		return c.Site.There && (seen == "" || seen == c.Site.Version) && (c.Site.Held || !held || !c.Site.Deleting)
+	case Create(ours, version):
+		return !c.Child.There
+	case Change(ours, seen, version):
+		return c.Child.There && (seen == "" || seen == c.Child.Version)
+	case Delete():
+		return c.Child.There
+	}
+}
+
+// The controller hears of a change to the Website, and of one to a child whose labels name it, before the
+// change or after it. A child that is deleted is gone at once. We assume that nobody puts a finalizer on it.
+pure func changed(c State, w Write) State {
+	switch w {
+	case Update(held, seen, version, last):
+		return State{Site: Site{There: held || !c.Site.Deleting || !last, Deleting: c.Site.Deleting, Held: held, Version: version}, Child: c.Child}
+	case Create(ours, version):
+		return State{Site: c.Site, Child: Child{There: true, Ours: ours, Version: version}}
+	case Change(ours, seen, version):
+		return State{Site: c.Site, Child: Child{There: true, Ours: ours, Version: version}}
+	case Delete():
+		return State{Site: c.Site, Child: Child{There: false, Ours: false, Version: ""}}
+	}
+}
+
+// may is what somebody else can do. They can make, change and delete the Website, and change and delete
+// the child. We assume that they don't touch our finalizer, and don't make a child with this name.
+pure func may(c, to State) bool {
+	return c.Site.Held == to.Site.Held && (!c.Site.Held || to.Site.There && (!c.Site.Deleting || to.Site.Deleting)) && (c.Child.There || !to.Child.There)
+}
+
+pure func heard(c, to State) bool { return c.Site != to.Site || (ours(c) || ours(to)) && c.Child != to.Child }
+
+// ---- What the controller has to do
+
+// fine: no request leaves a child behind, whatever goes wrong. So the finalizer is on before there's
+// a child, and the child is gone before the finalizer comes off.
+pure func fine(c State, w Write) bool {
+	switch w {
+	case Update(held, seen, version, last):
+		return held || !c.Child.There && (c.Site.Deleting || !c.Site.Held)
+	case Create(ours, version):
+		return c.Site.Held
+	case Change(ours, seen, version):
+		return true
+	case Delete():
+		return true
+	}
+}
+
+// steps is how far there is to go. Each one is a request.
+pure func steps(c State) int {
+	if settled(c) {
+		return 0
+	}
+	if c.Site.Deleting && c.Child.There || !c.Site.Held {
+		return 2 // the child has to go before the finalizer comes off, or the finalizer has to go on before the child
+	}
+	return 1
+}
+
+// controller is all this for kube.GetsThere, with the two proofs that it asks for.
+proof controller() kube.Model[State, Write] {
+	return kube.Model[State, Write]{
+		Takes: takes, Changed: changed, May: may, Heard: heard, Settled: settled, Steps: steps,
+		Counts: func(s State) kube.StepsFit(settled(s), steps(s)) == true { return ByLogic(kube.StepsFit(settled(s), steps(s))) },
+		Quiet: func(from, to State) kube.StaysSettled(settled(from), may(from, to), heard(from, to), settled(to)) == true {
+			return ByLogic(kube.StaysSettled(settled(from), may(from, to), heard(from, to), settled(to)))
+		},
+	}
+}
+
+// guard is safe and fine for kube.AlwaysSafe.
+proof guard() kube.Guard[State, Write, controller()] {
+	return kube.Guard[State, Write, controller()]{
+		Safe: safe, Fine: fine,
+		Request: func(s State, w Write) kube.StaysSafe(safe(s), fine(s, w), takes(s, w), safe(changed(s, w))) == true {
+			switch w {
+			case Update(held, seen, version, last):
+				return ByLogic(kube.StaysSafe(safe(s), fine(s, Update(held, seen, version, last)), takes(s, Update(held, seen, version, last)), safe(changed(s, Update(held, seen, version, last)))))
+			case Create(ours, version):
+				return ByLogic(kube.StaysSafe(safe(s), fine(s, Create(ours, version)), takes(s, Create(ours, version)), safe(changed(s, Create(ours, version)))))
+			case Change(ours, seen, version):
+				return ByLogic(kube.StaysSafe(safe(s), fine(s, Change(ours, seen, version)), takes(s, Change(ours, seen, version)), safe(changed(s, Change(ours, seen, version)))))
+			case Delete():
+				return ByLogic(kube.StaysSafe(safe(s), fine(s, Delete()), takes(s, Delete()), safe(changed(s, Delete()))))
+			}
+		},
+		Others: func(from, to State) kube.StaysSafe(safe(from), may(from, to), true, safe(to)) == true {
+			return ByLogic(kube.StaysSafe(safe(from), may(from, to), true, safe(to)))
+		},
+		Later: func(from, to State, w Write) kube.StaysSafe(fine(from, w), may(from, to), true, fine(to, w)) == true {
+			switch w {
+			case Update(held, seen, version, last):
+				return ByLogic(kube.StaysSafe(fine(from, Update(held, seen, version, last)), may(from, to), true, fine(to, Update(held, seen, version, last))))
+			case Create(ours, version):
+				return ByLogic(kube.StaysSafe(fine(from, Create(ours, version)), may(from, to), true, fine(to, Create(ours, version))))
+			case Change(ours, seen, version):
+				return ByLogic(kube.StaysSafe(fine(from, Change(ours, seen, version)), may(from, to), true, fine(to, Change(ours, seen, version))))
+			case Delete():
+				return ByLogic(kube.StaysSafe(fine(from, Delete()), may(from, to), true, fine(to, Delete())))
+			}
+		},
+	}
+}
+
+// Which is what a run is about here: a Website, and one of its two children.
+pure type Which struct {
+	Site types.NamespacedName
+	Role bool // whether the child is the ClusterRole, and not the binding
+}
+
+// allowed is what each request has to keep.
+proof allowed(r kube.Run[State, Which], w Write) bool { return fine(r.Now.State, w) && kube.Allowed(controller(), r, w) }
+
+// expected also says that if all goes well, then the server doesn't refuse it. A proof is about one of the
+// two children, and it believes that the requests about the other one succeed in a good run. It can, because
+// the same proof also goes for the other one, and there this is what it has to show.
+proof expected(r kube.Run[State, Which], w Write) bool { return fine(r.Now.State, w) && kube.Expected(controller(), r, w) }
+// ---- One run
+
+proof var run kube.Run[State, Which]
+
+const finalizer = "example.com/roles"
+
+// has says whether a finalizer is in a list.
+trusted proof has(finalizers []string, name string) bool
+
+proof viewSite(s api.Website) Site {
+	return Site{There: true, Deleting: s.DeletionTimestamp != nil, Held: has(s.Finalizers, finalizer), Version: s.ResourceVersion}
+}
+
+// siteOf is the Website that the labels of an object name.
+pure func siteOf(labels map[string]string) types.NamespacedName {
+	return types.NamespacedName{Namespace: labels["website-namespace"], Name: labels["website"]}
+}
+
+pure func viewRole(r rbacv1.ClusterRole, site types.NamespacedName) Child {
+	return Child{There: true, Ours: siteOf(r.Labels) == site, Version: r.ResourceVersion}
+}
+
+pure func viewBinding(b rbacv1.ClusterRoleBinding, site types.NamespacedName) Child {
+	return Child{There: true, Ours: siteOf(b.Labels) == site, Version: b.ResourceVersion}
+}
+
+// ownerOf is the Website that a child belongs to, by its name.
+trusted proof ownerOf(name string) types.NamespacedName
+
+// See name.go for why this is true.
+trusted pure func nameOf(site types.NamespacedName) string
+	ensures ownerOf(result) == site
+
+proof isRole(name string, r kube.Run[State, Which]) bool    { return ownerOf(name) == r.Key.Site && r.Key.Role }
+proof isBinding(name string, r kube.Run[State, Which]) bool { return ownerOf(name) == r.Key.Site && !r.Key.Role }
+
+// Nobody knows these before the server answers.
+trusted proof newVersion(c State) string
+trusted proof isLast(c State) bool
+
+trusted type client.Reader interface {
+	// It reads from a cache, which may be behind. It's never behind on what this controller read before,
+	// and the controller only takes the finalizer off after it has read that the Website is deleted.
+	Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error
+		requires obj != nil
+		preserves owns(obj) && owns(&run)
+		ensures kube.GoneOn(controller(), old(run), run) && safe(run.Now.State)
+		ensures whenIs(obj, func(s *api.Website) bool { return err != nil || s.Name == key.Name && s.Namespace == key.Namespace && s.ResourceVersion != "" })
+		ensures key != run.Key.Site || whenIs(obj, func(s *api.Website) bool { return err != nil || run.Now.Due || viewSite(*s) == run.Now.State.Site })
+		ensures key != run.Key.Site || whenIs(obj, func(s *api.Website) bool { return err != nil || s.ResourceVersion != run.Now.State.Site.Version || viewSite(*s) == run.Now.State.Site }) // a version is never used twice
+		ensures key != run.Key.Site || whenIs(obj, func(s *api.Website) bool { return err != nil || !has(s.Finalizers, finalizer) || s.DeletionTimestamp != nil || run.Now.State.Site.Held })
+		ensures key != run.Key.Site || whenIs(obj, func(s *api.Website) bool { return err != nil || s.DeletionTimestamp == nil || run.Now.State.Site.Deleting || !run.Now.State.Site.Held })
+		ensures key != run.Key.Site || whenIs(obj, func(s *api.Website) bool { return err != nil || !run.Calm || (s.DeletionTimestamp != nil) == run.Now.State.Site.Deleting })
+		ensures key != run.Key.Site || whenIs(obj, func(s *api.Website) bool { return !apierrors.IsNotFound(err) || run.Now.Due || !run.Now.State.Site.There })
+		ensures key != run.Key.Site || whenIs(obj, func(s *api.Website) bool { return !run.Good || err == nil && viewSite(*s) == run.Now.State.Site || apierrors.IsNotFound(err) && !run.Now.State.Site.There })
+		ensures whenIs(obj, func(r *rbacv1.ClusterRole) bool { return err != nil || r.Name == key.Name && r.ResourceVersion != "" })
+		ensures whenIs(obj, func(r *rbacv1.ClusterRole) bool { return ownerOf(key.Name) != run.Key.Site || !run.Good || err == nil || apierrors.IsNotFound(err) })
+		ensures whenIs(obj, func(r *rbacv1.ClusterRole) bool { return !apierrors.IsNotFound(err) || r.Name == old(r.Name) })
+		ensures !isRole(key.Name, run) || whenIs(obj, func(r *rbacv1.ClusterRole) bool { return err != nil || run.Now.Due || viewRole(*r, run.Key.Site) == run.Now.State.Child || siteOf(r.Labels) != run.Key.Site && !ours(run.Now.State) })
+		ensures !isRole(key.Name, run) || whenIs(obj, func(r *rbacv1.ClusterRole) bool { return !apierrors.IsNotFound(err) || run.Now.Due || !ours(run.Now.State) })
+		ensures !isRole(key.Name, run) || whenIs(obj, func(r *rbacv1.ClusterRole) bool { return !run.Good || err == nil && viewRole(*r, run.Key.Site) == run.Now.State.Child || apierrors.IsNotFound(err) && !run.Now.State.Child.There })
+		ensures whenIs(obj, func(b *rbacv1.ClusterRoleBinding) bool { return err != nil || b.Name == key.Name && b.ResourceVersion != "" })
+		ensures whenIs(obj, func(b *rbacv1.ClusterRoleBinding) bool { return ownerOf(key.Name) != run.Key.Site || !run.Good || err == nil || apierrors.IsNotFound(err) })
+		ensures whenIs(obj, func(b *rbacv1.ClusterRoleBinding) bool { return !apierrors.IsNotFound(err) || b.Name == old(b.Name) })
+		ensures !isBinding(key.Name, run) || whenIs(obj, func(b *rbacv1.ClusterRoleBinding) bool { return err != nil || run.Now.Due || viewBinding(*b, run.Key.Site) == run.Now.State.Child || siteOf(b.Labels) != run.Key.Site && !ours(run.Now.State) })
+		ensures !isBinding(key.Name, run) || whenIs(obj, func(b *rbacv1.ClusterRoleBinding) bool { return !apierrors.IsNotFound(err) || run.Now.Due || !ours(run.Now.State) })
+		ensures !isBinding(key.Name, run) || whenIs(obj, func(b *rbacv1.ClusterRoleBinding) bool { return !run.Good || err == nil && viewBinding(*b, run.Key.Site) == run.Now.State.Child || apierrors.IsNotFound(err) && !run.Now.State.Child.There })
+	...
+}
+
+// A request that isn't in this model says requires false, so no code here may send it.
+trusted type client.Writer interface {
+	Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error
+		requires obj != nil
+		preserves owns(obj) && owns(&run)
+		requires whenIs(obj, func(s *api.Website) bool { return false })
+		requires whenIs(obj, func(r *rbacv1.ClusterRole) bool { return !isRole(r.Name, run) || expected(run, Create(siteOf(r.Labels) == run.Key.Site, newVersion(run.Now.State))) })
+		ensures whenIs(obj, func(r *rbacv1.ClusterRole) bool { return ownerOf(old(r.Name)) != old(run.Key.Site) || !run.Good || err == nil })
+		ensures whenIs(obj, func(r *rbacv1.ClusterRole) bool { return old(isRole(r.Name, run)) || run == old(run) })
+		ensures whenIs(obj, func(r *rbacv1.ClusterRole) bool { return !old(isRole(r.Name, run)) || kube.Reached(controller(), old(run), run) })
+		ensures whenIs(obj, func(r *rbacv1.ClusterRole) bool { return !old(isRole(r.Name, run)) || kube.Did(controller(), run, Create(old(siteOf(r.Labels)) == run.Key.Site, newVersion(run.Before.State)), err) })
+		requires whenIs(obj, func(b *rbacv1.ClusterRoleBinding) bool { return !isBinding(b.Name, run) || expected(run, Create(siteOf(b.Labels) == run.Key.Site, newVersion(run.Now.State))) })
+		ensures whenIs(obj, func(b *rbacv1.ClusterRoleBinding) bool { return ownerOf(old(b.Name)) != old(run.Key.Site) || !run.Good || err == nil })
+		ensures whenIs(obj, func(b *rbacv1.ClusterRoleBinding) bool { return old(isBinding(b.Name, run)) || run == old(run) })
+		ensures whenIs(obj, func(b *rbacv1.ClusterRoleBinding) bool { return !old(isBinding(b.Name, run)) || kube.Reached(controller(), old(run), run) })
+		ensures whenIs(obj, func(b *rbacv1.ClusterRoleBinding) bool { return !old(isBinding(b.Name, run)) || kube.Did(controller(), run, Create(old(siteOf(b.Labels)) == run.Key.Site, newVersion(run.Before.State)), err) })
+	Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error
+		requires obj != nil
+		preserves owns(obj) && owns(&run)
+		requires whenIs(obj, func(s *api.Website) bool {
+			return !isIt(*s, run.Key.Site) || allowed(run, Update(has(s.Finalizers, finalizer), s.ResourceVersion, newVersion(run.Now.State), isLast(run.Now.State)))
+		})
+		ensures whenIs(obj, func(s *api.Website) bool { return isIt(*s, run.Key.Site) && kube.Reached(controller(), old(run), run) || !isIt(*s, run.Key.Site) && run == old(run) })
+		ensures whenIs(obj, func(s *api.Website) bool { return s.Name == old(s.Name) && s.Namespace == old(s.Namespace) })
+		ensures whenIs(obj, func(s *api.Website) bool {
+			return !isIt(*s, run.Key.Site) || kube.Did(controller(), run, Update(old(has(s.Finalizers, finalizer)), old(s.ResourceVersion), newVersion(run.Before.State), isLast(run.Before.State)), err)
+		})
+		requires whenIs(obj, func(r *rbacv1.ClusterRole) bool { return !isRole(r.Name, run) || expected(run, Change(siteOf(r.Labels) == run.Key.Site, r.ResourceVersion, newVersion(run.Now.State))) })
+		ensures whenIs(obj, func(r *rbacv1.ClusterRole) bool { return ownerOf(old(r.Name)) != old(run.Key.Site) || !run.Good || err == nil })
+		ensures whenIs(obj, func(r *rbacv1.ClusterRole) bool { return old(isRole(r.Name, run)) || run == old(run) })
+		ensures whenIs(obj, func(r *rbacv1.ClusterRole) bool { return !old(isRole(r.Name, run)) || kube.Reached(controller(), old(run), run) })
+		ensures whenIs(obj, func(r *rbacv1.ClusterRole) bool { return !old(isRole(r.Name, run)) || kube.Did(controller(), run, Change(old(siteOf(r.Labels)) == run.Key.Site, old(r.ResourceVersion), newVersion(run.Before.State)), err) })
+		requires whenIs(obj, func(b *rbacv1.ClusterRoleBinding) bool { return !isBinding(b.Name, run) || expected(run, Change(siteOf(b.Labels) == run.Key.Site, b.ResourceVersion, newVersion(run.Now.State))) })
+		ensures whenIs(obj, func(b *rbacv1.ClusterRoleBinding) bool { return ownerOf(old(b.Name)) != old(run.Key.Site) || !run.Good || err == nil })
+		ensures whenIs(obj, func(b *rbacv1.ClusterRoleBinding) bool { return old(isBinding(b.Name, run)) || run == old(run) })
+		ensures whenIs(obj, func(b *rbacv1.ClusterRoleBinding) bool { return !old(isBinding(b.Name, run)) || kube.Reached(controller(), old(run), run) })
+		ensures whenIs(obj, func(b *rbacv1.ClusterRoleBinding) bool { return !old(isBinding(b.Name, run)) || kube.Did(controller(), run, Change(old(siteOf(b.Labels)) == run.Key.Site, old(b.ResourceVersion), newVersion(run.Before.State)), err) })
+	Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error
+		requires obj != nil && reads(obj)
+		preserves owns(&run)
+		requires whenIs(obj, func(s *api.Website) bool { return false })
+		requires whenIs(obj, func(r *rbacv1.ClusterRole) bool { return !isRole(r.Name, run) || allowed(run, Delete()) })
+		ensures whenIs(obj, func(r *rbacv1.ClusterRole) bool { return ownerOf(r.Name) != run.Key.Site || !run.Good || err == nil || apierrors.IsNotFound(err) })
+		ensures whenIs(obj, func(r *rbacv1.ClusterRole) bool { return isRole(r.Name, old(run)) || run == old(run) })
+		ensures whenIs(obj, func(r *rbacv1.ClusterRole) bool { return !isRole(r.Name, old(run)) || kube.Reached(controller(), old(run), run) && kube.Did(controller(), run, Delete(), err) })
+		ensures whenIs(obj, func(r *rbacv1.ClusterRole) bool { return !isRole(r.Name, old(run)) || !apierrors.IsNotFound(err) || !run.Before.State.Child.There })
+		ensures whenIs(obj, func(r *rbacv1.ClusterRole) bool { return !isRole(r.Name, old(run)) || !run.Good || run.Before.State.Child.There || apierrors.IsNotFound(err) })
+		requires whenIs(obj, func(b *rbacv1.ClusterRoleBinding) bool { return !isBinding(b.Name, run) || allowed(run, Delete()) })
+		ensures whenIs(obj, func(b *rbacv1.ClusterRoleBinding) bool { return ownerOf(b.Name) != run.Key.Site || !run.Good || err == nil || apierrors.IsNotFound(err) })
+		ensures whenIs(obj, func(b *rbacv1.ClusterRoleBinding) bool { return isBinding(b.Name, old(run)) || run == old(run) })
+		ensures whenIs(obj, func(b *rbacv1.ClusterRoleBinding) bool { return !isBinding(b.Name, old(run)) || kube.Reached(controller(), old(run), run) && kube.Did(controller(), run, Delete(), err) })
+		ensures whenIs(obj, func(b *rbacv1.ClusterRoleBinding) bool { return !isBinding(b.Name, old(run)) || !apierrors.IsNotFound(err) || !run.Before.State.Child.There })
+		ensures whenIs(obj, func(b *rbacv1.ClusterRoleBinding) bool { return !isBinding(b.Name, old(run)) || !run.Good || run.Before.State.Child.There || apierrors.IsNotFound(err) })
+	Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error
+		requires false
+	DeleteAllOf(ctx context.Context, obj client.Object, opts ...client.DeleteAllOfOption) error
+		requires false
+	...
+}
+
+pure func isIt(s api.Website, key types.NamespacedName) bool { return s.Name == key.Name && s.Namespace == key.Namespace }
+
+// These only change the list of finalizers.
+trusted func controllerutil.ContainsFinalizer(o client.Object, name string) bool
+	requires o != nil && reads(o)
+	ensures whenIs(o, func(s *api.Website) bool { return result == has(s.Finalizers, name) })
+trusted func controllerutil.AddFinalizer(o client.Object, name string) (added bool)
+	requires o != nil
+	preserves owns(o)
+	ensures whenIs(o, func(s *api.Website) bool { return has(s.Finalizers, name) && added == !old(has(s.Finalizers, name)) })
+	ensures whenIs(o, func(s *api.Website) bool { return s.Name == old(s.Name) && s.Namespace == old(s.Namespace) && s.ResourceVersion == old(s.ResourceVersion) && s.DeletionTimestamp == old(s.DeletionTimestamp) })
+trusted func controllerutil.RemoveFinalizer(o client.Object, name string) (removed bool)
+	requires o != nil
+	preserves owns(o)
+	ensures whenIs(o, func(s *api.Website) bool { return !has(s.Finalizers, name) && removed == old(has(s.Finalizers, name)) })
+	ensures whenIs(o, func(s *api.Website) bool { return s.Name == old(s.Name) && s.Namespace == old(s.Namespace) && s.ResourceVersion == old(s.ResourceVersion) && s.DeletionTimestamp == old(s.DeletionTimestamp) })
+
+// The server never sets a DeletionTimestamp to the year 1.
+trusted func (t *metav1.Time) IsZero() bool
+	requires t == nil || reads(t)
+	ensures result == (t == nil)
+
+// After any other error, the controller tries again.
+trusted func reconcile.TerminalError(wrapped error) error
+	requires false
+
+// ---- CreateOrUpdate
+
+trusted func client.ObjectKeyFromObject(obj client.Object) client.ObjectKey
+	requires obj != nil && reads(obj)
+	ensures whenIs(obj, func(r *rbacv1.ClusterRole) bool { return result.Name == r.Name })
+	ensures whenIs(obj, func(b *rbacv1.ClusterRoleBinding) bool { return result.Name == b.Name })
+
+// Whether all the rest of an object is as it was, too. Nobody here knows that.
+trusted proof asItWas(was Child) bool
+
+// It's Get, and then Create or Update. If f changes nothing, then it sends nothing.
+trusted func controllerutil.CreateOrUpdate(ctx context.Context, c client.Client, obj client.Object, f controllerutil.MutateFn) (controllerutil.OperationResult, error) {
+	key := client.ObjectKeyFromObject(obj)
+	if err := c.Get(ctx, key, obj); err != nil {
+		if !apierrors.IsNotFound(err) {
+			return "unchanged", err
+		}
+		if err := f(); err != nil {
+			return "unchanged", err
+		}
+		err := c.Create(ctx, obj)
+		return "created", err
+	}
+	var was Child
+	r, role := obj.(*rbacv1.ClusterRole)
+	if role {
+		was = viewRole(*r, run.Key.Site)
+	}
+	b, binding := obj.(*rbacv1.ClusterRoleBinding)
+	if binding {
+		was = viewBinding(*b, run.Key.Site)
+	}
+	if err := f(); err != nil {
+		return "unchanged", err
+	}
+	now := was
+	if role {
+		now = viewRole(*r, run.Key.Site)
+	}
+	if binding {
+		now = viewBinding(*b, run.Key.Site)
+	}
+	nothing := asItWas(was) && now == was
+	if nothing {
+		return "unchanged", nil
+	}
+	err := c.Update(ctx, obj)
+	return "updated", err
+}
+
+// ---- What the manager listens to
+
+// These say what puts a Website in the queue: a change to one, and a change to a child whose labels name it.
+trusted proof hearsSites(b builder.Builder) bool
+trusted proof hearsRoles(b builder.Builder) bool
+trusted proof hearsBindings(b builder.Builder) bool
+
+// asksForSite says that a handler asks for the Website that the labels name.
+trusted proof asksForSite(h handler.EventHandler) bool
+
+pure func asksFor(all []reconcile.Request, site types.NamespacedName) bool {
+	return len(all) > 0 && all[0].NamespacedName == site
+}
+
+// namedBy is the Website that the labels of an object name, whatever kind of object it is.
+trusted proof namedBy(obj metav1.Object) types.NamespacedName
+
+trusted type metav1.Object interface {
+	GetLabels() map[string]string
+		requires frozen(self)
+		ensures siteOf(result) == namedBy(self)
+	...
+}
+
+trusted func handler.EnqueueRequestsFromMapFunc(fn handler.MapFunc) handler.EventHandler
+	requires fn != nil
+	requires keeps(fn, func(ctx context.Context, obj client.Object) bool { return obj != nil && frozen(obj) },
+		func(ctx context.Context, obj client.Object, result []reconcile.Request) bool {
+			return asksFor(result, namedBy(obj))
+		})
+	ensures result != nil && asksForSite(result)
+
+// With options, it may leave out some changes.
+trusted func (b *builder.Builder) For(object client.Object, opts ...builder.ForOption) *builder.Builder
+	requires object != nil && reads(object)
+	preserves owns(b)
+	ensures result == b
+	ensures len(opts) != 0 || whenIs(object, func(s *api.Website) bool { return hearsSites(*b) })
+	ensures hearsRoles(*b) == old(hearsRoles(*b)) && hearsBindings(*b) == old(hearsBindings(*b))
+trusted func (b *builder.Builder) Watches(object client.Object, eventHandler handler.EventHandler, opts ...builder.WatchesOption) *builder.Builder
+	requires object != nil && reads(object) && eventHandler != nil
+	preserves owns(b)
+	ensures result == b
+	ensures len(opts) != 0 || !asksForSite(eventHandler) || whenIs(object, func(r *rbacv1.ClusterRole) bool { return hearsRoles(*b) })
+	ensures len(opts) != 0 || !asksForSite(eventHandler) || whenIs(object, func(r *rbacv1.ClusterRoleBinding) bool { return hearsBindings(*b) })
+	ensures !old(hearsSites(*b)) || hearsSites(*b)
+	ensures !old(hearsRoles(*b)) || hearsRoles(*b)
+	ensures !old(hearsBindings(*b)) || hearsBindings(*b)
+trusted func (b *builder.Builder) WithEventFilter(p predicate.Predicate) *builder.Builder
+	requires false
+
+// Complete asks for a Reconcile with this contract. It calls that for one Website after the other, and run
+// is about the one that it calls it for.
+trusted type reconcile.Reconciler interface {
+	Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error)
+		preserves owns(&run)
+		requires run.Key.Site == req.NamespacedName
+		ensures kube.Kept(controller(), run.Now, kube.Ends(run.Good, err != nil || result.RequeueAfter > 0))
+		ensures kube.Wakes(controller(), run.Now, kube.Ends(run.Good, err != nil || result.RequeueAfter > 0))
+}
+trusted func (b *builder.Builder) Complete(r reconcile.Reconciler) error
+	requires r != nil
+	preserves owns(&run)
+	requires owns(b) && hearsSites(*b) && hearsRoles(*b) && hearsBindings(*b)
+	ensures owns(b)

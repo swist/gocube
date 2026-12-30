@@ -244,9 +244,6 @@ func elim(e VElim, x Value) Value {
 	case VIf:
 		return choose(x.Cond, func() Value { return elim(e, x.Then) }, func() Value { return elim(e, x.Else) })
 	case VPrim:
-		if x.Op == "copied" && e.Field > 0 {
-			return copyOf(elim(e, x.Args[0]), x.Args[1], eval(e.Params, e.D.Cons[0].Fields[e.Field-1]))
-		}
 	}
 	e.X = x
 	return e
@@ -472,9 +469,6 @@ func prim(op string, args ...Value) Value {
 			return VPrim{Op: op, Args: args}
 		}
 		return VLam{"i", func(Value) Value { return VLit{true} }}
-	}
-	if v := copyPrim(op, args); v != nil {
-		return v
 	}
 	// Build(n, f) is the slice of f(0) up to f(n-1).
 	if op == "len" || op == "at" {
@@ -763,6 +757,33 @@ func equalAll(level int, a, b []Value) bool {
 // equal decides definitional equality of two values of the same type.
 // level is the number of variables in scope, used to invent fresh ones.
 func equal(level int, a, b Value) bool {
+	// The prover asks this all the time, and mostly about variables and their fields.
+	for {
+		if x, ok := a.(VVar); ok {
+			switch y := b.(type) {
+			case VVar:
+				return x.Level == y.Level
+			case VElim:
+				return false
+			}
+			break
+		}
+		x, ok := a.(VElim)
+		if !ok {
+			break
+		}
+		if _, ok := b.(VVar); ok {
+			return false
+		}
+		y, ok := b.(VElim)
+		if !ok || x.Field == 0 || y.Field == 0 {
+			break
+		}
+		if x.Field != y.Field || x.D != y.D {
+			return false
+		}
+		a, b = x.X, y.X
+	}
 	// Eta: a function (or path) equals g if they agree on a fresh argument.
 	_, la := a.(VLam)
 	_, lb := b.(VLam)

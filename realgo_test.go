@@ -147,7 +147,7 @@ func TestRealGoReject(t *testing.T) {
 		"wrong signature":    {`trusted func errors.Unwrap(err error) int; checked func F() { }`, "errors.Unwrap"},
 		"other way around":   {`checked func F(err error) ensures err == errFull { if !errors.Is(err, errFull) { return }; }`, "can't"},
 		"error text of nil":  {`checked func F(err error) string { return err.Error() }`, "isn't nil"},
-		"trusted body":       {`trusted func g(n int) int { return n }`, "no body"},
+		"trusted body":       {`trusted func g(n int) int { return n }`, "undefined: g"},
 		"fields of trusted":  {`trusted type sync.Once; pure type T struct { O sync.Once }; checked func F() T { return T{O: sync.Once{1}} }`, "trusted"},
 		"assign to trusted":  {`checked func F() { errFull = nil }`, "errFull"},
 		"another answer":     {`trusted func plain() int; func plain() int { return 1 }; checked func F() { x := plain(); y := plain(); assert x == y }`, "can't prove"},

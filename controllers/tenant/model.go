@@ -12,9 +12,10 @@ package tenant
 import (
 	"context"
 
-	"github.com/swist/gocube/controllers/api"
+	                                         
+	"github.com/swist/gocube/controllers/kube"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	                                              
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -23,16 +24,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
-
-// Only contracts use these, and Go wants every import to be used.
-var _ = apierrors.IsNotFound
-var _ = reconcile.TerminalError
-var _ api.Tenant
-var _ = builder.ControllerManagedBy
-var _ = controllerutil.AddFinalizer
-var _ predicate.Predicate
-var _ handler.EventHandler
-var _ metav1.ObjectMeta
 
 // ---- The cluster
 
@@ -103,11 +94,11 @@ type Write struct { tag int; c0 *struct{ f0 bool; f1 string; f2 string; f3 bool 
      func changed(c Cluster, w Write) Cluster {
 	switch cube := w ; cube.tag {
 	case 0                                 : held := cube.c0.f0; _ = held; seen := cube.c0.f1; _ = seen; version := cube.c0.f2; _ = version; last := cube.c0.f3; _ = last;
-		return Cluster{Tenant: Tenant{There: held || !c.Tenant.Deleting || !last, Deleting: c.Tenant.Deleting, Held: held, Version: version}, Space: c.Space, Due: true, Running: c.Running, Added: c.Added || held && !c.Tenant.Held}
+		return Cluster{Tenant: Tenant{There: held || !c.Tenant.Deleting || !last, Deleting: c.Tenant.Deleting, Held: held, Version: version}, Space: c.Space, Due: c.Due || version != c.Tenant.Version || held != c.Tenant.Held, Running: c.Running, Added: c.Added || held && !c.Tenant.Held}
 	case 1        :
 		return Cluster{Tenant: c.Tenant, Space: Space{There: true, Leaving: false}, Due: true, Running: c.Running, Added: c.Added}
 	case 2        :
-		return Cluster{Tenant: c.Tenant, Space: Space{There: true, Leaving: true}, Due: true, Running: c.Running, Added: c.Added}
+		return Cluster{Tenant: c.Tenant, Space: Space{There: true, Leaving: true}, Due: c.Due || !c.Space.Leaving, Running: c.Running, Added: c.Added}
 	default: panic("unreachable") }
 }
 
@@ -203,13 +194,36 @@ type Event struct { tag int; c1 *struct{ f0 Write }; c2 *struct{ f0 bool }; c3 *
 
      func isWanted(c Cluster) bool { return !c.Tenant.Deleting && !c.Space.Leaving }
 
+// steps is how far there is to go. Each one waits for a good run, but 4 waits for the Namespace to go.
+     func steps(c Cluster) int {
+	if settled(c) {
+		return 0
+	}
+	if c.Space.Leaving {
+		return 4
+	}
+	if c.Tenant.Deleting {
+		if c.Space.There {
+			return 5 // it has to be deleted
+		}
+		return 1 // the finalizer has to come off
+	}
+	if !c.Tenant.Held {
+		return 3 // the finalizer has to go on
+	}
+	if c.Added {
+		return 2 // the run that did it has to end
+	}
+	return 1 // the Namespace is missing
+}
+
 // kept: a good run gets one step further, and no request goes back.
      func kept(c Cluster, e Event) bool {
 	switch cube := e ; cube.tag {
 	case 0         :
 		return true
 	case 1          : w := cube.c1.f0; _ = w;
-		return forward(c, w)
+		return kube.Near(steps(c), steps(apply(c, w)), same(c, apply(c, w))) // it brings it closer, or changes nothing
 	case 2            : more := cube.c2.f0; _ = more;
 		return true
 	case 3                 : good := cube.c3.f0; _ = good; again := cube.c3.f1; _ = again;
@@ -220,17 +234,6 @@ type Event struct { tag int; c1 *struct{ f0 Write }; c2 *struct{ f0 bool }; c3 *
 		return true
 	case 6          : to := cube.c6.f0; _ = to;
 		return true
-	default: panic("unreachable") }
-}
-
-     func forward(c Cluster, w Write) bool {
-	switch cube := w ; cube.tag {
-	case 0                                 : held := cube.c0.f0; _ = held; seen := cube.c0.f1; _ = seen; version := cube.c0.f2; _ = version; last := cube.c0.f3; _ = last;
-		return held || c.Tenant.Deleting || !settled(c)
-	case 1        :
-		return !c.Tenant.Deleting
-	case 2        :
-		return c.Tenant.Deleting
 	default: panic("unreachable") }
 }
 
@@ -252,6 +255,46 @@ type Event struct { tag int; c1 *struct{ f0 Write }; c2 *struct{ f0 bool }; c3 *
 		return true
 	case 6          : to := cube.c6.f0; _ = to;
 		return true
+	default: panic("unreachable") }
+}
+
+// isStart: a run starts.
+     func isStart(e Event) bool {
+	switch cube := e ; cube.tag {
+	case 0         :
+		return false
+	case 1          : w := cube.c1.f0; _ = w;
+		return false
+	case 2            : more := cube.c2.f0; _ = more;
+		return true
+	case 3                 : good := cube.c3.f0; _ = good; again := cube.c3.f1; _ = again;
+		return false
+	case 4          :
+		return false
+	case 5      :
+		return false
+	case 6          : to := cube.c6.f0; _ = to;
+		return false
+	default: panic("unreachable") }
+}
+
+// isStop: a run is over, one way or another.
+     func isStop(e Event) bool {
+	switch cube := e ; cube.tag {
+	case 0         :
+		return false
+	case 1          : w := cube.c1.f0; _ = w;
+		return false
+	case 2            : more := cube.c2.f0; _ = more;
+		return false
+	case 3                 : good := cube.c3.f0; _ = good; again := cube.c3.f1; _ = again;
+		return true
+	case 4          :
+		return true
+	case 5      :
+		return false
+	case 6          : to := cube.c6.f0; _ = to;
+		return false
 	default: panic("unreachable") }
 }
 
@@ -307,6 +350,9 @@ type Event struct { tag int; c1 *struct{ f0 Write }; c2 *struct{ f0 bool }; c3 *
 
                  
 
+// about says that a call is for our Tenant.
+     func about(r Run, key client.ObjectKey) bool { return r.Name == key.Name }
+
 const finalizer = "example.com/tenant"
 
 // has says whether a finalizer is in a list.
@@ -344,6 +390,7 @@ func _(a client.Reader, b interface { Get ( ctx context . Context , key client .
                                
                                                                                                                       
                                                                                                                                                 
+                                                                                                                                                                                                                 
                                                                                                                                                                                    
                                                                                                                                                                               
                                                                                                                                                                      
@@ -464,8 +511,19 @@ var _ func(*builder.Builder, client.Object, handler.EventHandler, ...builder.Wat
                                                   
 var _ func(*builder.Builder, predicate.Predicate) (*builder.Builder) = (*builder.Builder).WithEventFilter                                                                                          
                
+
+// Complete asks for a Reconcile with this contract. It calls that for one Tenant after the other, and run
+// is about the one that it calls it for.
+func _(a reconcile.Reconciler, b interface { Reconcile ( ctx context . Context , req reconcile . Request ) ( reconcile . Result , error ) ; } ) { b = a; a = b }                                              
+                                                                                
+                      
+                                         
+                                                                              
+                                                                               
+ 
 var _ func(*builder.Builder, reconcile.Reconciler) (error) = (*builder.Builder).Complete                                                                         
                   
+                     
                                                         
                 
 

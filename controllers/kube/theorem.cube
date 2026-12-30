@@ -1,0 +1,184 @@
+package kube
+
+// theorem.cube: from single events to "from some time on, it's settled". GetsThere is the claim, and AlwaysSafe
+// is the other one. Both are about any Model.
+
+// GoingOn: the controller is done, or it's at work, or it will be. This holds at every time.
+proof GoingOn[S comparable, W any](m Model[S, W], c World[S]) bool { return c.Due || c.Running || m.Settled(c.State) }
+
+// Nobody has to be calm here.
+proof GoesOn[S comparable, W any](m Model[S, W], c World[S], e Event[S, W], wakes Wakes(m, c, e) == true, on GoingOn(m, c) == true) GoingOn(m, After(m, c, e)) == true {
+	switch e {
+	case Nothing():
+		return on
+	case Arrives(w):
+		return ByLogic(GoingOn(m, After(m, c, Arrives(w))), wakes, on)
+	case Starts(more):
+		return ByLogic(GoingOn(m, After(m, c, Starts(more))), wakes, on)
+	case Ends(good, again):
+		return ByLogic(GoingOn(m, After(m, c, Ends(good, again))), wakes, on)
+	case Restarts():
+		return ByLogic(GoingOn(m, After(m, c, Restarts())), wakes, on)
+	case Others(to):
+		return ByLogic(GoingOn(m, After(m, c, Others(to))), wakes, on, m.Quiet(c.State, to))
+	}
+}
+
+proof isDue[S any](c World[S]) bool { return c.Due }
+
+proof IsBusy[S any](c World[S]) bool { return c.Running }
+
+proof SameState[S comparable](a, b World[S]) bool { return a.State == b.State }
+
+proof left[S comparable, W any](m Model[S, W], c World[S]) int { return m.Steps(c.State) }
+
+// comes: a good run ends right now, or there's nothing left to do.
+proof comes[S, W any](c World[S], e Event[S, W]) bool { return idleOr(c.Due, c.Running, IsGood(e)) }
+
+proof startsRun[S comparable, W any](m Model[S, W], c World[S], e Event[S, W], so IsStart(e) == true) IsBusy(After(m, c, e)) == true {
+	switch e {
+	case Nothing():
+		return ByLogic(IsBusy[S](After(m, c, Nothing())), so)
+	case Arrives(w):
+		return ByLogic(IsBusy[S](After(m, c, Arrives(w))), so)
+	case Starts(more):
+		return ByLogic(IsBusy[S](After(m, c, Starts(more))), so)
+	case Ends(good, again):
+		return ByLogic(IsBusy[S](After(m, c, Ends(good, again))), so)
+	case Restarts():
+		return ByLogic(IsBusy[S](After(m, c, Restarts())), so)
+	case Others(to):
+		return ByLogic(IsBusy[S](After(m, c, Others(to))), so)
+	}
+}
+
+// CountsOn: every event follows the countdown, and whatever changes something brings it closer.
+proof CountsOn[S comparable, W any](m Model[S, W], c World[S], e Event[S, W], does Kept(m, c, e) == true, calm IsCalm(e) == true, on GoingOn(m, c) == true) Onward(left(m, c), comes[S, W](c, e), left(m, After(m, c, e)), SameState[S](c, After(m, c, e))) == true {
+	switch e {
+	case Nothing():
+		return ByLogic(Onward(left(m, c), comes[S, W](c, Nothing()), left(m, After(m, c, Nothing())), SameState[S](c, After(m, c, Nothing()))), does, on, m.Counts(c.State))
+	case Arrives(w):
+		return ByLogic(Onward(left(m, c), comes[S, W](c, Arrives(w)), left(m, After(m, c, Arrives(w))), SameState[S](c, After(m, c, Arrives(w)))), does, on, m.Counts(c.State), m.Counts(Apply(m, c.State, w)))
+	case Starts(more):
+		return ByLogic(Onward(left(m, c), comes[S, W](c, Starts(more)), left(m, After(m, c, Starts(more))), SameState[S](c, After(m, c, Starts(more)))), does, on, m.Counts(c.State))
+	case Ends(good, again):
+		return ByLogic(Onward(left(m, c), comes[S, W](c, Ends(good, again)), left(m, After(m, c, Ends(good, again))), SameState[S](c, After(m, c, Ends(good, again)))), does, on, m.Counts(c.State))
+	case Restarts():
+		return ByLogic(Onward(left(m, c), comes[S, W](c, Restarts()), left(m, After(m, c, Restarts())), SameState[S](c, After(m, c, Restarts()))), does, on, m.Counts(c.State))
+	case Others(to):
+		return ByLogic(Onward(left(m, c), comes[S, W](c, Others(to)), left(m, After(m, c, Others(to))), SameState[S](c, After(m, c, Others(to)))), calm)
+	}
+}
+
+
+// every is CountsOn at every time after from.
+proof every[S comparable, W any](m Model[S, W], h History[World[S], Event[S, W], func(c World[S], e Event[S, W]) World[S] { return After(m, c, e) }], from Moment,
+	starts GoingOn(m, h.At(Start())) == true,
+	wakes func(t Moment) Wakes(m, h.At(t), h.What(t)) == true,
+	calm func(t Moment) IsCalm(h.What(Later(t, from))) == true,
+	does func(t Moment) Kept(m, h.At(Later(t, from)), h.What(Later(t, from))) == true,
+	t Moment) Onward(left(m, h.At(Later(t, from))), comes[S, W](h.At(Later(t, from)), h.What(Later(t, from))), left(m, After(m, h.At(Later(t, from)), h.What(Later(t, from)))), SameState[S](h.At(Later(t, from)), After(m, h.At(Later(t, from)), h.What(Later(t, from))))) == true {
+	return CountsOn(m, h.At(Later(t, from)), h.What(Later(t, from)), does(t), calm(t),
+		Always[World[S], Event[S, W], func(c World[S], e Event[S, W]) World[S] { return After(m, c, e) }, h, func(c World[S]) bool { return GoingOn(m, c) }](starts, func(u Moment, on GoingOn(m, h.At(u)) == true) GoingOn(m, After(m, h.At(u), h.What(u))) == true {
+			return GoesOn(m, h.At(u), h.What(u), wakes(u), on)
+		}, Later(t, from)))
+}
+
+// GetsThere: from some time on it's settled, and it stays like that.
+//
+// The controller keeps its contract. That's what gocube proves about the code:
+//   - wakes, does
+//
+// All of these are assumed:
+//   - starts: when the program starts, it looks at everything.
+//   - calm: after from, the others change nothing.
+//   - turn: a run that is due starts some time.
+//   - ends: a run that goes on ends some time, or the program crashes.
+//   - works: failures stop some time. And as long as nothing changes, the caches catch up. See Works.
+//
+// Lean:  ∃ t, ∀ wait, m.Settled (h.At (t + wait)).State
+proof GetsThere[S comparable, W any](m Model[S, W], h History[World[S], Event[S, W], func(c World[S], e Event[S, W]) World[S] { return After(m, c, e) }], from Moment,
+	starts GoingOn(m, h.At(Start())) == true,
+	wakes func(t Moment) Wakes(m, h.At(t), h.What(t)) == true,
+	calm func(t Moment) IsCalm(h.What(Later(t, from))) == true,
+	does func(t Moment) Kept(m, h.At(Later(t, from)), h.What(Later(t, from))) == true,
+	turn func(t Moment, due Waits(h.At(Later(t, from)).Due, h.At(Later(t, from)).Running) == true) Sometime[func(u Moment) bool { return IsStart(h.What(Later(u, from))) }, t],
+	ends func(t Moment, on IsBusy[S](h.At(Later(t, from))) == true) Sometime[func(u Moment) bool { return IsStop(h.What(Later(u, from))) }, t],
+	works func(t Moment) Works[World[S], Event[S, W], func(c World[S], e Event[S, W]) World[S] { return After(m, c, e) }, Since[World[S], Event[S, W], func(c World[S], e Event[S, W]) World[S] { return After(m, c, e) }](h, from), IsStop[S, W], IsGood[S, W], SameState[S], t],
+) Settled[func(t Moment) any { return m.Settled(h.At(t).State) == true }] {
+	return GetsToZero[World[S], Event[S, W], func(c World[S], e Event[S, W]) World[S] { return After(m, c, e) }, h, func(c World[S]) int { return left(m, c) }, comes[S, W], func(c World[S]) bool { return m.Settled(c.State) }](from,
+		func(c World[S], none IsZero(left(m, c)) == true) m.Settled(c.State) == true { return ByLogic(m.Settled(c.State), none, m.Counts(c.State)) },
+		func(t Moment) Follows(left(m, h.At(Later(t, from))), comes[S, W](h.At(Later(t, from)), h.What(Later(t, from))), left(m, After(m, h.At(Later(t, from)), h.What(Later(t, from))))) == true {
+			return ByLogic(Follows(left(m, h.At(Later(t, from))), comes[S, W](h.At(Later(t, from)), h.What(Later(t, from))), left(m, After(m, h.At(Later(t, from)), h.What(Later(t, from))))), every(m, h, from, starts, wakes, calm, does, t))
+		},
+		func(t Moment) Sometime[func(u Moment) bool { return Moves(left(m, h.At(Later(t, from))), left(m, h.At(Later(u, from))), comes[S, W](h.At(Later(u, from)), h.What(Later(u, from)))) }, t] {
+			return GoodRunComes[World[S], Event[S, W], func(c World[S], e Event[S, W]) World[S] { return After(m, c, e) }, Since[World[S], Event[S, W], func(c World[S], e Event[S, W]) World[S] { return After(m, c, e) }](h, from), isDue[S], IsBusy[S], IsStart[S, W], IsStop[S, W], IsGood[S, W], SameState[S], func(c World[S]) int { return left(m, c) }, comes[S, W]](
+				func(c World[S], e Event[S, W], so IsStart(e) == true) IsBusy(After(m, c, e)) == true { return startsRun(m, c, e, so) },
+				func(a World[S]) SameState[S](a, a) == true { return ByLogic(SameState[S](a, a)) },
+				func(a, b, c World[S]) AndThen(SameState[S](a, b), SameState[S](b, c), SameState[S](a, c)) == true { return ByLogic(AndThen(SameState[S](a, b), SameState[S](b, c), SameState[S](a, c))) },
+				func(u Moment) Onward(left(m, h.At(Later(u, from))), comes[S, W](h.At(Later(u, from)), h.What(Later(u, from))), left(m, After(m, h.At(Later(u, from)), h.What(Later(u, from)))), SameState[S](h.At(Later(u, from)), After(m, h.At(Later(u, from)), h.What(Later(u, from))))) == true { return every(m, h, from, starts, wakes, calm, does, u) },
+				turn, ends, works, t)
+		})
+}
+
+// ---- At every time
+
+// Guard is for what must never happen, whatever goes wrong: a bucket that nobody deletes any more, for
+// example. Safe says that it hasn't, and Fine says which requests a controller may send.
+pure type Guard[S, W any, m Model[S, W]] struct {
+	Safe func(s S) bool
+	Fine func(s S, w W) bool
+
+	Request proof(s S, w W) StaysSafe(Safe(s), Fine(s, w), m.Takes(s, w), Safe(m.Changed(s, w))) == true
+	Others  proof(from, to S) StaysSafe(Safe(from), m.May(from, to), true, Safe(to)) == true
+	// The contracts ask before a request is sent, and others may be faster. That changes nothing.
+	Later proof(from, to S, w W) StaysSafe(Fine(from, w), m.May(from, to), true, Fine(to, w)) == true
+}
+
+pure func StaysSafe(before, fine, takes, now bool) bool { return !before || !fine || !takes || now }
+
+// Guards: every request is a fine one.
+proof Guards[S comparable, W any](m Model[S, W], g Guard[S, W, m], c World[S], e Event[S, W]) bool {
+	switch e {
+	case Nothing():
+		return true
+	case Arrives(w):
+		return g.Fine(c.State, w)
+	case Starts(more):
+		return true
+	case Ends(good, again):
+		return true
+	case Restarts():
+		return true
+	case Others(to):
+		return true
+	}
+}
+
+proof onlySafe[S comparable, W any](m Model[S, W], g Guard[S, W, m], c World[S], e Event[S, W], guard Guards(m, g, c, e) == true, now g.Safe(c.State) == true) g.Safe(After(m, c, e).State) == true {
+	switch e {
+	case Nothing():
+		return now
+	case Arrives(w):
+		return ByLogic(g.Safe(After(m, c, Arrives(w)).State), guard, now, g.Request(c.State, w))
+	case Starts(more):
+		return now
+	case Ends(good, again):
+		return now
+	case Restarts():
+		return now
+	case Others(to):
+		return ByLogic(g.Safe(After(m, c, Others(to)).State), now, g.Others(c.State, to))
+	}
+}
+
+// AlwaysSafe: it never happens. Nobody has to be calm for this, and no run has to be good.
+//
+// Lean:  ∀ t, g.Safe (h.At t).State
+proof AlwaysSafe[S comparable, W any](m Model[S, W], g Guard[S, W, m], h History[World[S], Event[S, W], func(c World[S], e Event[S, W]) World[S] { return After(m, c, e) }],
+	starts g.Safe(h.At(Start()).State) == true,
+	guard func(t Moment) Guards(m, g, h.At(t), h.What(t)) == true,
+	t Moment) g.Safe(h.At(t).State) == true {
+	return Always[World[S], Event[S, W], func(c World[S], e Event[S, W]) World[S] { return After(m, c, e) }, h, func(c World[S]) bool { return g.Safe(c.State) }](starts,
+		func(t Moment, now g.Safe(h.At(t).State) == true) g.Safe(After(m, h.At(t), h.What(t)).State) == true { return onlySafe(m, g, h.At(t), h.What(t), guard(t), now) }, t)
+}

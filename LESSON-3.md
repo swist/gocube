@@ -56,11 +56,13 @@ At the largest int, `i + 1` is the smallest int. The checker insists that a clai
 
 ## How the checker does it
 
-- **`mustProve` and `refute` in `prove.go`.** To prove a goal, assume it's false, try every case, and look for a contradiction in each one.
-- **`impossible` and `cycle` in `prove.go`.** Each comparison becomes `x - y <= c`. Those are edges in a graph, and a contradiction is a loop whose total is negative. An `x + 3` gets two cases, one where it wrapped and one where it didn't.
+- **`mustProve` in `prove.go`.** To prove a goal, assume it's false, and look for a contradiction with what is known. If there is none, the goal may be wrong.
+- **`smt.go` and `z3.go`.** [Z3](https://github.com/Z3Prover/z3) does the looking. It gets everything as one question: can all of this be true at the same time? An `x + 3` becomes a whole number `r`, with `r = x + 3 - 2^64 * k` for some whole number `k`, and `r` has to fit in an int. So Z3 knows that it may wrap around.
 - **`If` in `check`, in `check.go`.** Each branch is checked with the condition added to what is known.
 
-This prover is about 200 lines, and it's a small cousin of Lean's `omega`. Unlike `omega`, it doesn't produce a proof that something else rechecks, so you have to trust it. As a test, it's compared with brute force on 3,000 random problems over 3-bit ints.
+This does what Lean's `omega` does, and more of it. But `omega` gives a proof that something else rechecks, and here you have to trust the answer: Z3, and the way it's asked. As a test, thousands of random conditions that are true go in, and Z3 must never find a contradiction in them.
+
+At first gocube had a prover of its own here. You can see it in the history, in `prove.go` and `linear.go`.
 
 ## Where the curves went
 

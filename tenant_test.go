@@ -18,10 +18,10 @@ const makesTenantSpace = `	if controllerutil.AddFinalizer(&tenant, finalizer) {
 `
 
 // These are ways to write the part of Reconcile in controllers/tenant that comes after the Tenant is
-// read. Each one is checked against the model there, and with settles and finalizes.
-var tenantTwoWays = []struct {
+// read. Each one is checked against the model there.
+var tenants = []struct {
 	name, deleted, made string // what it does with a deleted Tenant, and with another one
-	model, settles      bool   // whether it's accepted
+	model               bool   // whether it's accepted
 }{
 	{"the example", `		err := r.Delete(ctx, space)
 		if !apierrors.IsNotFound(err) {
@@ -29,7 +29,7 @@ var tenantTwoWays = []struct {
 		}
 		controllerutil.RemoveFinalizer(&tenant, finalizer)
 		return ctrl.Result{}, r.Update(ctx, &tenant)
-`, makesTenantSpace, true, true},
+`, makesTenantSpace, true},
 	{"asks again in a second", `		err := r.Delete(ctx, space)
 		if err == nil {
 			return ctrl.Result{RequeueAfter: 1000000000}, nil
@@ -39,7 +39,7 @@ var tenantTwoWays = []struct {
 		}
 		controllerutil.RemoveFinalizer(&tenant, finalizer)
 		return ctrl.Result{}, r.Update(ctx, &tenant)
-`, makesTenantSpace, true, true},
+`, makesTenantSpace, true},
 	{"looks before it deletes", `		var old corev1.Namespace
 		if err := r.Get(ctx, req.NamespacedName, &old); err == nil {
 			if old.DeletionTimestamp != nil {
@@ -53,7 +53,7 @@ var tenantTwoWays = []struct {
 		}
 		controllerutil.RemoveFinalizer(&tenant, finalizer)
 		return ctrl.Result{}, r.Update(ctx, &tenant)
-`, makesTenantSpace, true, true},
+`, makesTenantSpace, true},
 	{"believes the cache", `		var old corev1.Namespace
 		err := r.Get(ctx, req.NamespacedName, &old)
 		if err == nil {
@@ -64,17 +64,17 @@ var tenantTwoWays = []struct {
 		}
 		controllerutil.RemoveFinalizer(&tenant, finalizer)
 		return ctrl.Result{}, r.Update(ctx, &tenant)
-`, makesTenantSpace, false, false},
+`, makesTenantSpace, false},
 	{"doesn't wait", `		if err := r.Delete(ctx, space); err != nil && !apierrors.IsNotFound(err) {
 			return ctrl.Result{}, err
 		}
 		controllerutil.RemoveFinalizer(&tenant, finalizer)
 		return ctrl.Result{}, r.Update(ctx, &tenant)
-`, makesTenantSpace, false, false},
+`, makesTenantSpace, false},
 	{"ignores an error of Delete", `		_ = r.Delete(ctx, space)
 		controllerutil.RemoveFinalizer(&tenant, finalizer)
 		return ctrl.Result{}, r.Update(ctx, &tenant)
-`, makesTenantSpace, false, false},
+`, makesTenantSpace, false},
 	{"ignores an error of Update", `		err := r.Delete(ctx, space)
 		if !apierrors.IsNotFound(err) {
 			return ctrl.Result{}, err
@@ -82,33 +82,33 @@ var tenantTwoWays = []struct {
 		controllerutil.RemoveFinalizer(&tenant, finalizer)
 		_ = r.Update(ctx, &tenant)
 		return ctrl.Result{}, nil
-`, makesTenantSpace, false, false},
+`, makesTenantSpace, false},
 	{"never deletes", `		controllerutil.RemoveFinalizer(&tenant, finalizer)
 		return ctrl.Result{}, r.Update(ctx, &tenant)
-`, makesTenantSpace, false, false},
+`, makesTenantSpace, false},
 	{"never takes it off", `		return ctrl.Result{}, client.IgnoreNotFound(r.Delete(ctx, space))
-`, makesTenantSpace, false, false},
+`, makesTenantSpace, false},
 	{"forgets to send it", `		err := r.Delete(ctx, space)
 		if !apierrors.IsNotFound(err) {
 			return ctrl.Result{}, err
 		}
 		controllerutil.RemoveFinalizer(&tenant, finalizer)
 		return ctrl.Result{}, nil
-`, makesTenantSpace, false, false},
+`, makesTenantSpace, false},
 	{"takes another one off", `		err := r.Delete(ctx, space)
 		if !apierrors.IsNotFound(err) {
 			return ctrl.Result{}, err
 		}
 		controllerutil.RemoveFinalizer(&tenant, "example.com/other")
 		return ctrl.Result{}, r.Update(ctx, &tenant)
-`, makesTenantSpace, false, false},
+`, makesTenantSpace, false},
 	{"deletes another one", `		err := r.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: req.Name + "-old"}})
 		if !apierrors.IsNotFound(err) {
 			return ctrl.Result{}, err
 		}
 		controllerutil.RemoveFinalizer(&tenant, finalizer)
 		return ctrl.Result{}, r.Update(ctx, &tenant)
-`, makesTenantSpace, false, false},
+`, makesTenantSpace, false},
 	{"makes it first", "", `	if err := r.Create(ctx, space); err != nil && !apierrors.IsAlreadyExists(err) {
 		return ctrl.Result{}, err
 	}
@@ -116,19 +116,19 @@ var tenantTwoWays = []struct {
 		return ctrl.Result{}, r.Update(ctx, &tenant)
 	}
 	return ctrl.Result{}, nil
-`, false, false},
+`, false},
 	{"no finalizer", "", `	return ctrl.Result{}, client.IgnoreAlreadyExists(r.Create(ctx, space))
-`, false, false},
+`, false},
 	{"ignores an error of the first Update", "", `	if controllerutil.AddFinalizer(&tenant, finalizer) {
 		_ = r.Update(ctx, &tenant)
 	}
 	return ctrl.Result{}, client.IgnoreAlreadyExists(r.Create(ctx, space))
-`, false, false},
+`, false},
 	{"adds it and comes back", "", `	if controllerutil.AddFinalizer(&tenant, finalizer) {
 		return ctrl.Result{}, r.Update(ctx, &tenant)
 	}
 	return ctrl.Result{}, client.IgnoreAlreadyExists(r.Create(ctx, space))
-`, true, true},
+`, true},
 	{"only makes it if it isn't there", "", `	if controllerutil.AddFinalizer(&tenant, finalizer) {
 		if err := r.Update(ctx, &tenant); err != nil {
 			return ctrl.Result{}, err
@@ -139,7 +139,7 @@ var tenantTwoWays = []struct {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, r.Create(ctx, space)
-`, true, true},
+`, true},
 	{"ignores an error of Create", "", `	if controllerutil.AddFinalizer(&tenant, finalizer) {
 		if err := r.Update(ctx, &tenant); err != nil {
 			return ctrl.Result{}, err
@@ -147,7 +147,7 @@ var tenantTwoWays = []struct {
 	}
 	_ = r.Create(ctx, space)
 	return ctrl.Result{}, nil
-`, false, false},
+`, false},
 	{"deletes it to make it again", "", `	if controllerutil.AddFinalizer(&tenant, finalizer) {
 		if err := r.Update(ctx, &tenant); err != nil {
 			return ctrl.Result{}, err
@@ -157,33 +157,9 @@ var tenantTwoWays = []struct {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, r.Create(ctx, space)
-`, false, false},
+`, false},
 }
 
-const tenantSettles = `package tenant
-
-import (
-	"github.com/swist/gocube/controllers/api"
-	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/types"
-)
-
-const finalizer = "example.com/tenant"
-
-pure type Cluster struct { Namespaces map[types.NamespacedName]corev1.Namespace }
-
-pure func upToDate(t api.Tenant, c Cluster) bool {
-	_, ok := c.Namespaces[types.NamespacedName{Name: t.Name}]
-	return ok
-}
-
-pure func cleanedUp(t api.Tenant, c Cluster) bool {
-	_, ok := c.Namespaces[types.NamespacedName{Name: t.Name}]
-	return !ok
-}
-`
-
-// checkInControllers writes a package next to the others and builds it.
 func checkInControllers(t *testing.T, gocube string, files map[string]string) (string, error) {
 	dir, err := os.MkdirTemp("controllers", "model-")
 	if err != nil {
@@ -224,24 +200,19 @@ func TestTenant(t *testing.T) {
 	}
 	a, b := cut("\t\terr := r.Delete(ctx, space)\n", "\t}\n\n\tif controllerutil.AddFinalizer")
 	c, d := cut("\tif controllerutil.AddFinalizer", "}\n\n// SetupWithManager")
-	e, f := cut("\tpreserves owns(&run)", "{\n\tvar tenant")
-	for _, v := range tenantTwoWays {
+	_, f := cut("\tpreserves owns(&run)", "{\n\tvar tenant")
+	for _, v := range tenants {
 		t.Run(v.name, func(t *testing.T) {
 			t.Parallel()
 			deleted, made := v.deleted, v.made
 			if deleted == "" {
-				deleted = tenantTwoWays[0].deleted
+				deleted = tenants[0].deleted
 			}
 			body := whole[f:a] + deleted + whole[b:c] + made + whole[d:]
 			out, err := checkInControllers(t, gocube, map[string]string{"model.cube": files["model.cube"], "time.cube": files["time.cube"], "controller.cube": whole[:f] + body})
 			t.Logf("model: %.200s", out)
 			if (err == nil) != v.model || err != nil && !strings.Contains(out, "can't prove") {
 				t.Errorf("model: accepted is %v", err == nil)
-			}
-			out, err = checkInControllers(t, gocube, map[string]string{"model.cube": tenantSettles, "controller.cube": whole[:e] + "\tsettles upToDate\n\tfinalizes cleanedUp\n" + body})
-			t.Logf("settles: %.300s", out)
-			if (err == nil) != v.settles {
-				t.Errorf("settles: accepted is %v", err == nil)
 			}
 		})
 	}
@@ -260,8 +231,7 @@ func TestTenantMistakes(t *testing.T) {
 		"a run can stop anywhere":            {"model.cube", "return again || c.Due || settled(c) || c.Space.Leaving", "return true"},
 		"a good run can end anywhere":        {"model.cube", "return !good || oneStep(c)", "return true"},
 		"good runs may stand still":          {"model.cube", "c.Added && isWanted(c) && c.Tenant.Held", "isWanted(c)"},
-		"it may delete what it needs":        {"model.cube", "\tcase Delete():\n\t\treturn c.Tenant.Deleting\n", "\tcase Delete():\n\t\treturn true\n"},
-		"it may make it again":               {"model.cube", "\tcase Create():\n\t\treturn !c.Tenant.Deleting\n", "\tcase Create():\n\t\treturn true\n"},
+		"it may delete what it needs":        {"controller.cube", "\treturn ctrl.Result{}, client.IgnoreAlreadyExists(r.Create(ctx, space))", "\tif err := r.Delete(ctx, space); err != nil {\n\t\treturn ctrl.Result{}, err\n\t}\n\treturn ctrl.Result{}, client.IgnoreAlreadyExists(r.Create(ctx, space))"},
 		"nobody hears that it's gone":        {"model.cube", "Space: Space{There: false, Leaving: false}, Due: true", "Space: Space{There: false, Leaving: false}, Due: c.Due"},
 		"a crash empties the queue":          {"model.cube", "Due: true, Running: false", "Due: false, Running: false"},
 		"others may take the finalizer off":  {"model.cube", "return c.Tenant.Held == to.Tenant.Held && (", "return ("},
@@ -269,9 +239,15 @@ func TestTenantMistakes(t *testing.T) {
 		"Delete works at once":               {"model.cube", "return n.Name != run.Name || !apierrors.IsNotFound(err) || !run.Before.Space.There", "return true"},
 		"the cache may forget the finalizer": {"model.cube", "|| t.DeletionTimestamp != nil || run.Now.Tenant.Held })", "|| true })"},
 		"RemoveFinalizer does nothing":       {"model.cube", "return !has(t.Finalizers, name) && removed", "return removed"},
-		"right after the good run":           {"time.cube", "\t\tFrom:  t,\n", "\t\tFrom:  Start(),\n"},
-		"it never has to go":                 {"time.cube", "\t\tEnds:  ends,\n", ""},
-		"one run is enough":                  {"time.cube", "return LeavingSettles[H](", "return EmptySettles[H]("},
+		"the Namespace needn't go":           {"time.cube", "return !c.Space.Leaving && comes(c, e)", "return comes(c, e)"},
+		"it's deleted in one step":           {"model.cube", "\t\t\treturn 5 // it", "\t\t\treturn 1 // it"},
+		"it goes in no step":                 {"model.cube", "\tif c.Space.Leaving {\n\t\treturn 4\n\t}\n", ""},
+		"it's settled while it goes":         {"model.cube", "\t\treturn 4\n", "\t\treturn 0\n"},
+		"the finalizer is no step":           {"model.cube", "\t\treturn 3 // the", "\t\treturn 1 // the"},
+		"a request may change it for fun":    {"model.cube", "return kube.Near(steps(c), steps(apply(c, w)), same(c, apply(c, w)))", "return steps(apply(c, w)) <= steps(c)"},
+		"a version is used twice":            {"model.cube", "t.ResourceVersion != run.Now.Tenant.Version || ", "true || "},
+		"a run that ends is a start":         {"time.cube", "isDue, isBusy, isStart, isStop,", "isDue, isBusy, isStop, isStart,"},
+		"it writes the Tenant in every run":  {"controller.cube", "if controllerutil.AddFinalizer(&tenant, finalizer) {", "if controllerutil.AddFinalizer(&tenant, finalizer) || true {"},
 		"Reconcile promises too much":        {"controller.cube", "kept(run.Now, Ends(run.Good,", "kept(run.Now, Ends(true,"},
 		"it doesn't look at Namespaces":      {"controller.cube", "\t\tWatches(&corev1.Namespace{}, &handler.EnqueueRequestForObject{}).\n", ""},
 		"it looks at others":                 {"controller.cube", "Watches(&corev1.Namespace{},", "Watches(&corev1.Pod{},"},

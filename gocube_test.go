@@ -23,7 +23,7 @@ proof Stay[A any](x A) Path(A, x, x) { return func(i Interval) A { return x } }
 `
 
 func TestLessons(t *testing.T) {
-	for _, name := range []string{"lesson1.cube", "lesson2.cube", "lesson3.cube", "lesson4.cube", "lesson5.cube", "lesson6.cube", "lesson9.cube", "lesson10.cube", "lesson11.cube", "lesson12.cube", "lesson15.cube", "lesson16.cube", "lesson17.cube", "lesson18.cube", "lesson19.cube", "lesson20.cube", "lesson21.cube", "lesson29.cube", "lesson29-hosts.cube", "lesson33.cube", "lesson34.cube"} {
+	for _, name := range []string{"lesson1.cube", "lesson2.cube", "lesson3.cube", "lesson4.cube", "lesson5.cube", "lesson6.cube", "lesson9.cube", "lesson10.cube", "lesson11.cube", "lesson12.cube", "lesson15.cube", "lesson16.cube", "lesson17.cube", "lesson18.cube", "lesson19.cube", "lesson20.cube", "lesson21.cube", "lesson29.cube", "lesson29-hosts.cube", "lesson37.cube", "lesson38.cube"} {
 		t.Run(name, func(t *testing.T) { testLesson(t, name) })
 	}
 }
@@ -240,9 +240,9 @@ func TestProverSound(t *testing.T) {
 	for range 3000 {
 		var facts []Fact
 		for range 2 + r.IntN(4) {
-			facts = append(facts, Fact{cond(), r.IntN(2) == 0, 0})
+			facts = append(facts, Fact{cond(), r.IntN(2) == 0})
 		}
-		possible, cases := false, 5000
+		possible := false
 		for n := range int64(512) {
 			env := []int64{n&7 - 4, n>>3&7 - 4, n>>6&7 - 4}
 			all := true
@@ -251,7 +251,7 @@ func TestProverSound(t *testing.T) {
 			}
 			possible = possible || all
 		}
-		switch got := refute(3, facts, nil, 3, &cases); {
+		switch got := contradict(3, facts, 3); {
 		case got && possible:
 			t.Fatalf("refuted facts that can all hold: %v", facts)
 		case got:

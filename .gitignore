@@ -3,3 +3,4 @@
 /gocube.exe
 *.tmp.cube
 /controllers/random-*/
+/controllers/*-[0-9]*/

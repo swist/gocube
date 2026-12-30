@@ -1,139 +1,188 @@
-# Lesson 33: Conversions that Go can run
+# Lesson 33: Liveness once, for every controller
 
 ```sh
-go run . erase examples/lesson33.cube
+gocube build ./pool
+cd controllers
+gocube build ./website ./tenant ./bucket ./roles ./hosts ./rollout
 ```
 
-In [lesson 6](LESSON-6.md) a lossless conversion was a path between two types, and `Transport` along it ran the conversion. But only the checker ran it. Go saw nothing.
+"It gets there in the end" is a claim about time, and so far each controller had its own proof of it. The one for the Tenant in [lesson 32](LESSON-32.md) had 365 lines about getting there: one proof for each stage, and one that each stage isn't undone.
 
-Now `Transport` also works in a `pure func`, and there it becomes Go code.
+Now there's one proof, about a machine so small that it has nothing to do with Kubernetes. A controller only has to show that it follows that machine.
 
-## The example
+## The machine
 
-The settings of some program have three versions. `V1` says `Paused bool`, `V2` has a `State` instead, and `V3` counts the replicas above the first one.
-
-You write each step by hand, both ways, and prove that nothing is lost:
+It's a number that counts down:
 
 ```go
-pure func V1ToV2(old V1) V2 { ... }
-pure func V2ToV1(new V2) V1 { ... }
-
-proof V1Survives(old V1) V2ToV1(V1ToV2(old)) == old { ... }
-proof V2Survives(new V2) V1ToV2(V2ToV1(new)) == new { ... }
-
-proof V1IsV2() Path(any, V1, V2) {
-	return PathFromConversion(V1, V2, V1ToV2, V2ToV1, V1Survives, V2Survives)
+// n is where the countdown is, next is where it's one event later. acted says whether this event was
+// what the countdown was waiting for.
+pure func Follows(n int, acted bool, next int) bool {
+	return 0 <= n && 0 <= next && next <= n && (n == 0 || !acted || next < n)
 }
 ```
 
-`V2IsV3` is made in the same way, and `V1IsV3` joins the two.
+It never goes up. It may stand still, and most events do nothing. But if what it waits for happens, it goes down. And if that keeps happening, then it gets to zero and stays there:
 
-## What Go gets
+```lean
+theorem counts_down (left : Nat → Nat) (acts : Nat → Prop)
+    (down  : ∀ t, left (t+1) ≤ left t)
+    (moves : ∀ t, acts t → left t ≠ 0 → left (t+1) < left t)
+    (fair  : ∀ t, ∃ u, t ≤ u ∧ acts u) :
+    ∃ t₀, ∀ t, t₀ ≤ t → left t = 0
+```
 
-Everything else is worked out from the type.
+Its proof is induction on how far there is to go. It's in [`countdown.cube`](pool/countdown.cube), about 230 lines with everything that belongs to it.
 
-A whole list:
+## What a controller says
+
+How far there is to go. This is all of it for the Tenant:
 
 ```go
-pure func Upgrade(all []V1) []V3 {
-	return Transport(func(along Interval) any { return []V1IsV3()(along) }, 0, 1, all)
+pure func steps(c Cluster) int {
+	if settled(c) {
+		return 0
+	}
+	if c.Space.Leaving {
+		return 4 // the only one that waits for the Namespace, and not for a run
+	}
+	if c.Tenant.Deleting {
+		if c.Space.There {
+			return 5 // it has to be deleted
+		}
+		return 1 // the finalizer has to come off
+	}
+	if !c.Tenant.Held {
+		return 3 // the finalizer has to go on
+	}
+	if c.Added {
+		return 2 // the run that did it has to end
+	}
+	return 1 // the Namespace is missing
 }
 ```
 
-```go
-func Upgrade(all []V1) []V3 {
-	return Build(len(all), func(i int) V3 { return V2ToV3(V1ToV2(all[i])) })
-}
-```
+And one proof, `CountsOn`: whatever happens, if the controller keeps its contract and the others are calm, then the step from `steps(c)` to `steps(after(c, e))` follows the machine. There's a line for each kind of event, and the prover does the work. It's about one event, so nothing in it is about time.
 
-It's one loop for both steps. From 1 to 0 instead of from 0 to 1, and you get `Downgrade`, which calls `V2ToV1(V3ToV2(all[i]))`.
+If you get `steps` wrong, then the event where it goes wrong is refused. Say 3 instead of 5 for a Namespace that has to be deleted, and the case for `Delete()` fails, because the number would go up from 3 to 4.
 
-A function that only knows `V1`, for use on a `V3`:
-
-```go
-pure func TogglePauseV3() func(V3) V3 {
-	return Transport(func(along Interval) any { return func(V1IsV3()(along)) V1IsV3()(along) }, 0, 1, TogglePause)
-}
-```
-
-```go
-func TogglePauseV3() func(V3) V3 {
-	return func(a V3) V3 { return V2ToV3(V1ToV2(TogglePause(V2ToV1(V3ToV2(a))))) }
-}
-```
-
-The proofs are gone.
-
-## Is it worth it?
-
-For one conversion, no. Go calls `V1ToV2(x)`, which you wrote yourself. You gain when types are built from other types, and when there are proofs to bring along:
-
-- **`NothingLost`** says that `Downgrade(Upgrade(all))` is `all`. The proof is one line. `ThereAndBack` proves it once for every path, so there's no induction over the list.
-- **`ToggleTwiceV3`** says that toggling a `V3` twice does nothing. It moves the proof about `V1` along the path, and never looks inside a `V3`.
-
-Both are about the functions that Go runs, not about copies of them.
-
-## Which types work
-
-| Type | What Go does |
-|---|---|
-| the same all the way | nothing |
-| a `PathFromConversion` | calls `there`, or `back` in the other direction |
-| two paths joined, or one reversed | one call after the other, or the other direction |
-| `[]T` | one loop |
-| `func(A) B` | converts what goes in one way, and what comes out the other way |
-| a struct with type parameters, such as `Pair[A, B]` | each field |
-
-## What is refused
-
-**A new field.** `examples/newfield.cube` adds a `Zone` to `V3`. Go from `V4` to `V3` and back, and `Zone` is empty:
-
-```
-examples/newfield.cube:167:62: type mismatch
-    have  Path(V4, new, new)
-    want  Path(V4, V4{Extra: new.Extra, State: new.State, Zone: ""}, new)
-```
-
-Real upgrades often look like this. [Lesson 34](LESSON-34.md) gives the new field a place to go, and then it works.
-
-**A path that comes in as an argument.** Paths are erased, so when the program runs there's nothing to call:
-
-```go
-pure func Convert[aToB Path(any, V1, V2)](x V1) V2 {
-	return Transport(func(i Interval) any { return aToB(i) }, 0, 1, x)
-}
-```
-
-```
-this can't become Go, because it isn't known which conversion aToB is
-```
-
-**A path made with a function that Go doesn't have**: a `proof`, or a function without a name.
-
-**Not there yet**: maps, pointers, arrays, channels, functions with several parameters, structs with a `requires` or a mutex, types that a generic function gets as a parameter, and `Transport` directly in a `checked func`.
-
-If `V1` is a field of another struct, there's no path for that struct unless the field's type is a type parameter. Otherwise you write that conversion too.
-
-## What it costs
-
-- You write two functions and two proofs for each step. A proof that looks at a field needs a helper that takes the fields one by one, as in `V1Fields`.
-- A function that was moved converts on every call, in and out. If you call `TogglePauseV3` in a loop, it's better to convert once.
-- An empty list comes out as an empty list, never as `nil`. In JSON that's `[]` instead of `null`.
-- Going there and back is two loops. gocube knows that they cancel out, but it doesn't remove them.
-
-## What you have to trust
-
-The Go for each step comes with its meaning. Those meanings together have to be equal to what the theory says `Transport` is, or gocube refuses. So calling the right functions in the wrong order gets caught. What isn't checked is that the text of a step says what its meaning does, for example that `V1ToV2(x)` calls `V1ToV2`. That's a few lines for each shape, in `convert.go`.
-
-The theory itself has two new rules: `Transport` of a list goes to its elements, and `Transport` of a struct goes to its fields. They're tested as in lesson 6, not proved.
-
-## Names
-
-| Here | In papers | Lean | Closest in TypeScript |
+| gocube | Meaning | Closest in Lean | Closest in TypeScript |
 |---|---|---|---|
-| `Transport` along `PathFromConversion` | `coe` along `ua` | `e x`, for `e : A ≃ B` | calling `there(x)` |
-| the same at `[]T` | functorial action of lists | `List.map e` | `xs.map(there)` |
-| the same at `func(A) B` | conjugation | `Equiv.arrowCongr` in Mathlib | `a => there(f(back(a)))` |
-| moving `ToggleTwice` | transport of a proof | rewriting by hand with the two laws of `e` | none |
+| `steps(c)` | how far there is to go | what you give to `termination_by` | none |
+| `Follows(n, acted, next)` | one event is right for the countdown | `next ≤ n ∧ (n = 0 ∨ ¬acted ∨ next < n)` | none |
+| `Sometime[Yes, t]` | it happens at some time after `t` | `∃ u, t ≤ u ∧ Yes u` | none |
+| `GetsToZero` | the theorem above, for a cluster | `counts_down` | none |
 
-In Lean you pick `List.map` or `arrowCongr` yourself. Here the type picks it. Lean can't have univalence as it is, because there any two proofs of `A = B` are equal.
+## Why what it waits for comes
+
+`fair` is a lot to ask. It says that good runs keep coming: nothing fails in them, and they read what there really is. The first version of this lesson assumed that. Now it's proved, from smaller things:
+
+```lean
+theorem good_run_comes (due busy starts stops good : Nat → Prop) (steps : Nat → Nat) (same : Nat → Nat → Prop)
+    (begins : ∀ t, starts t → busy (t+1))
+    (closer : ∀ t u, t ≤ u → steps t = 0 ∨ same t u ∨ steps u < steps t)
+    (turn   : ∀ t, due t → ¬ busy t → ∃ u, t ≤ u ∧ starts u)
+    (ends   : ∀ t, busy t → ∃ u, t ≤ u ∧ stops u)
+    (works  : ∀ t, ∃ u, t ≤ u ∧ ∀ v, u ≤ v → stops v → same t v → good v) :
+    ∀ t, ∃ u, t ≤ u ∧ (steps t = 0 ∨ steps u < steps t ∨ good u ∨ (¬ due u ∧ ¬ busy u))
+```
+
+That's [`turns.cube`](controllers/kube/turns.cube), another 142 lines that are shared. These three are assumed:
+
+- **`turn`**: a run that is due starts some time.
+- **`ends`**: a run that goes on ends some time, or the program crashes.
+- **`works`**: failures stop some time. And as long as nothing changes, the caches catch up. So from some time on, a run that ends is a good one, unless something has changed.
+
+`closer` is what the controller has to do for it, and it's why `works` is fair to assume. Think of a controller that writes its object in every run, for no reason. Then something always changes, the cache may never catch up, and it may always read something old. So there's a new rule: **a request that changes something before it's settled has to bring it closer.** It's in the model, in `kept`:
+
+```go
+	case Arrives(w):
+		return kube.Near(steps(c), steps(apply(c, w)), same(c, apply(c, w)))
+```
+
+There can only be so many of those, because `steps` goes down each time. So at some point nothing changes any more, or it's done.
+
+The rule also needed one more fact about Kubernetes, which the contract of `Get` now says: a `resourceVersion` is never used twice for one object. So if your request has the current version, then what you read was current too.
+
+## When the number of runs isn't fixed
+
+[`pool`](pool) adds or removes one machine in each run:
+
+```go
+	if seen.Have < seen.Want {
+		return a.Scale(seen.Have, seen.Have+1)
+	}
+```
+
+So how many runs it takes depends on the cluster. A proof with one part for each stage can't do that, and here `steps` is the number of machines that are missing or too many. If a run has changed the number and hasn't ended yet, it's one more.
+
+## Do we need univalence for this?
+
+No. Univalence ([lesson 6](LESSON-6.md)) turns two types into the same one if you can convert back and forth and lose nothing. `steps` loses nearly everything: thousands of clusters are "2 to go". That's what makes the small machine small. A func in one direction, and a proof that each event fits, is all it takes. This is called a refinement map.
+
+A quotient doesn't help either. "All clusters with the same number of steps" as a type is a more complicated way to say the number.
+
+## The countdown in a running program
+
+`steps` and `Follows` are ordinary Go after `gocube build`, so a program can use them on what really happens. [`Watch`](pool/watch.go) replays a log:
+
+```
+event 1: there were 2 steps left, and then 3
+```
+
+The proof says that this can't be. So something that it assumes isn't true here: in this log, a machine went away by itself. That's worth an alert, and it says which event.
+
+It can't find everything. If no good run ever comes, no single event is wrong. `Watch` only says how long the number has stood still, and you have to choose how long is too long. It's a small example on logs that I wrote by hand, and not something that runs in a cluster.
+
+## What it costs and saves
+
+| | Own lines about time before | After |
+|---|---|---|
+| Tenant, up to five steps | 535 | 214 |
+| bucket | 253 | 174 |
+| Website | 202 | 127 |
+| roles | | 180 |
+| hosts | | 127 |
+| rollout, an apply and then a status | | 125 |
+| pool, any number of steps | | 46 |
+| shared: the countdown | | 227 |
+| shared: why a good run comes | | 142 |
+
+The lines after also prove more, because the ones before assumed that a good run comes. Since then, all but the Tenant and pool lost the rest of these lines too: [lesson 36](LESSON-36.md) has the proof from single events to "from some time on", once for all of them.
+
+- **What the server does has to be said for each controller.** That's now the largest part.
+- **It isn't faster.** `tenant`, `bucket` and `rollout` take 3 to 4 seconds, `website` 6, `hosts` 20 and `roles` 45.
+- **Some correct code is refused now.** This one writes the Tenant in every run, also if the finalizer is on already. The real server sees that nothing is different and does nothing, but the model doesn't know that:
+
+  ```go
+  controllerutil.AddFinalizer(&tenant, finalizer)
+  if err := r.Update(ctx, &tenant); err != nil {
+  ```
+
+  Put the `Update` in `if controllerutil.AddFinalizer(...)`, and it goes through.
+- **You have to find `steps`.** With the wrong one, correct code is refused. If something can go back by itself, such as a Pod that others may delete at any time, then there's no such number, and it has to be under "the others are calm".
+- **`pool` has its own copy** of `countdown.cube`, because it's in another module than the controllers. A test makes sure that they are the same.
+
+## What's assumed, and what Anvil does
+
+- **`turn`, `ends` and `works`**, as above. Anvil also assumes that failures stop and that everybody gets a turn. But it doesn't assume `ends`. Its model has each step of a run, so it proves that a run comes to an end. gocube checks that the loops in `Reconcile` end, but not that a request always gets an answer.
+- **The caches catch up.** Anvil's controllers don't have that problem, because they ask the server and not a cache.
+- **The others are calm**: after some time, nobody else changes the objects.
+- **For `roles` and `hosts`, that the other children are done changing.** Each proof is about one of them, and `works` is only about that one. The changes to the others are limited in the same way, but that all of them together come to rest isn't checked.
+- **`pool` still assumes `fair`**, because its small server has no queue.
+
+## Who had this idea before
+
+Nearly all of it is old:
+
+- **A number that goes down, checked one event at a time**, with other events allowed in between: [Namjoshi](https://kedar-namjoshi.github.io/papers/Namjoshi-FSTTCS-1997.pdf) in 1997, and [Manolios](https://khoury.northeastern.edu/~pete/pub/charme-refinement-branching-time.pdf) a few years later, who uses it to carry liveness from a small system to a large one.
+- **Liveness proved on a model, for code that follows it**: [IronFleet](https://www.andrew.cmu.edu/user/bparno/papers/ironfleet.pdf) in 2015. It proves liveness of the protocol, and the code has it because its main loop does the protocol's steps.
+- **Both together**: [Shipwright](https://arxiv.org/html/2507.14080v1) in 2025, for protocols with signatures. Each event has to do what a task waits for, or make its measure smaller.
+- **For controllers**: [Welder](https://cathy-cai.page/pubs/welder26.pdf) in 2026, which builds on Anvil. Its rule `Iter-ESR` is a countdown for a controller that waits for another one, and it proves whole sets of controllers together. gocube can't do that.
+- **Replaying logs against a model**: done for [TLA+](https://arxiv.org/pdf/2404.16075), and used for [Microsoft's CCF](https://arxiv.org/html/2406.17455v1).
+
+What's different here is where the proof meets the code. In Anvil, `Reconcile` is written as a state machine that sends at most one request per step, there's a second version of it as a model, and a proof that they agree. Here `Reconcile` is ordinary Go, and its contracts use the same `Kept` as the countdown.
+
+## Does it work?
+
+`pool` or the countdown itself is broken in 19 places, such as a countdown that may stand still for ever, a `steps` that is always zero, or a controller that only adds machines. `turns.cube` is broken in 10, such as changes that needn't bring it closer. All 29 are refused. The tests that break the controllers and their models pass as well, with new ones for `steps` and the new rule.

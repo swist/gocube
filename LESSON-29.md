@@ -5,9 +5,9 @@ gocube check examples/lesson29.cube
 gocube check examples/lesson29-hosts.cube
 ```
 
-`settles` proves that a controller gets there and stays there. But the rules for that are Go code inside the checker. If one of them is wrong, then the checker accepts wrong controllers, and only tests can find that.
+In [lesson 26](LESSON-26.md), gocube knows nothing about Kubernetes, and still proves that a controller gets there and stays there. The cluster is a model that you can read, and the way from there to "it gets there" is a proof. [Anvil](https://github.com/anvil-verifier/anvil) does it like that too.
 
-[Anvil](https://github.com/anvil-verifier/anvil) does it differently. The cluster is a model that you can read, and the way from there to "it gets there" is a proof. This lesson does that in gocube, for a small cluster with one object. `settles` still works as before, and none of its rules has moved yet. The end says what that would take.
+This lesson builds such a model from nothing, for a small cluster with one object. The [next one](LESSON-30.md) has the real client.
 
 ## The last step
 
@@ -44,14 +44,14 @@ proof Settles[Good, Ok func(t Time) any](
 
 A claim about time is a func from `Time` to a type. "There is a time from which it holds" is a pair: the time, and a proof that is about this time. So a proof of it has to say *which* time. Here it's right after the good run. `StaysFrom` does the induction, as in lesson 5.
 
-A proof couldn't make such a pair until now. That's new in the checker, and so is `ByLogic`:
+`ByLogic` is how a proof asks the prover:
 
 ```go
 	case Arrives(w):
 		return ByLogic(matches(apply(s, w)), held, now)
 ```
 
-It gives a path from its first argument to `true`, if that follows from the other ones. The prover that checks your contracts does the work.
+It gives a path from its first argument to `true`, if that follows from the other ones. The prover that checks your contracts does the work. If the goal is itself a comparison of bools, it's enough that both sides are always the same.
 
 | gocube | Meaning | Closest in Lean | Closest in TypeScript |
 |---|---|---|---|
@@ -72,7 +72,7 @@ The server is a struct, and what it does with a request is a func:
 		return Server{Wanted: s.Wanted, There: true, Replicas: n, Version: s.Version + 1}
 ```
 
-If you think that Kubernetes does something else, then this is the line to look at. Before, you'd have had to find it in `settles.go`.
+If you think that Kubernetes does something else, then this is the line to look at.
 
 Four things can happen, one at a time:
 
@@ -113,42 +113,53 @@ checked func Reconcile(a *API) error
 	...
 ```
 
-`Reconcile` is ordinary Go, and the checker needs no rule about controllers for it. It finds the usual mistakes all the same. Delete the object before you create it again, and `Send` complains, because `Get` may have shown you something old:
+`Reconcile` is ordinary Go, and the usual mistakes are found. Delete the object before you create it again, and `Send` complains, because `Get` may have shown you something old:
 
 ```
 can't prove what API.Send requires
     need  !(((a after API.Get).Now.There && (a after API.Get).Now.Replicas == (a after API.Get).Now.Wanted))
 ```
 
-[`lesson29-hosts.cube`](examples/lesson29-hosts.cube) has a map of objects, and a loop that makes one for each host. That goes through as well. It needs two invariants, which `settles` finds by itself.
+[`lesson29-hosts.cube`](examples/lesson29-hosts.cube) has a map of objects, and a loop that makes one for each host. That goes through as well, with two invariants.
 
 ## What it doesn't do
 
 - **It's a small cluster.** The objects have a number of replicas and a version. There are no owners, labels, statuses or finalizers.
 - **The code uses `API` and not the real client.** [Lesson 30](LESSON-30.md) does it with the real one.
-- **`does` isn't tied to the code yet.** The checker proves the contracts of `Send` and `Reconcile`, and you have to see for yourself that they say the same as `kept`. If you change one and forget the other, nothing complains. In lesson 30 they use the same words.
-- **That there will be a good run is assumed.** `settles` at least checks that something wakes the controller.
+- **`does` isn't tied to the code yet.** The checker proves the contracts of `Send` and `Reconcile`, and you have to see for yourself that they say the same as `kept`. If you change one and forget the other, nothing complains. In lesson 30 they use the same words, and one that is left out is noticed.
+- **That there will be a good run is assumed.** Lesson 30 proves that something calls the controller again, and [lesson 33](LESSON-33.md) that a good run comes.
 - **The hosts have no proof about time.** `GetsThere` is written for the server with one object.
 
 ## What is trusted
 
 - **`Server`, `apply`, `Event`, and the contracts of `Get` and `Send`**: about 100 lines that you can read.
-- **The checker.** Pairs in proofs and `ByLogic` are new there, about 80 lines, and they know nothing about Kubernetes. One rule goes a bit further: in `case Finishes():`, everything that is known about the event is known about `Finishes()`.
+- **The checker.** It has pairs in proofs and `ByLogic`, about 80 lines, and knows nothing about Kubernetes. One rule goes a bit further: in `case Finishes():`, everything that is known about the event is known about `Finishes()`.
 
-## Moving the rest
+## What the checker has for this
 
-| Now in the checker | As a `.cube` file | What's missing |
+All of it is about Go in general:
+
+| In gocube | What a model uses it for | Where |
 |---|---|---|
-| from single runs to "from then on" | done. In [lesson 32](LESSON-32.md) it takes several runs | a number of runs that depends on the cluster, as with `decreases` |
-| what the server does | works in small | one model for all types of objects. The checker has no way to say "for each field of `T`", and a merge patch needs that |
-| what a cache may show | works in small | nothing that I know of |
-| that others change nothing | works in small, and could say more: a rule for what they *may* do, such as making Pods at any time, but none for a claim that is being deleted | nothing that I know of |
-| the state of the cluster during a run | works with the real client, see [lesson 30](LESSON-30.md) | nothing |
-| that the contracts are what the theorem needs | both use `kept` and `after`, see lesson 30 | a rule that turns the contract of a checked func into a `proof`. Until then you have to see for yourself that no contract was left out |
-| what loops keep | you write it | nothing, but it's more to write |
-| what wakes the controller | works for `For` and `Owns`, see lesson 30 | options, and handlers of your own |
+| pairs in proofs, and `ByLogic` | "there's a time from which", and single events | this lesson |
+| `proof var` | the state of the cluster during a run | [lesson 30](LESSON-30.md) |
+| `whenIs(x, func(p *T) bool { ... })` | what `Update` does to a `client.Object` | lesson 30 |
+| a package's own `trusted type client.Writer` | what the client does, in this model | lesson 30 |
+| an interface whose methods have contracts | that `Reconcile` promises what the proof needs | lesson 30 |
+| a `trusted func` with a body | `CreateOrUpdate` | [lesson 28](LESSON-28.md) |
+| the `.cube` files of another package | one proof about time for all controllers | [lesson 36](LESSON-36.md) |
+| `keeps(f, before, after)` | what a func that you hand over has to give | below |
 
-The contract as a proof would be new in the checker. It's about Go in general and not about Kubernetes.
+This is `keeps`, from the contract of `EnqueueRequestsFromMapFunc` in the model of `roles`. The first func says what holds before a call. The second gets the parameters and then the results, and says what has to be true of them:
+
+```go
+	requires keeps(fn, func(ctx context.Context, obj client.Object) bool { return obj != nil && frozen(obj) },
+		func(ctx context.Context, obj client.Object, result []reconcile.Request) bool {
+			return asksFor(result, namedBy(obj))
+		})
+```
+
+One thing is missing: "for each field of `T`". With that, there could be one model for all types of objects. Today each model lists the fields that it's about.
 
 ## Does it work?
 

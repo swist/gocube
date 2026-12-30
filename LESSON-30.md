@@ -10,42 +10,45 @@ gocube build ./website
 | File | What's in it |
 |---|---|
 | [`controller.cube`](controllers/website/controller.cube) | the controller |
-| [`model.cube`](controllers/website/model.cube) | what we believe about Kubernetes and the manager, about 400 lines |
-| [`time.cube`](controllers/website/time.cube) | the proof that it gets there and stays there, and that it's always called again if it isn't there yet |
+| [`model.cube`](controllers/website/model.cube) | what we believe about Kubernetes for this controller, about 330 lines |
+| [`kube`](controllers/kube) | what all controllers share: the queue, the runs, and the proof that it gets there and stays there. See [lesson 36](LESSON-36.md) |
 
-`settles` isn't used, and the checker has no rule about Kubernetes for any of this.
+gocube has no rule about Kubernetes for any of this.
 
 ## What you write in the controller
 
-Four lines, between the signature and the body of `Reconcile`. The body is Go as you know it.
+Five lines, between the signature and the body of `Reconcile`. The body is Go as you know it.
 
 ```go
 checked func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error)
 	requires reads(r)
 	preserves owns(&run)
-	ensures run.Key != req.NamespacedName || kept(run.Now, Ends(run.Good, err != nil || result.RequeueAfter > 0))
-	ensures run.Key != req.NamespacedName || wakes(run.Now, Ends(run.Good, err != nil || result.RequeueAfter > 0))
+	requires run.Key == req.NamespacedName
+	ensures kube.Kept(controller(), run.Now, kube.Ends(run.Good, err != nil || result.RequeueAfter > 0))
+	ensures kube.Wakes(controller(), run.Now, kube.Ends(run.Good, err != nil || result.RequeueAfter > 0))
 ```
 
-If the run was about our Website, then the last two lines say:
+The first one of these says that this run is for the Website that the proof is about. `controller()` is the model of this controller, in `model.cube`. The last two lines say:
 
-- **`kept`**: if nothing failed and it read what there really is, then the cluster matches at the end.
-- **`wakes`**: however the run went, the cluster matches at the end, or `Reconcile` will be called again.
+- **`Kept`**: if nothing failed and it read what there really is, then the cluster matches at the end.
+- **`Wakes`**: however the run went, the cluster matches at the end, or `Reconcile` will be called again.
 
 ## A variable that only proofs see
 
 `run` is new:
 
 ```go
-pure type Run struct {
-	Now    Cluster              // what there is at this moment, and whether another run is due
-	Before Cluster              // right before the last request arrived
-	Key    types.NamespacedName // the Website that this is about
-	Calm   bool                 // nobody else changes anything, and the caches know what others did before
-	Good   bool                 // also nothing fails, and what it reads is what there is
+// in kube
+pure type Run[S, K any] struct {
+	Now    World[S] // what there is at this moment, and whether another run is due
+	Before World[S] // right before the last request arrived
+	Key    K        // what this is about
+	Calm   bool     // nobody else changes anything, and the caches know what others did before
+	Good   bool     // also nothing fails, and what it reads is what there is
 }
 
-proof var run Run
+// in website
+proof var run kube.Run[State, types.NamespacedName]
 ```
 
 No Go code can know what the server has right now, but a contract has to talk about it. A `proof var` is for that. It's gone when the program runs, so code that uses it is refused:
@@ -63,7 +66,7 @@ These contracts are in `model.cube` and take the place of the ones that come wit
 ```go
 Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error
 	requires whenIs(obj, func(d *appsv1.Deployment) bool {
-		return !run.Calm || !isIt(*d, run.Key) || kept(run.Now, Arrives(Update(viewDeploy(*d, ...), d.ResourceVersion, ...)))
+		return !isIt(*d, run.Key) || kube.Allowed(controller(), run, Update(viewDeploy(*d, ...), d.ResourceVersion, ...))
 	})
 ```
 
@@ -71,13 +74,13 @@ Read it as: if this is our Deployment, and nobody else is changing things, then 
 
 | gocube | Meaning | Closest in Lean | Closest in TypeScript |
 |---|---|---|---|
-| `proof var run Run` | a value that only proofs see | none in plain Lean, ghost state in Verus | `declare const run: Run`, but code could use that |
+| `proof var run kube.Run[...]` | a value that only proofs see | none in plain Lean, ghost state in Verus | `declare const run: Run`, but code could use that |
 | `whenIs(x, func(p *T) bool { return P })` | if there's a `*T` in `x`, then `P` | `∀ p, x = .t p → P p` | `x instanceof T ? P : true` |
-| `kept(s, e)` | the controller did what it has to do | a `Prop` about one step | none |
+| `kube.Kept(m, s, e)` | the controller did what it has to do | a `Prop` about one step | none |
 
 ## Who calls Reconcile again
 
-`Cluster` has a field for the queue:
+`World` is the state of the cluster, with a field for the queue:
 
 ```go
 	Due bool // whether another run will start
@@ -95,7 +98,7 @@ if *deploy.Spec.Replicas == replicas {
 
 If the Deployment has our owner, then that's fine: it has changed since, so the controller will hear of it. If it hasn't, then nobody calls. So this is refused, and it goes through if the condition also has `metav1.IsControlledBy(&deploy, &site)`.
 
-The proof in `time.cube` goes like this:
+The proof in `kube` goes like this:
 
 1. At every time, the cluster matches, or a run is going on, or one is due. In Lean that's an induction for `∀ t, goingOn (at t)`.
 2. So as long as it doesn't match, there's always another run.
@@ -120,33 +123,36 @@ can't prove what builder.Builder.Complete requires
 
 ## The contracts and the proof use the same words
 
-In lesson 29 you had to compare the contracts with the theorem yourself. Now both call the same funcs: `kept` and `wakes` are what the controller has to do, and `takes` and `changed` are what the server does. If you change one of them, the code and the proof about time are both checked again.
+In lesson 29 you had to compare the contracts with the theorem yourself. Now both use the same words: `Kept` and `Wakes` are what the controller has to do, and `takes` and `changed` are what the server does. If you change one of them, the code and the proof about time are both checked again.
 
-Two things are still up to the reader: that each contract for a request really asks for `kept`, and that `Reconcile` has both of its `ensures`. If you delete one of these lines, nothing complains.
+If you forget one of the contracts of `Reconcile`, that's noticed as well. The manager only takes a `Reconciler`, and the model says what one has to promise:
 
-## Compared with `settles`
+```go
+trusted type reconcile.Reconciler interface {
+	Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error)
+		preserves owns(&run)
+		requires run.Key == req.NamespacedName
+		ensures kube.Kept(controller(), run.Now, kube.Ends(run.Good, err != nil || result.RequeueAfter > 0))
+		ensures kube.Wakes(controller(), run.Now, kube.Ends(run.Good, err != nil || result.RequeueAfter > 0))
+}
+```
 
-I wrote 20 versions of this `Reconcile` and gave each to both. They agree on 18:
+Leave out `Wakes` in the controller, and `Complete(r)` is refused:
 
-| Version | Model | `settles` |
-|---|---|---|
-| the one in the file, and three other correct ones | yes | yes |
-| 14 wrong ones, such as only scaling up, forgetting the image, ignoring an error, or leaving out the owner | no | no |
-| creates it if `Get` fails for any reason, and returns the error of `Create` | **yes** | no |
-| tries `Create`, then `Get` and `Update`, and comes back in a second if that fails | **yes** | no |
+```
+controller.cube:82:12: *Reconciler can't be used as reconcile.Reconciler, because its method Reconcile doesn't do without the right to change memory, as in reconcile.Reconciler.Reconcile: can't prove what is ensured here
+```
 
-The last two are correct, so here the model is the better one. If `Get` fails and the Deployment is there, then `Create` says so, and that error causes another try.
-
-`settles` is still the one to use for your own controllers. It knows about `List`, several children, statuses and finalizers, and you don't have to write a model.
+One thing is still up to the reader: that each contract for a request in `model.cube` really asks for `Allowed`. If you delete one of those lines, nothing complains.
 
 ## What it doesn't do
 
 - **It covers one Website with one Deployment**, and of these only the replicas and the image. Labels or ports could be wrong and it wouldn't say so.
-- **It leaves out** `List`, statuses, server-side apply and several children. [Lesson 32](LESSON-32.md) has finalizers. `Patch` and `DeleteAllOf` are refused, and so is a change to the Website itself.
-- **It assumes that a good run comes** if the controller is called again and again. A request that always fails, such as an image name that a webhook refuses, isn't something that a proof can help with.
+- **It leaves out** `List`, statuses, server-side apply and several children. Lessons [27](LESSON-27.md) and [28](LESSON-28.md) have those, each in a model of its own. `Patch` and `DeleteAllOf` are refused, and so is a change to the Website itself.
+- **It assumes that failures stop.** [Lesson 33](LESSON-33.md) says exactly what is assumed. A request that always fails, such as an image name that a webhook refuses, isn't something that a proof can help with.
 - **The match only stays if the others have stopped**, and the caches have seen what they did. Being called again doesn't need that.
 - **It only knows `For` and `Owns` without options.** A handler of your own with `Watches` doesn't count, and `WithEventFilter` and `TerminalError` are refused.
-- **It takes a while.** The package needs about 6 seconds, and some of the other versions up to 30. With more objects in the model, the checker may give up on correct code.
+- **It takes a while.** The package needs about 5 seconds, and some of the others up to 45.
 - **It knows Websites and Deployments.** After a `Create` or `Update` of any other type, such as a ConfigMap, nothing is known about the cluster any more. So correct code that writes one of those last is refused.
 - **The model stays in the Go that comes out.** Its types and `pure func`s are ordinary Go, so `model.go` has them, and nothing calls them. The contracts and proofs are erased.
 
@@ -167,5 +173,5 @@ The manager calls `Reconcile` through such an interface, and that's fine, becaus
 
 ## Does it work?
 
-- The model, the theorem or the contract of `Reconcile` is broken in 26 places, such as a server that ignores an update, a crash that empties the queue, or a `SetupWithManager` without `Owns`. All 26 are refused.
+- The model or the contract of `Reconcile` is broken in 16 places, such as a server that ignores an update, or a `SetupWithManager` without `Owns`. All 16 are refused. What is shared is broken in another 16, such as a crash that empties the queue.
 - Another 18 tests try to get something wrong through `proof var` and `whenIs`. Two of the things that I tried first went through: the interface above, and a `DeleteAllOf` after the last `Update`. Both are refused now.

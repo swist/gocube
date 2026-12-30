@@ -201,7 +201,7 @@ func (c Ctx) replace(level int, r Value) Ctx {
 	}
 	facts := make([]Fact, len(c.Facts))
 	for i, f := range c.Facts {
-		facts[i] = Fact{eval(env, quote(n, f.V)), f.Is, 0}
+		facts[i] = Fact{eval(env, quote(n, f.V)), f.Is}
 	}
 	if c.Want != nil {
 		c.Want = eval(env, quote(n, c.Want))
@@ -349,9 +349,6 @@ func (c Ctx) sameByLogic(e *Call) (Term, Value) {
 	y := c.check(e.Args[1], ty)
 	xv, yv := eval(c.Env, x), eval(c.Env, y)
 	goal := c.sameParts(e.Pos(), ty, xv, yv)
-	for _, f := range onlyKeys(c.level(), goal, nil) {
-		c = c.assume(f, true)
-	}
 	c.mustProve(e.Pos(), "that these are the same", goal)
 	return TPrim{Op: "arith", Args: []Term{x, y}}, VPath{ty, xv, yv}
 }
@@ -393,33 +390,16 @@ func decidable(ty Value) bool {
 	return ok && (isNum(t) || t.Op == "bool" || t.Op == "string" || t.Op == "map" && decidable(t.Args[1]))
 }
 
-// onlyKeys adds, for each map m and key k that v looks up in it: if m has k and only one key, then
-// each key of m is k. The prover doesn't count keys itself.
-func onlyKeys(level int, v Value, known []Value) []Value {
-	switch v := v.(type) {
-	case VIf:
-		for _, x := range []Value{v.Cond, v.Then, v.Else} {
-			known = onlyKeys(level, x, known)
-		}
-	case VPrim:
-		for _, a := range v.Args {
-			known = onlyKeys(level, a, known)
-		}
-		if v.Op != "has" {
-			break
-		}
-		m, k, ty := v.Args[0], v.Args[1], v.Args[2]
-		is := func(j Value) Value { return VLam{"_", func(Value) Value { return sameKey(ty, j, k) }} }
-		all := prim("every", m, VLam{"j", is}, ty, VLit{true})
-		f := implies(both(v, prim("==", prim("len", m), VLit{int64(1)})), all)
-		for _, x := range known {
-			if equal(level, x, f) {
-				return known
-			}
-		}
-		known = append(known, f)
+// byLogicToo gives the proof of want if t is a ByLogic about another bool that is always the same as the
+// one in want. That can be the case for two ways to write the same ifs: if a { if b ... } or if b { if a ... }.
+func (c Ctx) byLogicToo(t Term, got, want Value) Term {
+	p, ok := t.(TPrim)
+	g, ok1 := got.(VPath)
+	w, ok2 := want.(VPath)
+	if !ok || p.Op != "logic" || !ok1 || !ok2 || !equal(c.level(), g.Type, w.Type) || !equal(c.level(), g.R, w.R) || equal(c.level(), g.L, w.L) || !c.proves(sameKey(vBool, g.L, w.L)) {
+		return nil
 	}
-	return known
+	return TPrim{Op: "logic", Args: []Term{c.quote(w.L)}}
 }
 
 // linear is a sum of unknown ints, each some number of times. Overflow is fine:

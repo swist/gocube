@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// TestSites has the conversion webhook of lesson 35, and ways to get it wrong.
+// TestSites has the conversion webhook of lesson 39, and ways to get it wrong.
 func TestSites(t *testing.T) {
 	needsKubernetes(t)
 	gocube := buildGocube(t)

@@ -8,9 +8,9 @@ import (
 	"testing"
 )
 
-// lesson33 gives the lesson without its main.
-func lesson33(t *testing.T) string {
-	src, err := os.ReadFile("examples/lesson33.cube")
+// lesson37 gives the lesson without its main.
+func lesson37(t *testing.T) string {
+	src, err := os.ReadFile("examples/lesson37.cube")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -19,7 +19,7 @@ func lesson33(t *testing.T) string {
 }
 
 func TestConversionsInGo(t *testing.T) {
-	_, out, err := process("lesson33", []byte(lesson33(t)))
+	_, out, err := process("lesson37", []byte(lesson37(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +101,7 @@ func main() {
 `
 
 func TestConversionsRun(t *testing.T) {
-	src := strings.Replace(lesson33(t), "//go:build ignore", "", 1) + moreConversions
+	src := strings.Replace(lesson37(t), "//go:build ignore", "", 1) + moreConversions
 	_, out, err := process("more", []byte(src))
 	if err != nil {
 		t.Fatal(err)
@@ -120,7 +120,7 @@ func TestConversionsRun(t *testing.T) {
 }
 
 func TestConversionsReject(t *testing.T) {
-	base := lesson33(t)
+	base := lesson37(t)
 	line := `Transport(func(i Interval) any { return `
 	for _, c := range []struct{ name, src, msg string }{
 		{"a path that nobody knows", `pure func F[aToB Path(any, V1, V2)](x V1) V2 { return ` + line + `aToB(i) }, 0, 1, x) }`, "isn't known which conversion aToB is"},
@@ -163,12 +163,12 @@ func TestNewFieldExample(t *testing.T) {
 // TestNewFieldKept is about a new field that goes in an annotation. Without either of the
 // conditions, something is lost.
 func TestNewFieldKept(t *testing.T) {
-	b, err := os.ReadFile("examples/lesson34.cube")
+	b, err := os.ReadFile("examples/lesson38.cube")
 	if err != nil {
 		t.Fatal(err)
 	}
 	src := string(b)
-	_, out, err := process("lesson34", b)
+	_, out, err := process("lesson38", b)
 	if err != nil {
 		t.Fatal(err)
 	}

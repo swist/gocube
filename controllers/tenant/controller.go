@@ -27,8 +27,9 @@ import (
         func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
                   
                      
-                                                                                                     
-                                                                                                      
+                                        
+                                                                             
+                                                                              
  
 	var tenant api.Tenant
 	if err := r.Get(ctx, req.NamespacedName, &tenant); err != nil {
@@ -59,6 +60,7 @@ import (
 // SetupWithManager tells the manager when to call Reconcile.
         func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
                                  
+                     
  
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&api.Tenant{}).

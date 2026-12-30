@@ -54,7 +54,7 @@ func analyse(dir string, files []*source, taken map[string]bool) (a analysis) {
 	fset := token.NewFileSet()
 	file := fset.AddFile(filepath.Join(dir, "package"), -1, len(src))
 	report := func(e *Error, soft bool) {
-		msg := e.Msg
+		msg := withLines(fset, e.Msg)
 		if circle != nil && strings.HasPrefix(msg, "undefined") {
 			msg += fmt.Sprintf("\n%s and %s use each other's declarations, so that may be why", filepath.Base(circle[0].path), filepath.Base(circle[1].path))
 		}
@@ -68,11 +68,15 @@ func analyse(dir string, files []*source, taken map[string]bool) (a analysis) {
 	}()
 	var decls []*Decl
 	var p *parser
-	if e := try(func() { decls, p = parseFile(file, src, map[string]*Con{}) }); e != nil {
+	var sh *shared
+	if e := try(func() {
+		sh = readShared(fset, file, src)
+		decls, p = parseWith(file, src, sh.cons, sh.merge)
+	}); e != nil {
 		report(e, false)
 		return a
 	}
-	ck, ordered := prepare(fset, file, decls, p, taken)
+	ck, ordered := prepare(fset, file, decls, p, sh, taken)
 	for _, d := range decls {
 		a.places = append(a.places, p.places(d, fset)...)
 	}

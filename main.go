@@ -13,6 +13,7 @@ import (
 	"go/ast"
 	goparser "go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"runtime/debug"
 	"strings"
@@ -54,15 +55,20 @@ func pass(name string, src []byte, taken map[string]bool, again bool) (decls []*
 	note := ""
 	defer func() {
 		if r := recover(); r != nil {
+			if e, ok := r.(*noZ3); ok {
+				err = e
+				return
+			}
 			e, ok := r.(*Error)
 			if !ok {
 				panic(r)
 			}
-			err = &posError{fset.Position(e.Pos), note + fromInstance.Replace(e.Msg)}
+			err = &posError{fset.Position(e.Pos), note + withLines(fset, fromInstance.Replace(e.Msg))}
 		}
 	}()
-	decls, p := parseFile(file, src, map[string]*Con{})
-	ck, ordered := prepare(fset, file, decls, p, taken)
+	sh := readShared(fset, file, src)
+	decls, p := parseWith(file, src, sh.cons, sh.merge)
+	ck, ordered := prepare(fset, file, decls, p, sh, taken)
 	if again { // it passed once already
 		note = "with its type arguments written out, this fails, which is a bug in gocube: "
 	}
@@ -80,6 +86,9 @@ func pass(name string, src []byte, taken map[string]bool, again bool) (decls []*
 		panic(e)
 	}
 	note = ""
+	maps.DeleteFunc(ck.Missing, func(at token.Pos, _ string) bool { // in another package
+		return int(at) < file.Base() || int(at) > file.Base()+file.Size()
+	})
 	if len(ck.Missing) > 0 {
 		return decls, nil, fillIn(file, src, ck.Missing), nil
 	}
@@ -88,8 +97,9 @@ func pass(name string, src []byte, taken map[string]bool, again bool) (decls []*
 	if ck.Build && taken["Build"] {
 		return decls, nil, nil, fmt.Errorf("%s: Build is redefined in another file, but the checker relies on its usual meaning", name)
 	}
-	pieces := splitFiles(string(out))
-	for _, f := range pieces {
+	pieces, cubes := splitFiles(string(out)), splitFiles(string(src))
+	for i, f := range pieces {
+		pieces[i].text = withoutImports(cubes[i].text, f.text)
 		if err := checkErased(cmp.Or(f.name, name), []byte(f.text), ck.Build, ck.Sync); err != nil {
 			return decls, nil, nil, err
 		}
@@ -124,11 +134,17 @@ func usedFirst(decls []*Decl, consts map[string]*constDecl) (out []*Decl) {
 		short := shortName(d.Name)
 		names[short] = append(names[short], d)
 		full[d.Name] = true
+		for _, con := range d.Cons {
+			if strings.Contains(con.Name, ".") { // see share.go
+				names[con.Name] = append(names[con.Name], d)
+			}
+		}
 	}
 	seen := map[*Decl]bool{}
 	known := map[*constDecl]bool{}
 	var add func(d *Decl)
 	variable := false // it's for a variable, which may be what a checked func gives
+	std := false      // it's for something from another package, which knows nothing of this one
 	var look func(toks []tok, from, to int)
 	look = func(toks []tok, from, to int) {
 		for i := from; i < to; i++ {
@@ -147,13 +163,19 @@ func usedFirst(decls []*Decl, consts map[string]*constDecl) (out []*Decl) {
 			if i > 1 && toks[i-1].kind == token.PERIOD && full[toks[i-2].lit+"."+toks[i].lit] {
 				exact = toks[i-2].lit + "." + toks[i].lit // pkg.Name, and not a method that is also called Name
 			}
-			for _, u := range names[toks[i].lit] {
-				if exact != "" && u.Name != exact {
+			if strings.Contains(toks[i].lit, ".") { // see share.go
+				exact = toks[i].lit
+				for _, u := range names[exact] { // it's a constructor of that
+					add(u)
+				}
+			}
+			for _, u := range names[shortName(toks[i].lit)] {
+				if exact != "" && u.Name != exact || std && !u.Std && !strings.Contains(u.Name, ".") {
 					continue
 				}
 				if after := toks[max(i-1, 0)].kind == token.PERIOD; after && !u.Method && u.Kind != "trusted" {
 					continue // a field
-				} else if !after && strings.Contains(u.Name, ".") {
+				} else if !after && exact == "" && strings.Contains(u.Name, ".") {
 					continue // a field in its declaration, or a parameter, that has the name of something else
 				}
 				if u.Kind == "checked" && !variable {
@@ -166,8 +188,8 @@ func usedFirst(decls []*Decl, consts map[string]*constDecl) (out []*Decl) {
 	add = func(d *Decl) {
 		if !seen[d] {
 			seen[d] = true
-			old := variable
-			variable = d.Kind == "var" || d.Kind == "value"
+			old, oldStd := variable, std
+			variable, std = d.Kind == "var" || d.Kind == "value", d.Std
 			look(d.toks, d.First, d.Last)
 			for _, name := range d.Iface.embeds() {
 				for _, u := range names[shortName(name)] {
@@ -176,7 +198,7 @@ func usedFirst(decls []*Decl, consts map[string]*constDecl) (out []*Decl) {
 					}
 				}
 			}
-			variable = old
+			variable, std = old, oldStd
 			out = append(out, d)
 		}
 	}
