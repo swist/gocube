@@ -478,7 +478,7 @@ func TestWebsiteMistakes(t *testing.T) {
 	needsKubernetes(t)
 	gocube := buildGocube(t)
 	for name, c := range map[string]struct{ file, from, to string }{
-		"Update does nothing":                      {"model.cube", "There: true, Deploy: d, Version: version, Due: c.Due || c.Deploy.Owned || d.Owned", "There: true, Deploy: c.Deploy, Version: version, Due: c.Due || c.Deploy.Owned || d.Owned"},
+		"Update does nothing":                      {"model.cube", "There: true, Deploy: d, Version: version, Due: c.Due || (c.Deploy.Owned || d.Owned) &&", "There: true, Deploy: c.Deploy, Version: version, Due: c.Due || (c.Deploy.Owned || d.Owned) &&"},
 		"Create does nothing":                      {"model.cube", "There: true, Deploy: d, Version: version, Due: c.Due || d.Owned", "There: false, Deploy: d, Version: version, Due: c.Due || d.Owned"},
 		"Update ignores the version":               {"model.cube", "c.There && (seen == \"\" || seen == c.Version)", "c.There && seen == \"\""},
 		"a good run may read old ones":             {"model.cube", "return now.There && viewDeploy(d, now.Site.UID) == now.Deploy && d.ResourceVersion == now.Version", "return now.There"},
@@ -491,7 +491,7 @@ func TestWebsiteMistakes(t *testing.T) {
 		"a crash empties the queue":                {"model.cube", "Due: true, Running: false", "Due: false, Running: false"},
 		"a change by others is missed":             {"model.cube", "Due: c.Due || heard(c, to)", "Due: c.Due"},
 		"a change of the owner is missed":          {"model.cube", "(ours(c) || ours(to)) && !same(c, to)", "ours(c) && ours(to) && !same(c, to)"},
-		"a request is missed":                      {"model.cube", "Due: c.Due || c.Deploy.Owned || d.Owned", "Due: c.Due"},
+		"a request is missed":                      {"model.cube", "Due: c.Due || (c.Deploy.Owned || d.Owned) &&", "Due: c.Due &&"},
 		"the owner doesn't matter":                 {"model.cube", "return matches(c) && (!c.Site.Wanted || c.Deploy.Owned)", "return matches(c)"},
 		"it also has to do more":                   {"model.cube", "c.There && c.Deploy.Scaled &&", "c.There && c.Version == \"1\" && c.Deploy.Scaled &&"},
 		"a Website from the cache can be anything": {"model.cube", "return err != nil || missed(run) || viewSite(*s) == run.Now.Site })", "return true })"},
