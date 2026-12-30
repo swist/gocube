@@ -17,7 +17,7 @@ Six controllers also have a proof that the cluster gets to where it should be, a
 gocube build ./website ./hosts ./rollout ./bucket ./roles ./tenant
 ```
 
-What they have in common is in [`kube`](kube): the queue, the runs, and the proof that they get there ([lesson 36](../LESSON-36.md)). To write one of your own, copy the one that is closest, and start with `settled` in its `model.cube`.
+What they have in common is in [`kube`](kube): the queue, the runs, and the proof that they get there ([lesson 36](../LESSON-36.md)). To write one of your own, see [how to prove a controller correct, and live](PROVING.md).
 
 This is a module of its own, so that gocube itself needs nothing from Kubernetes.
 
