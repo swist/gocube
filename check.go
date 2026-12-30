@@ -437,6 +437,9 @@ func (c Ctx) check(e Expr, want Value) Term {
 	if isFixed(got) || isFixed(want) {
 		return c.fitTo(e, t, got, want)
 	}
+	if t := c.byLogicToo(t, got, want); t != nil {
+		return t
+	}
 	c.fits(e, got, want)
 	return t
 }
