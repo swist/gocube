@@ -250,9 +250,9 @@ func (c Ctx) hoistArgs(e *Call, then func(Ctx, []Expr) Term) Term {
 					fail(es[i].Pos(), "%s says which arguments this func can rely on, so write a func right here, or the name of a checked one", shortName(g.Decl.Name))
 				}
 				if c.Promised == nil {
-					c.Promised = map[*FuncLit]*FuncLit{}
+					c.Promised = map[*FuncLit][]Expr{}
 				}
-				es[i], c.Promised[lit] = lit, says.Args[1].(*FuncLit)
+				es[i], c.Promised[lit] = lit, says.Args[1:]
 			}
 		}
 	}

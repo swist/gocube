@@ -381,7 +381,8 @@ func (c Ctx) callLocal(k *closure, e *Call, then func(Ctx, []Value) Term) Term {
 func callsOf(d *Decl, name string) *Call { return saysOf(d, "calls", name) }
 
 // keepsOf finds keeps(f, func(x T) bool { ... }). It says that f is kept and may be called at
-// any time by anybody, as without it, but only with arguments for which that holds.
+// any time by anybody, as without it, but only with arguments for which that holds. A third argument
+// says what f has to give. Its last parameters are the results of f.
 func keepsOf(d *Decl, name string) *Call { return saysOf(d, "keeps", name) }
 
 func saysOf(d *Decl, what, name string) *Call {
@@ -820,8 +821,9 @@ func (c Ctx) putAway(lit *FuncLit, want Value, then func(Ctx, Term, Value) Term)
 		in.Locals[in.level()-1] = Local{Name: p.Name, Type: k.params[i], ID: in.level() - 1, At: p.Type.Pos(), Impure: isFunc(k.params[i])}
 	}
 	if says := c.Promised[lit]; says != nil {
-		in = in.mayRelyOn(says, k)
+		in = in.mayRelyOn(says[0].(*FuncLit), k)
 	}
+	args := in.Env[in.level()-len(k.params) : in.level() : in.level()]
 	in, named := in.namedResults(k)
 	in.funcBody(k, named, func(c Ctx, out []Value) Term {
 		c.settled(lit.Body.End, nil)
@@ -832,6 +834,9 @@ func (c Ctx) putAway(lit *FuncLit, want Value, then func(Ctx, Term, Value) Term)
 		}
 		for i, v := range out {
 			c.mayHave(lit.Body.End, v, k.results[i])
+		}
+		if says := c.Promised[lit]; len(says) > 1 {
+			c.hasToGive(lit, says[1].(*FuncLit), k, append(args, out...))
 		}
 		c.ended(lit.Body.End, out)
 		return done
@@ -851,8 +856,20 @@ func (c Ctx) putAway(lit *FuncLit, want Value, then func(Ctx, Term, Value) Term)
 // mayRelyOn gives a kept func what keeps(f, says) promises about its arguments, which are the
 // last variables of c.
 func (c Ctx) mayRelyOn(says *FuncLit, k *closure) Ctx {
-	if len(says.Type.Params) != len(k.params) {
-		fail(says.Pos(), "this needs the same parameters as the func that it's about")
+	f, x := c.saying(says, k.params, c.Env[len(c.Env)-len(k.params):])
+	return f.give([]Expr{x}, "").unframe(c)
+}
+
+// hasToGive is for the other end of such a func.
+func (c Ctx) hasToGive(lit, says *FuncLit, k *closure, vals []Value) {
+	f, x := c.saying(says, append(k.params[:len(k.params):len(k.params)], k.results...), vals)
+	f.take([]Expr{x}, lit.Pos(), "what this func has to give", "this func", readable(c.Held))
+}
+
+// saying gives what a func in keeps says, and where that makes sense.
+func (c Ctx) saying(says *FuncLit, types, vals []Value) (Ctx, Expr) {
+	if len(says.Type.Params) != len(types) {
+		fail(says.Pos(), "this needs the same parameters as the func that it's about. The last func in keeps also has its results")
 	}
 	ret, ok := says.Body.List[0].(*Return)
 	if !ok || len(says.Body.List) != 1 || ret.X == nil {
@@ -860,10 +877,9 @@ func (c Ctx) mayRelyOn(says *FuncLit, k *closure) Ctx {
 	}
 	var params []Local
 	for i, p := range says.Type.Params {
-		params = append(params, Local{Name: p.Name, Type: k.params[i]})
+		params = append(params, Local{Name: p.Name, Type: types[i]})
 	}
-	f := c.frame(params, c.Env[len(c.Env)-len(k.params):])
-	return f.give([]Expr{ret.X}, "").unframe(c)
+	return c.frame(params, vals), ret.X
 }
 
 // changedBy lists the variables around a func literal that it assigns to, or changes the

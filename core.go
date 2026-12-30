@@ -744,6 +744,33 @@ func equalAll(level int, a, b []Value) bool {
 // equal decides definitional equality of two values of the same type.
 // level is the number of variables in scope, used to invent fresh ones.
 func equal(level int, a, b Value) bool {
+	// The prover asks this all the time, and mostly about variables and their fields.
+	for {
+		if x, ok := a.(VVar); ok {
+			switch y := b.(type) {
+			case VVar:
+				return x.Level == y.Level
+			case VElim:
+				return false
+			}
+			break
+		}
+		x, ok := a.(VElim)
+		if !ok {
+			break
+		}
+		if _, ok := b.(VVar); ok {
+			return false
+		}
+		y, ok := b.(VElim)
+		if !ok || x.Field == 0 || y.Field == 0 {
+			break
+		}
+		if x.Field != y.Field || x.D != y.D {
+			return false
+		}
+		a, b = x.X, y.X
+	}
 	// Eta: a function (or path) equals g if they agree on a fresh argument.
 	_, la := a.(VLam)
 	_, lb := b.(VLam)

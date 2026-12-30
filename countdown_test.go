@@ -20,7 +20,7 @@ func countdownFor(t *testing.T, dir string) string {
 // TestCountdownIsOne: a package can't use the proofs of another one yet, so each has a copy.
 func TestCountdownIsOne(t *testing.T) {
 	want := countdownFor(t, "pool")
-	for _, dir := range []string{"controllers/website", "controllers/tenant", "controllers/bucket"} {
+	for _, dir := range []string{"controllers/website", "controllers/tenant", "controllers/bucket", "controllers/roles"} {
 		if countdownFor(t, dir) != want {
 			t.Errorf("%s/countdown.cube isn't the same as pool/countdown.cube", dir)
 		}

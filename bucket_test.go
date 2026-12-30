@@ -32,9 +32,13 @@ func filesOf(t *testing.T, name string) map[string]string {
 // editPackage checks a package with each of these edits.
 func editPackage(t *testing.T, name string, edits []edit) {
 	t.Helper()
+	editFiles(t, filesOf(t, name), edits)
+}
+
+func editFiles(t *testing.T, files map[string]string, edits []edit) {
+	t.Helper()
 	needsKubernetes(t)
 	gocube := buildGocube(t)
-	files := filesOf(t, name)
 	for _, e := range edits {
 		t.Run(e.name, func(t *testing.T) {
 			t.Parallel()

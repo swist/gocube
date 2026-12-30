@@ -579,8 +579,8 @@ func (c Ctx) claim(e Expr) claim {
 	}
 	id, ok := call.Fn.(*Ident)
 	if ok && id.Name == "keeps" && c.lookup("keeps") < 0 {
-		if len(call.Args) != 2 || asLit(call.Args[1]) == nil {
-			fail(id.At, "keeps needs a func, and one that says what its arguments are like, as in keeps(f, func(n int) bool { return 0 <= n })")
+		if len(call.Args) != 2 && len(call.Args) != 3 || asLit(call.Args[1]) == nil || asLit(call.Args[len(call.Args)-1]) == nil {
+			fail(id.At, "keeps needs a func, and one that says what its arguments are like, as in keeps(f, func(n int) bool { return 0 <= n }). A third one can say what it gives, as in func(n, result int) bool { return n < result }")
 		}
 		return claim{kind: "slice"}
 	}
