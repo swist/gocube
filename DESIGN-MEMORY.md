@@ -190,7 +190,8 @@ How checked code deals with memory that changes. Lessons 10 to 17 work today. **
 [Lesson 33](LESSON-33.md) has one proof about time for all of them.
 
 - **The small model is a number, and not a controller.** A state machine for a typical controller would be the other choice. But then each controller has to be like that one, and the Tenant isn't like the Website. All of them have a distance.
-- **An event may do nothing, as often as it likes.** So nobody has to say how many events do nothing. In exchange, what the countdown waits for has to come again and again, and that's assumed.
+- **An event may do nothing, as often as it likes.** So nobody has to say how many events do nothing. In exchange, what the countdown waits for has to come again and again.
+- **That it comes is proved from what the controller writes.** The caches only catch up if things stop changing. So each request that changes something has to lower the number, and that's a limit on how often it can happen.
 - **It only has to come while the number stays the same.** So a stage can wait for something else than a run, such as a Namespace that goes.
 
 ## Later

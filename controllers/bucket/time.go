@@ -86,67 +86,92 @@ package bucket
                                                                                                                                                
  
 
-// steps is how far there is to go. One good run is enough here.
-     func steps(c World) int {
-	if settled(c) {
-		return 0
-	}
-	return 1
-}
-
 // comes: a good run ends right now, or there's nothing left to do.
      func comes(c World, e Event) bool { return isGood(e) || !c.Due && !c.Running }
 
-                                                                                                                                                                     
+// CountsOn: every event follows the countdown, and whatever changes something brings it closer.
+                                                                                                                                                                                          
            
                 
-                                                                                              
+                                                                                                                           
                  
-                                                                                                
+                                                                                                                              
                    
-                                                                                                    
+                                                                                                                                    
                         
-                                                                                                              
+                                                                                                                                                   
                  
-                                                                                                
+                                                                                                                              
                  
-                                                                                            
+                                                                                                                          
   
  
 
-// Comes: some time after t, a good run ends, or the controller has nothing left to do.
-//
-// Lean:  ∃ wait, comes (at (t + wait)) (what (t + wait))
-                                                                  
-            
-                                                                 
+     func isDue(c World) bool { return c.Due }
+
+     func isBusy(c World) bool { return c.Running }
+
+                                                                                   
+           
+                
+                                                 
+                 
+                                                  
+                   
+                                                    
+                        
+                                                         
+                 
+                                                  
+                 
+                                                  
+  
  
 
-// GetsThere: from some time on, the cluster matches, and it stays like that.
+// Every is CountsOn at every time after from.
+                                                        
+                                       
+                                                        
+                                                            
+                                                                                
+                                                                                                                                                                                                                                                          
+                                                                                
+                                                                                                                                          
+                                                  
+                     
+ 
+
+// GetsThere: from some time on, a Website has its bucket, or it's deleted and the finalizer is off.
 //
-//   - starts: when the program starts, it looks at every Website. That's assumed.
-//   - calm: the others have stopped, and the caches have seen what they did. That's assumed.
-//   - fair: what's in the queue gets its run, and whenever you look, there's still a good one to come. That's assumed too.
-//   - wakes and does: the controller keeps its contract. That's what gocube proves about the code.
+// The controller keeps its contract. That's what gocube proves about the code:
+//   - wakes, does
+//
+// All of these are assumed:
+//   - starts: when the program starts, it looks at every Website.
+//   - calm: after from, the others change nothing.
+//   - turn: a run that is due starts some time.
+//   - ends: a run that goes on ends some time, or the program crashes.
+//   - works: failures stop some time. And as long as nothing changes, the caches catch up. See Works.
                                                             
                                        
                                                         
                                                             
                                                                                 
-                                                                   
+                                                                                                                                                                               
+                                                                                                                                         
+                                                                                                               
                                                                    
                                                                        
                                                                                                        
                                                                                                                                                                                 
-                                                                                  
-                                                                                                                                            
-                                                    
-                       
+                                                                                                                                                                                                                      
     
                                                                                                                                                                                    
-                                                                                                                                                                           
-                       
-                                                                                                                                                                                                                    
-    
+                                                                                                                                             
+           
+                                                                    
+                                                                                                                                            
+                                                                                                                                                                                                                                                                                                                         
+                         
     
  

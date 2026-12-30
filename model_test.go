@@ -466,7 +466,7 @@ func TestModel(t *testing.T) {
 				head = strings.Replace(head, "import (\n", "import (\n\t\"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil\"\n", 1)
 			}
 			src := head + body + tail
-			if got := accepted(t, map[string]string{"countdown.cube": read("countdown.cube"), "model.cube": read("model.cube"), "time.cube": read("time.cube"), "controller.cube": src}); got != c.model {
+			if got := accepted(t, map[string]string{"countdown.cube": read("countdown.cube"), "turns.cube": read("turns.cube"), "model.cube": read("model.cube"), "time.cube": read("time.cube"), "controller.cube": src}); got != c.model {
 				t.Errorf("model: accepted is %v", got)
 			}
 		})
@@ -483,11 +483,11 @@ func TestWebsiteMistakes(t *testing.T) {
 		"Update ignores the version":               {"model.cube", "c.There && (seen == \"\" || seen == c.Version)", "c.There && seen == \"\""},
 		"a good run may read old ones":             {"model.cube", "return now.There && viewDeploy(d, now.Site.UID) == now.Deploy && d.ResourceVersion == now.Version", "return now.There"},
 		"Get may fail in a good run":               {"model.cube", "return !run.Good || err == nil || !run.Now.Site.Wanted })", "return true })"},
-		"requests aren't checked":                  {"model.cube", "		return !settled(c) || settled(apply(c, w)) // no", "		return true // no"},
+		"requests aren't checked":                  {"model.cube", "return !takes(c, w) || settled(changed(c, w))", "return true"},
 		"a good run can end anywhere":              {"model.cube", "		return !good || settled(c) // a good", "		return true // a good"},
 		"a run can stop anywhere":                  {"model.cube", "		return again || c.Due || settled(c)", "		return true"},
 		"others may go on":                         {"model.cube", "	case Others(to):\n		return false\n	}\n}\n\n// ---- One", "	case Others(to):\n		return true\n	}\n}\n\n// ---- One"},
-		"a crash is a good run":                    {"model.cube", "	case Restarts():\n		return false", "	case Restarts():\n		return true"},
+		"a crash is a good run":                    {"model.cube", "return good\n	case Restarts():\n		return false", "return good\n	case Restarts():\n		return true"},
 		"a crash empties the queue":                {"model.cube", "Due: true, Running: false", "Due: false, Running: false"},
 		"a change by others is missed":             {"model.cube", "Due: c.Due || heard(c, to)", "Due: c.Due"},
 		"a change of the owner is missed":          {"model.cube", "(ours(c) || ours(to)) && !same(c, to)", "ours(c) && ours(to) && !same(c, to)"},
@@ -495,9 +495,9 @@ func TestWebsiteMistakes(t *testing.T) {
 		"the owner doesn't matter":                 {"model.cube", "return matches(c) && (!c.Site.Wanted || c.Deploy.Owned)", "return matches(c)"},
 		"it also has to do more":                   {"model.cube", "c.There && c.Deploy.Scaled &&", "c.There && c.Version == \"1\" && c.Deploy.Scaled &&"},
 		"a Website from the cache can be anything": {"model.cube", "return err != nil || missed(run) || viewSite(*s) == run.Now.Site })", "return true })"},
-		"it's settled at once":                     {"time.cube", "	return 1\n", "	return 0\n"},
-		"without the contract":                     {"time.cube", "	does func(t Moment) kept(H.At(Later(t, from)), H.What(Later(t, from))) == true,", "	does func(t Moment) isCalm(H.What(Later(t, from))) == true,"},
-		"the queue is empty at the start":          {"time.cube", "	starts goingOn(H.At(Start())) == true,", "	starts settled(H.At(Start())) == false,"},
+		"it's settled at once":                     {"model.cube", "\t\treturn 0\n\t}\n\treturn 1\n", "\t\treturn 0\n\t}\n\treturn 0\n"},
+		"without the contract":                     {"time.cube", "does(t), calm(t),", "calm(t), calm(t),"},
+		"nothing ever starts":                      {"time.cube", "\t\t\t\tturn, ends, works, t)", "\t\t\t\tends, ends, works, t)"},
 		"Reconcile promises too much":              {"controller.cube", "Ends(run.Good, err != nil || result.RequeueAfter > 0))\n	ensures", "Ends(true, err != nil || result.RequeueAfter > 0))\n	ensures"},
 		"it doesn't look at Deployments":           {"controller.cube", "		Owns(&appsv1.Deployment{}).\n", ""},
 		"it looks at others":                       {"controller.cube", "		Owns(&appsv1.Deployment{}).\n", "		Owns(&corev1.Pod{}).\n"},
@@ -512,7 +512,7 @@ func TestWebsiteMistakes(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { os.RemoveAll(dir) })
-			for _, f := range []string{"countdown.cube", "model.cube", "time.cube", "controller.cube"} {
+			for _, f := range []string{"countdown.cube", "turns.cube", "model.cube", "time.cube", "controller.cube"} {
 				src, err := os.ReadFile("controllers/website/" + f)
 				if err != nil {
 					t.Fatal(err)

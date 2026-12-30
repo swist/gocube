@@ -176,55 +176,55 @@ type Moment struct { tag int; c1 *struct{ f0 Moment } }; func Start() Moment { r
 
 // ---- The same for a cluster, or anything else that changes one event at a time
 
-// History is all that ever happens. S is what there is, E is what can happen, and after says what an event does.
-                                                            
-                         
-                         
+// History is all that ever happens. S is what there is, E is what can happen, and effect says what an event does.
                                                              
+                         
+                         
+                                                              
  
 
 // Follow: what holds after an event holds at the next time.
-                                                                                                                                                                     
+                                                                                                                                                                        
                                                                                               
  
 
 // Always: what holds at the start, and what no event breaks, holds at every time.
-                                                                                         
+                                                                                           
                                  
-                                                                                   
+                                                                                    
                                
            
               
                
                    
-                                                                                                           
+                                                                                                             
   
  
 
-// GetsToZero is the theorem that controllers use. steps says how far there is to go, and done what that has to do with
-// the claim.
-                                                                                                                                               
+// GetsToZero is the theorem that controllers use. distance says how far there is to go, helps says whether
+// an event is what it waits for, and done is the claim.
+                                                                                                                                                     
              
-                                                               
-                                                                                                                                                                                  
-                                                                                                                                                                                     
+                                                                  
+                                                                                                                                                                                          
+                                                                                                                                                                                            
                                                                 
-                                                                                                                
-                                                                                                           
-                                                                                                                         
-                                                                                                                                                           
-                                                                                                                                                                 
-                                                                                                                                                                                         
+                                                                                                                   
+                                                                                                              
+                                                                                                                             
+                                                                                                                                                               
+                                                                                                                                                                        
+                                                                                                                                                                                                 
       
                
       
  
 
 // Since is the same history, with a clock that starts at from.
-                                                                                                         
-                             
+                                                                                                            
+                              
                                                             
                                                               
-                                                                                                                                                 
+                                                                                                                                                  
   
  

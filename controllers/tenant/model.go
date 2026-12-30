@@ -203,13 +203,36 @@ type Event struct { tag int; c1 *struct{ f0 Write }; c2 *struct{ f0 bool }; c3 *
 
      func isWanted(c Cluster) bool { return !c.Tenant.Deleting && !c.Space.Leaving }
 
+// steps is how far there is to go. Each one waits for a good run, but 4 waits for the Namespace to go.
+     func steps(c Cluster) int {
+	if settled(c) {
+		return 0
+	}
+	if c.Space.Leaving {
+		return 4
+	}
+	if c.Tenant.Deleting {
+		if c.Space.There {
+			return 5 // it has to be deleted
+		}
+		return 1 // the finalizer has to come off
+	}
+	if !c.Tenant.Held {
+		return 3 // the finalizer has to go on
+	}
+	if c.Added {
+		return 2 // the run that did it has to end
+	}
+	return 1 // the Namespace is missing
+}
+
 // kept: a good run gets one step further, and no request goes back.
      func kept(c Cluster, e Event) bool {
 	switch cube := e ; cube.tag {
 	case 0         :
 		return true
 	case 1          : w := cube.c1.f0; _ = w;
-		return forward(c, w)
+		return near(steps(c), steps(apply(c, w)), same(c, apply(c, w))) // it brings it closer, or changes nothing
 	case 2            : more := cube.c2.f0; _ = more;
 		return true
 	case 3                 : good := cube.c3.f0; _ = good; again := cube.c3.f1; _ = again;
@@ -220,17 +243,6 @@ type Event struct { tag int; c1 *struct{ f0 Write }; c2 *struct{ f0 bool }; c3 *
 		return true
 	case 6          : to := cube.c6.f0; _ = to;
 		return true
-	default: panic("unreachable") }
-}
-
-     func forward(c Cluster, w Write) bool {
-	switch cube := w ; cube.tag {
-	case 0                                 : held := cube.c0.f0; _ = held; seen := cube.c0.f1; _ = seen; version := cube.c0.f2; _ = version; last := cube.c0.f3; _ = last;
-		return held || c.Tenant.Deleting || !settled(c)
-	case 1        :
-		return !c.Tenant.Deleting
-	case 2        :
-		return c.Tenant.Deleting
 	default: panic("unreachable") }
 }
 
@@ -252,6 +264,46 @@ type Event struct { tag int; c1 *struct{ f0 Write }; c2 *struct{ f0 bool }; c3 *
 		return true
 	case 6          : to := cube.c6.f0; _ = to;
 		return true
+	default: panic("unreachable") }
+}
+
+// isStart: a run starts.
+     func isStart(e Event) bool {
+	switch cube := e ; cube.tag {
+	case 0         :
+		return false
+	case 1          : w := cube.c1.f0; _ = w;
+		return false
+	case 2            : more := cube.c2.f0; _ = more;
+		return true
+	case 3                 : good := cube.c3.f0; _ = good; again := cube.c3.f1; _ = again;
+		return false
+	case 4          :
+		return false
+	case 5      :
+		return false
+	case 6          : to := cube.c6.f0; _ = to;
+		return false
+	default: panic("unreachable") }
+}
+
+// isStop: a run is over, one way or another.
+     func isStop(e Event) bool {
+	switch cube := e ; cube.tag {
+	case 0         :
+		return false
+	case 1          : w := cube.c1.f0; _ = w;
+		return false
+	case 2            : more := cube.c2.f0; _ = more;
+		return false
+	case 3                 : good := cube.c3.f0; _ = good; again := cube.c3.f1; _ = again;
+		return true
+	case 4          :
+		return true
+	case 5      :
+		return false
+	case 6          : to := cube.c6.f0; _ = to;
+		return false
 	default: panic("unreachable") }
 }
 
@@ -344,6 +396,7 @@ func _(a client.Reader, b interface { Get ( ctx context . Context , key client .
                                
                                                                                                                       
                                                                                                                                                 
+                                                                                                                                                                                                                 
                                                                                                                                                                                    
                                                                                                                                                                               
                                                                                                                                                                      
@@ -468,6 +521,3 @@ var _ func(*builder.Builder, reconcile.Reconciler) (error) = (*builder.Builder).
                   
                                                         
                 
-
-
-const _ = ^uint(0)>>63 - 1 // gocube: this package is only checked for machines where an int has 64 bits

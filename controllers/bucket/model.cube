@@ -171,13 +171,24 @@ pure func guarded(c World, w Write) bool {
 	}
 }
 
+// steps is how far there is to go. Each one is a request.
+pure func steps(c World) int {
+	if settled(c) {
+		return 0
+	}
+	if c.Site.Deleting && c.Bucket || !c.Site.Held {
+		return 2 // the bucket has to go before the finalizer comes off, or the finalizer has to go on before the bucket
+	}
+	return 1
+}
+
 // kept: get there, and break nothing.
 pure func kept(c World, e Event) bool {
 	switch e {
 	case Nothing():
 		return true
 	case Arrives(w):
-		return !settled(c) || settled(apply(c, w))
+		return near(steps(c), steps(apply(c, w)), same(c, apply(c, w))) // it brings it closer, or changes nothing
 	case Starts(more):
 		return true
 	case Ends(good, again):
@@ -204,6 +215,42 @@ pure func wakes(c World, e Event) bool {
 		return true
 	case Others(to):
 		return true
+	}
+}
+
+// isStart: a run starts.
+pure func isStart(e Event) bool {
+	switch e {
+	case Nothing():
+		return false
+	case Arrives(w):
+		return false
+	case Starts(more):
+		return true
+	case Ends(good, again):
+		return false
+	case Restarts():
+		return false
+	case Others(to):
+		return false
+	}
+}
+
+// isStop: a run is over, one way or another.
+pure func isStop(e Event) bool {
+	switch e {
+	case Nothing():
+		return false
+	case Arrives(w):
+		return false
+	case Starts(more):
+		return false
+	case Ends(good, again):
+		return true
+	case Restarts():
+		return true
+	case Others(to):
+		return false
 	}
 }
 
@@ -285,6 +332,7 @@ trusted type client.Reader interface {
 		ensures !run.Good || run.Calm
 		ensures whenIs(obj, func(s *api.Website) bool { return err != nil || s.Name == key.Name && s.Namespace == key.Namespace && s.ResourceVersion != "" })
 		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return err != nil || run.Now.Due || viewSite(*s) == run.Now.Site })
+		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return err != nil || s.ResourceVersion != run.Now.Site.Version || viewSite(*s) == run.Now.Site }) // a version is never used twice
 		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return err != nil || !has(s.Finalizers, finalizer) || s.DeletionTimestamp != nil || run.Now.Site.Held })
 		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return err != nil || s.DeletionTimestamp == nil || run.Now.Site.Deleting || !run.Now.Site.Held })
 		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return err != nil || !run.Calm || (s.DeletionTimestamp != nil) == run.Now.Site.Deleting })
