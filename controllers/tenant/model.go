@@ -103,11 +103,11 @@ type Write struct { tag int; c0 *struct{ f0 bool; f1 string; f2 string; f3 bool 
      func changed(c Cluster, w Write) Cluster {
 	switch cube := w ; cube.tag {
 	case 0                                 : held := cube.c0.f0; _ = held; seen := cube.c0.f1; _ = seen; version := cube.c0.f2; _ = version; last := cube.c0.f3; _ = last;
-		return Cluster{Tenant: Tenant{There: held || !c.Tenant.Deleting || !last, Deleting: c.Tenant.Deleting, Held: held, Version: version}, Space: c.Space, Due: true, Running: c.Running, Added: c.Added || held && !c.Tenant.Held}
+		return Cluster{Tenant: Tenant{There: held || !c.Tenant.Deleting || !last, Deleting: c.Tenant.Deleting, Held: held, Version: version}, Space: c.Space, Due: c.Due || version != c.Tenant.Version || held != c.Tenant.Held, Running: c.Running, Added: c.Added || held && !c.Tenant.Held}
 	case 1        :
 		return Cluster{Tenant: c.Tenant, Space: Space{There: true, Leaving: false}, Due: true, Running: c.Running, Added: c.Added}
 	case 2        :
-		return Cluster{Tenant: c.Tenant, Space: Space{There: true, Leaving: true}, Due: true, Running: c.Running, Added: c.Added}
+		return Cluster{Tenant: c.Tenant, Space: Space{There: true, Leaving: true}, Due: c.Due || !c.Space.Leaving, Running: c.Running, Added: c.Added}
 	default: panic("unreachable") }
 }
 
@@ -359,6 +359,9 @@ type Event struct { tag int; c1 *struct{ f0 Write }; c2 *struct{ f0 bool }; c3 *
 
                  
 
+// about says that a call is for our Tenant.
+     func about(r Run, key client.ObjectKey) bool { return r.Name == key.Name }
+
 const finalizer = "example.com/tenant"
 
 // has says whether a finalizer is in a list.
@@ -517,7 +520,18 @@ var _ func(*builder.Builder, client.Object, handler.EventHandler, ...builder.Wat
                                                   
 var _ func(*builder.Builder, predicate.Predicate) (*builder.Builder) = (*builder.Builder).WithEventFilter                                                                                          
                
+
+// Complete asks for a Reconcile with this contract. It calls that for one Tenant after the other, and run
+// is about the one that it calls it for.
+func _(a reconcile.Reconciler, b interface { Reconcile ( ctx context . Context , req reconcile . Request ) ( reconcile . Result , error ) ; } ) { b = a; a = b }                                              
+                                                                                
+                      
+                                         
+                                                                              
+                                                                               
+ 
 var _ func(*builder.Builder, reconcile.Reconciler) (error) = (*builder.Builder).Complete                                                                         
                   
+                     
                                                         
                 

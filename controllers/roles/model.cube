@@ -108,11 +108,11 @@ pure func apply(c World, w Write) World {
 pure func changed(c World, w Write) World {
 	switch w {
 	case Update(held, seen, version, last):
-		return World{Site: Site{There: held || !c.Site.Deleting || !last, Deleting: c.Site.Deleting, Held: held, Version: version}, Child: c.Child, Due: true, Running: c.Running}
+		return World{Site: Site{There: held || !c.Site.Deleting || !last, Deleting: c.Site.Deleting, Held: held, Version: version}, Child: c.Child, Due: c.Due || version != c.Site.Version || held != c.Site.Held, Running: c.Running}
 	case Create(ours, version):
 		return World{Site: c.Site, Child: Child{There: true, Ours: ours, Version: version}, Due: c.Due || ours, Running: c.Running}
 	case Change(ours, seen, version):
-		return World{Site: c.Site, Child: Child{There: true, Ours: ours, Version: version}, Due: c.Due || ours || c.Child.Ours, Running: c.Running}
+		return World{Site: c.Site, Child: Child{There: true, Ours: ours, Version: version}, Due: c.Due || (ours || c.Child.Ours) && (version != c.Child.Version || ours != c.Child.Ours), Running: c.Running}
 	case Delete():
 		return World{Site: c.Site, Child: Child{There: false, Ours: false, Version: ""}, Due: c.Due || c.Child.Ours, Running: c.Running}
 	}
@@ -325,6 +325,9 @@ pure type Run struct {
 }
 
 proof var run Run
+
+// about says that a call is for our Website.
+pure func about(r Run, key types.NamespacedName) bool { return r.Key == key }
 
 const finalizer = "example.com/roles"
 
@@ -613,7 +616,18 @@ trusted func (b *builder.Builder) Watches(object client.Object, eventHandler han
 	ensures !old(hearsBindings(*b)) || hearsBindings(*b)
 trusted func (b *builder.Builder) WithEventFilter(p predicate.Predicate) *builder.Builder
 	requires false
+
+// Complete asks for a Reconcile with this contract. It calls that for one Website after the other, and run
+// is about the one that it calls it for.
+trusted type reconcile.Reconciler interface {
+	Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error)
+		preserves owns(&run)
+		requires about(run, req.NamespacedName)
+		ensures kept(run.Now, Ends(run.Good, err != nil || result.RequeueAfter > 0))
+		ensures wakes(run.Now, Ends(run.Good, err != nil || result.RequeueAfter > 0))
+}
 trusted func (b *builder.Builder) Complete(r reconcile.Reconciler) error
 	requires r != nil
+	preserves owns(&run)
 	requires owns(b) && hearsSites(*b) && hearsRoles(*b) && hearsBindings(*b)
 	ensures owns(b)

@@ -121,13 +121,14 @@ pure func apply(c Cluster, w Write) Cluster {
 	return c
 }
 
-// A change to a Deployment puts its owner in the queue, before the change and after it.
+// A change to a Deployment puts its owner in the queue, before the change and after it. If a request changes
+// nothing, then the version stays, and nobody hears of it.
 pure func changed(c Cluster, w Write) Cluster {
 	switch w {
 	case Create(d, version):
 		return Cluster{Site: c.Site, There: true, Deploy: d, Version: version, Due: c.Due || d.Owned, Running: c.Running}
 	case Update(d, seen, version):
-		return Cluster{Site: c.Site, There: true, Deploy: d, Version: version, Due: c.Due || c.Deploy.Owned || d.Owned, Running: c.Running}
+		return Cluster{Site: c.Site, There: true, Deploy: d, Version: version, Due: c.Due || (c.Deploy.Owned || d.Owned) && (version != c.Version || d != c.Deploy), Running: c.Running}
 	case Delete():
 		return Cluster{Site: c.Site, There: false, Deploy: c.Deploy, Version: c.Version, Due: c.Due || c.Deploy.Owned, Running: c.Running}
 	}
@@ -171,13 +172,21 @@ pure func same(c, to Cluster) bool {
 	return c.There == to.There && c.Version == to.Version && c.Deploy == to.Deploy
 }
 
+// steps is how far there is to go. One request is enough here.
+pure func steps(c Cluster) int {
+	if settled(c) {
+		return 0
+	}
+	return 1
+}
+
 // kept is the first thing that the controller has to do: get there, and break nothing.
 pure func kept(c Cluster, e Event) bool {
 	switch e {
 	case Nothing():
 		return true
 	case Arrives(w):
-		return !settled(c) || settled(apply(c, w)) // no request breaks a match
+		return near(steps(c), steps(apply(c, w)), still(c, apply(c, w))) // it brings it closer, or changes nothing
 	case Starts(more):
 		return true
 	case Ends(good, again):
@@ -204,6 +213,42 @@ pure func wakes(c Cluster, e Event) bool {
 		return true
 	case Others(to):
 		return true
+	}
+}
+
+// isStart: a run starts.
+pure func isStart(e Event) bool {
+	switch e {
+	case Nothing():
+		return false
+	case Arrives(w):
+		return false
+	case Starts(more):
+		return true
+	case Ends(good, again):
+		return false
+	case Restarts():
+		return false
+	case Others(to):
+		return false
+	}
+}
+
+// isStop: a run is over, one way or another.
+pure func isStop(e Event) bool {
+	switch e {
+	case Nothing():
+		return false
+	case Arrives(w):
+		return false
+	case Starts(more):
+		return false
+	case Ends(good, again):
+		return true
+	case Restarts():
+		return true
+	case Others(to):
+		return false
 	}
 }
 

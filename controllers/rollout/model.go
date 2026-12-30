@@ -73,7 +73,6 @@ var _ api.Website
 	Site    Site
 	There   bool // whether there's a Deployment
 	Deploy  Deploy
-	Version string
 
 	// The queue of the controller. Due also counts a change that the watch hasn't told it about yet.
 	Due     bool // whether another run will start
@@ -88,15 +87,15 @@ var _ api.Website
 
      func ours(c Cluster) bool { return c.There && c.Deploy.Owned }
 
-type Write struct { tag int; c0 *struct{ f0 bool; f1 string; f2 string }; c1 *struct{ f0 int32; f1 int32 } }; func Apply(x0 bool, x1 string, x2 string) Write { return Write{tag: 0, c0: &struct{ f0 bool; f1 string; f2 string }{x0, x1, x2}} }; func Status(x0 int32, x1 int32) Write { return Write{tag: 1, c1: &struct{ f0 int32; f1 int32 }{x0, x1}} }            
-                                                                                
+type Write struct { tag int; c0 *struct{ f0 bool; f1 string }; c1 *struct{ f0 int32; f1 int32 } }; func Apply(x0 bool, x1 string) Write { return Write{tag: 0, c0: &struct{ f0 bool; f1 string }{x0, x1}} }; func Status(x0 int32, x1 int32) Write { return Write{tag: 1, c1: &struct{ f0 int32; f1 int32 }{x0, x1}} }            
+                                                                       
                                                                                                                        
  
 
 // takes says whether the server does what a request asks for.
      func takes(c Cluster, w Write) bool {
 	switch cube := w ; cube.tag {
-	case 0                            : owned := cube.c0.f0; _ = owned; image := cube.c0.f1; _ = image; version := cube.c0.f2; _ = version;
+	case 0                   : owned := cube.c0.f0; _ = owned; image := cube.c0.f1; _ = image;
 		return true
 	case 1                   : from := cube.c1.f0; _ = from; ready := cube.c1.f1; _ = ready;
 		return c.Site.Wanted
@@ -113,12 +112,15 @@ type Write struct { tag int; c0 *struct{ f0 bool; f1 string; f2 string }; c1 *st
 
 // Apply makes the Deployment if there is none, and it leaves alone what it doesn't mention. A merge patch
 // only has what differs. If a request changes nothing, then nobody hears of it.
+//
+// An Apply can also change labels and other things that aren't in this model. That counts as no change here,
+// because the server changes nothing if the same comes again.
      func changed(c Cluster, w Write) Cluster {
 	switch cube := w ; cube.tag {
-	case 0                            : owned := cube.c0.f0; _ = owned; image := cube.c0.f1; _ = image; version := cube.c0.f2; _ = version;
-		return Cluster{Site: c.Site, There: true, Deploy: applied(c, owned, image), Version: version, Due: c.Due || (owned || ours(c)) && (!c.There || applied(c, owned, image) != c.Deploy), Running: c.Running}
+	case 0                   : owned := cube.c0.f0; _ = owned; image := cube.c0.f1; _ = image;
+		return Cluster{Site: c.Site, There: true, Deploy: applied(c, owned, image), Due: c.Due || (owned || ours(c)) && (!c.There || applied(c, owned, image) != c.Deploy), Running: c.Running}
 	case 1                   : from := cube.c1.f0; _ = from; ready := cube.c1.f1; _ = ready;
-		return Cluster{Site: patched(c.Site, from, ready), There: c.There, Deploy: c.Deploy, Version: c.Version, Due: c.Due || patched(c.Site, from, ready) != c.Site, Running: c.Running}
+		return Cluster{Site: patched(c.Site, from, ready), There: c.There, Deploy: c.Deploy, Due: c.Due || patched(c.Site, from, ready) != c.Site, Running: c.Running}
 	default: panic("unreachable") }
 }
 
@@ -158,13 +160,13 @@ type Event struct { tag int; c1 *struct{ f0 Write }; c2 *struct{ f0 bool }; c3 *
 	case 1          : w := cube.c1.f0; _ = w;
 		return apply(c, w)
 	case 2            : more := cube.c2.f0; _ = more;
-		return Cluster{Site: c.Site, There: c.There, Deploy: c.Deploy, Version: c.Version, Due: more, Running: true}
+		return Cluster{Site: c.Site, There: c.There, Deploy: c.Deploy, Due: more, Running: true}
 	case 3                 : good := cube.c3.f0; _ = good; again := cube.c3.f1; _ = again;
-		return Cluster{Site: c.Site, There: c.There, Deploy: c.Deploy, Version: c.Version, Due: c.Due || again, Running: false}
+		return Cluster{Site: c.Site, There: c.There, Deploy: c.Deploy, Due: c.Due || again, Running: false}
 	case 4          :
-		return Cluster{Site: c.Site, There: c.There, Deploy: c.Deploy, Version: c.Version, Due: true, Running: false}
+		return Cluster{Site: c.Site, There: c.There, Deploy: c.Deploy, Due: true, Running: false}
 	case 5          : to := cube.c5.f0; _ = to;
-		return Cluster{Site: to.Site, There: to.There, Deploy: to.Deploy, Version: to.Version, Due: c.Due || heard(c, to), Running: c.Running}
+		return Cluster{Site: to.Site, There: to.There, Deploy: to.Deploy, Due: c.Due || heard(c, to), Running: c.Running}
 	default: panic("unreachable") }
 }
 
@@ -175,7 +177,18 @@ type Event struct { tag int; c1 *struct{ f0 Write }; c2 *struct{ f0 bool }; c3 *
 }
 
      func same(c, to Cluster) bool {
-	return c.There == to.There && c.Version == to.Version && c.Deploy == to.Deploy
+	return c.There == to.There && c.Deploy == to.Deploy
+}
+
+// steps is how far there is to go. Each one is a request: first the Deployment, and then the status.
+     func steps(c Cluster) int {
+	if settled(c) {
+		return 0
+	}
+	if ours(c) && c.Deploy.Image == c.Site.Image {
+		return 1
+	}
+	return 2
 }
 
 // kept is the first thing that the controller has to do: get there, and break nothing.
@@ -184,7 +197,7 @@ type Event struct { tag int; c1 *struct{ f0 Write }; c2 *struct{ f0 bool }; c3 *
 	case 0         :
 		return true
 	case 1          : w := cube.c1.f0; _ = w;
-		return !settled(c) || settled(apply(c, w)) // no request breaks a match
+		return near(steps(c), steps(apply(c, w)), still(c, apply(c, w))) // it brings it closer, or changes nothing
 	case 2            : more := cube.c2.f0; _ = more;
 		return true
 	case 3                 : good := cube.c3.f0; _ = good; again := cube.c3.f1; _ = again;
@@ -211,6 +224,42 @@ type Event struct { tag int; c1 *struct{ f0 Write }; c2 *struct{ f0 bool }; c3 *
 		return true
 	case 5          : to := cube.c5.f0; _ = to;
 		return true
+	default: panic("unreachable") }
+}
+
+// isStart: a run starts.
+     func isStart(e Event) bool {
+	switch cube := e ; cube.tag {
+	case 0         :
+		return false
+	case 1          : w := cube.c1.f0; _ = w;
+		return false
+	case 2            : more := cube.c2.f0; _ = more;
+		return true
+	case 3                 : good := cube.c3.f0; _ = good; again := cube.c3.f1; _ = again;
+		return false
+	case 4          :
+		return false
+	case 5          : to := cube.c5.f0; _ = to;
+		return false
+	default: panic("unreachable") }
+}
+
+// isStop: a run is over, one way or another.
+     func isStop(e Event) bool {
+	switch cube := e ; cube.tag {
+	case 0         :
+		return false
+	case 1          : w := cube.c1.f0; _ = w;
+		return false
+	case 2            : more := cube.c2.f0; _ = more;
+		return false
+	case 3                 : good := cube.c3.f0; _ = good; again := cube.c3.f1; _ = again;
+		return true
+	case 4          :
+		return true
+	case 5          : to := cube.c5.f0; _ = to;
+		return false
 	default: panic("unreachable") }
 }
 
@@ -268,9 +317,6 @@ type Event struct { tag int; c1 *struct{ f0 Write }; c2 *struct{ f0 bool }; c3 *
 	return d.Name == key.Name && d.Namespace == key.Namespace
 }
 
-// newVersion is the version that the server gives an object when it stores it.
-                                          
-
 // goesOn is what others may have done from one call to the next.
      func goesOn(from, to Cluster) bool {
 	return to.Due || !from.Due && !heard(from, to)
@@ -287,7 +333,7 @@ type Event struct { tag int; c1 *struct{ f0 Write }; c2 *struct{ f0 bool }; c3 *
      func missed(r Run) bool { return r.Now.Due && !r.Calm }
 
                                                     
-                                                                                                  
+                                                              
  
 
 func _(a client.Reader, b interface { Get ( ctx context . Context , key client . ObjectKey , obj client . Object , opts ... client . GetOption ) error ; } ) { b = a }                                       
@@ -370,10 +416,10 @@ func _(a client.Writer, b interface { Patch ( ctx context . Context , obj client
                                                  
                                                                   
                                                                                                     
-                                                                                                                                                                                             
+                                                                                                                                                                        
                                                                                                            
                                                                                                                    
-                                                                                                                                                                                                                  
+                                                                                                                                                                                          
                                                                                                                              
                                                                                   
                 
@@ -459,6 +505,3 @@ var _ func(*builder.Builder, reconcile.Reconciler) (error) = (*builder.Builder).
                      
                                                            
                 
-
-
-const _ = ^uint(0)>>63 - 1 // gocube: this package is only checked for machines where an int has 64 bits

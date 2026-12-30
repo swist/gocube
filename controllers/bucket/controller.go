@@ -23,8 +23,9 @@ import (
         func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
                   
                      
-                                                                                                              
-                                                                                                               
+                                        
+                                                                             
+                                                                              
  
 	var site api.Website
 	if err := r.Get(ctx, req.NamespacedName, &site); err != nil {
@@ -54,6 +55,7 @@ import (
 // SetupWithManager tells the manager when to call Reconcile.
         func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
                                  
+                     
  
 	return ctrl.NewControllerManagedBy(mgr).For(&api.Website{}).Complete(r)
 }

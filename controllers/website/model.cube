@@ -128,13 +128,14 @@ pure func apply(c Cluster, w Write) Cluster {
 	return c
 }
 
-// A change to a Deployment puts its owner in the queue, before the change and after it.
+// A change to a Deployment puts its owner in the queue, before the change and after it. If a request changes
+// nothing, then the version stays, and nobody hears of it.
 pure func changed(c Cluster, w Write) Cluster {
 	switch w {
 	case Create(d, version):
 		return Cluster{Site: c.Site, There: true, Deploy: d, Version: version, Due: c.Due || d.Owned, Running: c.Running}
 	case Update(d, seen, version):
-		return Cluster{Site: c.Site, There: true, Deploy: d, Version: version, Due: c.Due || c.Deploy.Owned || d.Owned, Running: c.Running}
+		return Cluster{Site: c.Site, There: true, Deploy: d, Version: version, Due: c.Due || (c.Deploy.Owned || d.Owned) && (version != c.Version || d != c.Deploy), Running: c.Running}
 	case Delete():
 		return Cluster{Site: c.Site, There: false, Deploy: c.Deploy, Version: c.Version, Due: c.Due || c.Deploy.Owned, Running: c.Running}
 	}
@@ -304,6 +305,9 @@ pure type Run struct {
 }
 
 proof var run Run
+
+// about says that a call is for our Website.
+pure func about(r Run, key types.NamespacedName) bool { return r.Key == key }
 
 pure func isIt(d appsv1.Deployment, key types.NamespacedName) bool {
 	return d.Name == key.Name && d.Namespace == key.Namespace
@@ -489,7 +493,18 @@ trusted func (b *builder.Builder) Owns(object client.Object, opts ...builder.Own
 	ensures hearsSites(*b) == old(hearsSites(*b))
 trusted func (b *builder.Builder) WithEventFilter(p predicate.Predicate) *builder.Builder
 	requires false
+
+// Complete asks for a Reconcile with this contract. It calls that for one Website after the other, and run
+// is about the one that it calls it for.
+trusted type reconcile.Reconciler interface {
+	Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error)
+		preserves owns(&run)
+		requires about(run, req.NamespacedName)
+		ensures kept(run.Now, Ends(run.Good, err != nil || result.RequeueAfter > 0))
+		ensures wakes(run.Now, Ends(run.Good, err != nil || result.RequeueAfter > 0))
+}
 trusted func (b *builder.Builder) Complete(r reconcile.Reconciler) error
 	requires r != nil
+	preserves owns(&run)
 	requires owns(b) && hearsSites(*b) && hearsDeployments(*b)
 	ensures owns(b)

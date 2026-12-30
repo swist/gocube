@@ -124,13 +124,14 @@ type Write struct { tag int; c0 *struct{ f0 Deploy; f1 string }; c1 *struct{ f0 
 	return c
 }
 
-// A change to a Deployment puts its owner in the queue, before the change and after it.
+// A change to a Deployment puts its owner in the queue, before the change and after it. If a request changes
+// nothing, then the version stays, and nobody hears of it.
      func changed(c Cluster, w Write) Cluster {
 	switch cube := w ; cube.tag {
 	case 0                  : d := cube.c0.f0; _ = d; version := cube.c0.f1; _ = version;
 		return Cluster{Site: c.Site, There: true, Deploy: d, Version: version, Due: c.Due || d.Owned, Running: c.Running}
 	case 1                        : d := cube.c1.f0; _ = d; seen := cube.c1.f1; _ = seen; version := cube.c1.f2; _ = version;
-		return Cluster{Site: c.Site, There: true, Deploy: d, Version: version, Due: c.Due || c.Deploy.Owned || d.Owned, Running: c.Running}
+		return Cluster{Site: c.Site, There: true, Deploy: d, Version: version, Due: c.Due || (c.Deploy.Owned || d.Owned) && (version != c.Version || d != c.Deploy), Running: c.Running}
 	case 2        :
 		return Cluster{Site: c.Site, There: false, Deploy: c.Deploy, Version: c.Version, Due: c.Due || c.Deploy.Owned, Running: c.Running}
 	default: panic("unreachable") }
@@ -174,13 +175,21 @@ type Event struct { tag int; c1 *struct{ f0 Write }; c2 *struct{ f0 bool }; c3 *
 	return c.There == to.There && c.Version == to.Version && c.Deploy == to.Deploy
 }
 
+// steps is how far there is to go. One request is enough here.
+     func steps(c Cluster) int {
+	if settled(c) {
+		return 0
+	}
+	return 1
+}
+
 // kept is the first thing that the controller has to do: get there, and break nothing.
      func kept(c Cluster, e Event) bool {
 	switch cube := e ; cube.tag {
 	case 0         :
 		return true
 	case 1          : w := cube.c1.f0; _ = w;
-		return !settled(c) || settled(apply(c, w)) // no request breaks a match
+		return near(steps(c), steps(apply(c, w)), still(c, apply(c, w))) // it brings it closer, or changes nothing
 	case 2            : more := cube.c2.f0; _ = more;
 		return true
 	case 3                 : good := cube.c3.f0; _ = good; again := cube.c3.f1; _ = again;
@@ -207,6 +216,42 @@ type Event struct { tag int; c1 *struct{ f0 Write }; c2 *struct{ f0 bool }; c3 *
 		return true
 	case 5          : to := cube.c5.f0; _ = to;
 		return true
+	default: panic("unreachable") }
+}
+
+// isStart: a run starts.
+     func isStart(e Event) bool {
+	switch cube := e ; cube.tag {
+	case 0         :
+		return false
+	case 1          : w := cube.c1.f0; _ = w;
+		return false
+	case 2            : more := cube.c2.f0; _ = more;
+		return true
+	case 3                 : good := cube.c3.f0; _ = good; again := cube.c3.f1; _ = again;
+		return false
+	case 4          :
+		return false
+	case 5          : to := cube.c5.f0; _ = to;
+		return false
+	default: panic("unreachable") }
+}
+
+// isStop: a run is over, one way or another.
+     func isStop(e Event) bool {
+	switch cube := e ; cube.tag {
+	case 0         :
+		return false
+	case 1          : w := cube.c1.f0; _ = w;
+		return false
+	case 2            : more := cube.c2.f0; _ = more;
+		return false
+	case 3                 : good := cube.c3.f0; _ = good; again := cube.c3.f1; _ = again;
+		return true
+	case 4          :
+		return true
+	case 5          : to := cube.c5.f0; _ = to;
+		return false
 	default: panic("unreachable") }
 }
 
@@ -513,6 +558,3 @@ var _ func(*builder.Builder, reconcile.Reconciler) (error) = (*builder.Builder).
                      
                                                            
                 
-
-
-const _ = ^uint(0)>>63 - 1 // gocube: this package is only checked for machines where an int has 64 bits

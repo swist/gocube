@@ -22,7 +22,7 @@ func sharedFor(t *testing.T, dir, name string) string {
 // TestCountdownIsOne: a package can't use the proofs of another one yet, so each has a copy.
 func TestCountdownIsOne(t *testing.T) {
 	want := countdownFor(t, "pool")
-	for _, dir := range []string{"controllers/website", "controllers/tenant", "controllers/bucket", "controllers/roles", "controllers/hosts"} {
+	for _, dir := range []string{"controllers/website", "controllers/tenant", "controllers/bucket", "controllers/roles", "controllers/hosts", "controllers/rollout"} {
 		if countdownFor(t, dir) != want {
 			t.Errorf("%s/countdown.cube isn't the same as pool/countdown.cube", dir)
 		}
@@ -32,7 +32,7 @@ func TestCountdownIsOne(t *testing.T) {
 // TestTurnsIsOne is the same for turns.cube.
 func TestTurnsIsOne(t *testing.T) {
 	want := sharedFor(t, "controllers/tenant", "turns.cube")
-	for _, dir := range []string{"controllers/website", "controllers/bucket", "controllers/roles"} {
+	for _, dir := range []string{"controllers/website", "controllers/bucket", "controllers/roles", "controllers/hosts", "controllers/rollout"} {
 		if sharedFor(t, dir, "turns.cube") != want {
 			t.Errorf("%s/turns.cube isn't the same as controllers/tenant/turns.cube", dir)
 		}

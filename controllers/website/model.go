@@ -131,13 +131,14 @@ type Write struct { tag int; c0 *struct{ f0 Deploy; f1 string }; c1 *struct{ f0 
 	return c
 }
 
-// A change to a Deployment puts its owner in the queue, before the change and after it.
+// A change to a Deployment puts its owner in the queue, before the change and after it. If a request changes
+// nothing, then the version stays, and nobody hears of it.
      func changed(c Cluster, w Write) Cluster {
 	switch cube := w ; cube.tag {
 	case 0                  : d := cube.c0.f0; _ = d; version := cube.c0.f1; _ = version;
 		return Cluster{Site: c.Site, There: true, Deploy: d, Version: version, Due: c.Due || d.Owned, Running: c.Running}
 	case 1                        : d := cube.c1.f0; _ = d; seen := cube.c1.f1; _ = seen; version := cube.c1.f2; _ = version;
-		return Cluster{Site: c.Site, There: true, Deploy: d, Version: version, Due: c.Due || c.Deploy.Owned || d.Owned, Running: c.Running}
+		return Cluster{Site: c.Site, There: true, Deploy: d, Version: version, Due: c.Due || (c.Deploy.Owned || d.Owned) && (version != c.Version || d != c.Deploy), Running: c.Running}
 	case 2        :
 		return Cluster{Site: c.Site, There: false, Deploy: c.Deploy, Version: c.Version, Due: c.Due || c.Deploy.Owned, Running: c.Running}
 	default: panic("unreachable") }
@@ -307,6 +308,9 @@ type Event struct { tag int; c1 *struct{ f0 Write }; c2 *struct{ f0 bool }; c3 *
 }
 
                  
+
+// about says that a call is for our Website.
+     func about(r Run, key types.NamespacedName) bool { return r.Key == key }
 
      func isIt(d appsv1.Deployment, key types.NamespacedName) bool {
 	return d.Name == key.Name && d.Namespace == key.Namespace
@@ -492,8 +496,19 @@ var _ func(*builder.Builder, client.Object, ...builder.OwnsOption) (*builder.Bui
                                               
 var _ func(*builder.Builder, predicate.Predicate) (*builder.Builder) = (*builder.Builder).WithEventFilter                                                                                          
                
+
+// Complete asks for a Reconcile with this contract. It calls that for one Website after the other, and run
+// is about the one that it calls it for.
+func _(a reconcile.Reconciler, b interface { Reconcile ( ctx context . Context , req reconcile . Request ) ( reconcile . Result , error ) ; } ) { b = a; a = b }                                              
+                                                                                
+                      
+                                         
+                                                                              
+                                                                               
+ 
 var _ func(*builder.Builder, reconcile.Reconciler) (error) = (*builder.Builder).Complete                                                                         
                   
+                     
                                                            
                 
 

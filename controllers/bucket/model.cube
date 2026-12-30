@@ -90,7 +90,7 @@ pure func apply(c World, w Write) World {
 pure func changed(c World, w Write) World {
 	switch w {
 	case Update(held, seen, version, last):
-		return World{Site: Site{There: held || !c.Site.Deleting || !last, Deleting: c.Site.Deleting, Held: held, Version: version}, Bucket: c.Bucket, Due: true, Running: c.Running}
+		return World{Site: Site{There: held || !c.Site.Deleting || !last, Deleting: c.Site.Deleting, Held: held, Version: version}, Bucket: c.Bucket, Due: c.Due || version != c.Site.Version || held != c.Site.Held, Running: c.Running}
 	case Make():
 		return World{Site: c.Site, Bucket: true, Due: c.Due, Running: c.Running}
 	case Remove():
@@ -301,6 +301,9 @@ pure type Run struct {
 
 proof var run Run
 
+// about says that a call is for our Website.
+pure func about(r Run, key types.NamespacedName) bool { return r.Key == key }
+
 const finalizer = "example.com/bucket"
 
 // has says whether a finalizer is in a list.
@@ -451,7 +454,18 @@ trusted func (b *builder.Builder) For(object client.Object, opts ...builder.ForO
 	ensures len(opts) != 0 || whenIs(object, func(s *api.Website) bool { return hearsSites(*b) })
 trusted func (b *builder.Builder) WithEventFilter(p predicate.Predicate) *builder.Builder
 	requires false
+
+// Complete asks for a Reconcile with this contract. It calls that for one Website after the other, and run
+// is about the one that it calls it for.
+trusted type reconcile.Reconciler interface {
+	Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error)
+		preserves owns(&run)
+		requires about(run, req.NamespacedName)
+		ensures kept(run.Now, Ends(run.Good, err != nil || result.RequeueAfter > 0))
+		ensures wakes(run.Now, Ends(run.Good, err != nil || result.RequeueAfter > 0))
+}
 trusted func (b *builder.Builder) Complete(r reconcile.Reconciler) error
 	requires r != nil
+	preserves owns(&run)
 	requires owns(b) && hearsSites(*b)
 	ensures owns(b)

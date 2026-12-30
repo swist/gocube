@@ -100,11 +100,11 @@ pure func apply(c Cluster, w Write) Cluster {
 pure func changed(c Cluster, w Write) Cluster {
 	switch w {
 	case Update(held, seen, version, last):
-		return Cluster{Tenant: Tenant{There: held || !c.Tenant.Deleting || !last, Deleting: c.Tenant.Deleting, Held: held, Version: version}, Space: c.Space, Due: true, Running: c.Running, Added: c.Added || held && !c.Tenant.Held}
+		return Cluster{Tenant: Tenant{There: held || !c.Tenant.Deleting || !last, Deleting: c.Tenant.Deleting, Held: held, Version: version}, Space: c.Space, Due: c.Due || version != c.Tenant.Version || held != c.Tenant.Held, Running: c.Running, Added: c.Added || held && !c.Tenant.Held}
 	case Create():
 		return Cluster{Tenant: c.Tenant, Space: Space{There: true, Leaving: false}, Due: true, Running: c.Running, Added: c.Added}
 	case Delete():
-		return Cluster{Tenant: c.Tenant, Space: Space{There: true, Leaving: true}, Due: true, Running: c.Running, Added: c.Added}
+		return Cluster{Tenant: c.Tenant, Space: Space{There: true, Leaving: true}, Due: c.Due || !c.Space.Leaving, Running: c.Running, Added: c.Added}
 	}
 }
 
@@ -356,6 +356,9 @@ pure type Run struct {
 
 proof var run Run
 
+// about says that a call is for our Tenant.
+pure func about(r Run, key client.ObjectKey) bool { return r.Name == key.Name }
+
 const finalizer = "example.com/tenant"
 
 // has says whether a finalizer is in a list.
@@ -514,7 +517,18 @@ trusted func (b *builder.Builder) Watches(object client.Object, eventHandler han
 	ensures hearsTenants(*b) == old(hearsTenants(*b))
 trusted func (b *builder.Builder) WithEventFilter(p predicate.Predicate) *builder.Builder
 	requires false
+
+// Complete asks for a Reconcile with this contract. It calls that for one Tenant after the other, and run
+// is about the one that it calls it for.
+trusted type reconcile.Reconciler interface {
+	Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error)
+		preserves owns(&run)
+		requires about(run, req.NamespacedName)
+		ensures kept(run.Now, Ends(run.Good, err != nil || result.RequeueAfter > 0))
+		ensures wakes(run.Now, Ends(run.Good, err != nil || result.RequeueAfter > 0))
+}
 trusted func (b *builder.Builder) Complete(r reconcile.Reconciler) error
 	requires r != nil
+	preserves owns(&run)
 	requires owns(b) && hearsTenants(*b) && hearsSpaces(*b)
 	ensures owns(b)

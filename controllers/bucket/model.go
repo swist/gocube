@@ -93,7 +93,7 @@ type Write struct { tag int; c0 *struct{ f0 bool; f1 string; f2 string; f3 bool 
      func changed(c World, w Write) World {
 	switch cube := w ; cube.tag {
 	case 0                                 : held := cube.c0.f0; _ = held; seen := cube.c0.f1; _ = seen; version := cube.c0.f2; _ = version; last := cube.c0.f3; _ = last;
-		return World{Site: Site{There: held || !c.Site.Deleting || !last, Deleting: c.Site.Deleting, Held: held, Version: version}, Bucket: c.Bucket, Due: true, Running: c.Running}
+		return World{Site: Site{There: held || !c.Site.Deleting || !last, Deleting: c.Site.Deleting, Held: held, Version: version}, Bucket: c.Bucket, Due: c.Due || version != c.Site.Version || held != c.Site.Held, Running: c.Running}
 	case 1      :
 		return World{Site: c.Site, Bucket: true, Due: c.Due, Running: c.Running}
 	case 2        :
@@ -304,6 +304,9 @@ type Event struct { tag int; c1 *struct{ f0 Write }; c2 *struct{ f0 bool }; c3 *
 
                  
 
+// about says that a call is for our Website.
+     func about(r Run, key types.NamespacedName) bool { return r.Key == key }
+
 const finalizer = "example.com/bucket"
 
 // has says whether a finalizer is in a list.
@@ -454,7 +457,18 @@ var _ func(*builder.Builder, client.Object, ...builder.ForOption) (*builder.Buil
                                                                                               
 var _ func(*builder.Builder, predicate.Predicate) (*builder.Builder) = (*builder.Builder).WithEventFilter                                                                                          
                
+
+// Complete asks for a Reconcile with this contract. It calls that for one Website after the other, and run
+// is about the one that it calls it for.
+func _(a reconcile.Reconciler, b interface { Reconcile ( ctx context . Context , req reconcile . Request ) ( reconcile . Result , error ) ; } ) { b = a; a = b }                                              
+                                                                                
+                      
+                                         
+                                                                              
+                                                                               
+ 
 var _ func(*builder.Builder, reconcile.Reconciler) (error) = (*builder.Builder).Complete                                                                         
                   
+                     
                                    
                 

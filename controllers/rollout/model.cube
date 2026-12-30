@@ -70,7 +70,6 @@ pure type Cluster struct {
 	Site    Site
 	There   bool // whether there's a Deployment
 	Deploy  Deploy
-	Version string
 
 	// The queue of the controller. Due also counts a change that the watch hasn't told it about yet.
 	Due     bool // whether another run will start
@@ -86,14 +85,14 @@ pure func settled(c Cluster) bool {
 pure func ours(c Cluster) bool { return c.There && c.Deploy.Owned }
 
 data Write {
-	Apply(owned bool, image, version string) // server-side apply of the Deployment
+	Apply(owned bool, image string) // server-side apply of the Deployment
 	Status(from, ready int32)                // a merge patch for the status of the Website: if it was from, make it ready
 }
 
 // takes says whether the server does what a request asks for.
 pure func takes(c Cluster, w Write) bool {
 	switch w {
-	case Apply(owned, image, version):
+	case Apply(owned, image):
 		return true
 	case Status(from, ready):
 		return c.Site.Wanted
@@ -110,12 +109,15 @@ pure func apply(c Cluster, w Write) Cluster {
 
 // Apply makes the Deployment if there is none, and it leaves alone what it doesn't mention. A merge patch
 // only has what differs. If a request changes nothing, then nobody hears of it.
+//
+// An Apply can also change labels and other things that aren't in this model. That counts as no change here,
+// because the server changes nothing if the same comes again.
 pure func changed(c Cluster, w Write) Cluster {
 	switch w {
-	case Apply(owned, image, version):
-		return Cluster{Site: c.Site, There: true, Deploy: applied(c, owned, image), Version: version, Due: c.Due || (owned || ours(c)) && (!c.There || applied(c, owned, image) != c.Deploy), Running: c.Running}
+	case Apply(owned, image):
+		return Cluster{Site: c.Site, There: true, Deploy: applied(c, owned, image), Due: c.Due || (owned || ours(c)) && (!c.There || applied(c, owned, image) != c.Deploy), Running: c.Running}
 	case Status(from, ready):
-		return Cluster{Site: patched(c.Site, from, ready), There: c.There, Deploy: c.Deploy, Version: c.Version, Due: c.Due || patched(c.Site, from, ready) != c.Site, Running: c.Running}
+		return Cluster{Site: patched(c.Site, from, ready), There: c.There, Deploy: c.Deploy, Due: c.Due || patched(c.Site, from, ready) != c.Site, Running: c.Running}
 	}
 }
 
@@ -155,13 +157,13 @@ pure func after(c Cluster, e Event) Cluster {
 	case Arrives(w):
 		return apply(c, w)
 	case Starts(more):
-		return Cluster{Site: c.Site, There: c.There, Deploy: c.Deploy, Version: c.Version, Due: more, Running: true}
+		return Cluster{Site: c.Site, There: c.There, Deploy: c.Deploy, Due: more, Running: true}
 	case Ends(good, again):
-		return Cluster{Site: c.Site, There: c.There, Deploy: c.Deploy, Version: c.Version, Due: c.Due || again, Running: false}
+		return Cluster{Site: c.Site, There: c.There, Deploy: c.Deploy, Due: c.Due || again, Running: false}
 	case Restarts():
-		return Cluster{Site: c.Site, There: c.There, Deploy: c.Deploy, Version: c.Version, Due: true, Running: false}
+		return Cluster{Site: c.Site, There: c.There, Deploy: c.Deploy, Due: true, Running: false}
 	case Others(to):
-		return Cluster{Site: to.Site, There: to.There, Deploy: to.Deploy, Version: to.Version, Due: c.Due || heard(c, to), Running: c.Running}
+		return Cluster{Site: to.Site, There: to.There, Deploy: to.Deploy, Due: c.Due || heard(c, to), Running: c.Running}
 	}
 }
 
@@ -172,7 +174,18 @@ pure func heard(c, to Cluster) bool {
 }
 
 pure func same(c, to Cluster) bool {
-	return c.There == to.There && c.Version == to.Version && c.Deploy == to.Deploy
+	return c.There == to.There && c.Deploy == to.Deploy
+}
+
+// steps is how far there is to go. Each one is a request: first the Deployment, and then the status.
+pure func steps(c Cluster) int {
+	if settled(c) {
+		return 0
+	}
+	if ours(c) && c.Deploy.Image == c.Site.Image {
+		return 1
+	}
+	return 2
 }
 
 // kept is the first thing that the controller has to do: get there, and break nothing.
@@ -181,7 +194,7 @@ pure func kept(c Cluster, e Event) bool {
 	case Nothing():
 		return true
 	case Arrives(w):
-		return !settled(c) || settled(apply(c, w)) // no request breaks a match
+		return near(steps(c), steps(apply(c, w)), still(c, apply(c, w))) // it brings it closer, or changes nothing
 	case Starts(more):
 		return true
 	case Ends(good, again):
@@ -208,6 +221,42 @@ pure func wakes(c Cluster, e Event) bool {
 		return true
 	case Others(to):
 		return true
+	}
+}
+
+// isStart: a run starts.
+pure func isStart(e Event) bool {
+	switch e {
+	case Nothing():
+		return false
+	case Arrives(w):
+		return false
+	case Starts(more):
+		return true
+	case Ends(good, again):
+		return false
+	case Restarts():
+		return false
+	case Others(to):
+		return false
+	}
+}
+
+// isStop: a run is over, one way or another.
+pure func isStop(e Event) bool {
+	switch e {
+	case Nothing():
+		return false
+	case Arrives(w):
+		return false
+	case Starts(more):
+		return false
+	case Ends(good, again):
+		return true
+	case Restarts():
+		return true
+	case Others(to):
+		return false
 	}
 }
 
@@ -265,9 +314,6 @@ pure func isIt(d appsv1.Deployment, key types.NamespacedName) bool {
 	return d.Name == key.Name && d.Namespace == key.Namespace
 }
 
-// newVersion is the version that the server gives an object when it stores it.
-trusted proof newVersion(c Cluster) string
-
 // goesOn is what others may have done from one call to the next.
 pure func goesOn(from, to Cluster) bool {
 	return to.Due || !from.Due && !heard(from, to)
@@ -284,7 +330,7 @@ pure func sameRun(a, b Run) bool { return a.Key == b.Key && a.Calm == b.Calm && 
 pure func missed(r Run) bool { return r.Now.Due && !r.Calm }
 
 proof isNow(d appsv1.Deployment, now Cluster) bool {
-	return now.There && viewDeploy(d, now.Site.UID) == now.Deploy && d.ResourceVersion == now.Version
+	return now.There && viewDeploy(d, now.Site.UID) == now.Deploy
 }
 
 trusted type client.Reader interface {
@@ -367,10 +413,10 @@ trusted type client.Writer interface {
 		requires patch == client.Apply && byForce(opts)
 		requires whenIs(obj, func(s *api.Website) bool { return false })
 		requires whenIs(obj, func(d *appsv1.Deployment) bool { return canApply(*d) && imageOf(*d) != "" })
-		requires whenIs(obj, func(d *appsv1.Deployment) bool { return !isIt(*d, run.Key) || allowed(run, Apply(controls(d.OwnerReferences, run.Now.Site.UID), imageOf(*d), newVersion(run.Now))) })
+		requires whenIs(obj, func(d *appsv1.Deployment) bool { return !isIt(*d, run.Key) || allowed(run, Apply(controls(d.OwnerReferences, run.Now.Site.UID), imageOf(*d))) })
 		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return isIt(old(*d), run.Key) || run == old(run) })
 		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return !isIt(old(*d), run.Key) || reached(old(run), run) })
-		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return !isIt(old(*d), run.Key) || did(run, Apply(controls(old(d.OwnerReferences), run.Before.Site.UID), imageOf(old(*d)), newVersion(run.Before)), err) })
+		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return !isIt(old(*d), run.Key) || did(run, Apply(controls(old(d.OwnerReferences), run.Before.Site.UID), imageOf(old(*d))), err) })
 		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return !isIt(old(*d), run.Key) || err != nil || isNow(*d, run.Now) })
 	Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error
 		requires false
