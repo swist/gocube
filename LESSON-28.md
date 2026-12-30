@@ -98,8 +98,8 @@ gocube knows nothing about buckets, and nothing about Kubernetes either. So ther
 		preserves owns(&run)
 		requires ownerOf(name) != run.Key || allowed(run, Make())
 		ensures ownerOf(name) == run.Key || run == old(run)
-		ensures ownerOf(name) != run.Key || reached(old(run), run)
-		ensures ownerOf(name) != run.Key || did(run, Make(), err)
+		ensures ownerOf(name) != run.Key || kube.Reached(controller(), old(run), run)
+		ensures ownerOf(name) != run.Key || kube.Did(controller(), run, Make(), err)
 ```
 
 From top to bottom: if this is our bucket, then the request has to be allowed. If it isn't ours, nothing changes for us. If it is, then others may have been faster, and then the request did what `Make()` does, or it failed.

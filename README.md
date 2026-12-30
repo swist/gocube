@@ -95,6 +95,7 @@ They assume that you know Go and have seen a little Lean. Many end with an exerc
 31. [What was true when you looked](LESSON-31.md)
 32. [Waiting until it's gone](LESSON-32.md)
 33. [Liveness once, for every controller](LESSON-33.md)
+36. [One proof for many packages](LESSON-36.md)
 
 [DESIGN-MEMORY.md](DESIGN-MEMORY.md) explains the choices behind lessons 10 to 33, and what could come next.
 

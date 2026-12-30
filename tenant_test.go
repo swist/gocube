@@ -179,7 +179,7 @@ func checkInControllers(t *testing.T, gocube string, files map[string]string) (s
 
 func tenantFiles(t *testing.T) map[string]string {
 	files := map[string]string{}
-	for _, name := range []string{"countdown.cube", "turns.cube", "model.cube", "time.cube", "controller.cube"} {
+	for _, name := range []string{"model.cube", "time.cube", "controller.cube"} {
 		src, err := os.ReadFile("controllers/tenant/" + name)
 		if err != nil {
 			t.Fatal(err)
@@ -209,7 +209,7 @@ func TestTenant(t *testing.T) {
 				deleted = tenants[0].deleted
 			}
 			body := whole[f:a] + deleted + whole[b:c] + made + whole[d:]
-			out, err := checkInControllers(t, gocube, map[string]string{"countdown.cube": files["countdown.cube"], "turns.cube": files["turns.cube"], "model.cube": files["model.cube"], "time.cube": files["time.cube"], "controller.cube": whole[:f] + body})
+			out, err := checkInControllers(t, gocube, map[string]string{"model.cube": files["model.cube"], "time.cube": files["time.cube"], "controller.cube": whole[:f] + body})
 			t.Logf("model: %.200s", out)
 			if (err == nil) != v.model || err != nil && !strings.Contains(out, "can't prove") {
 				t.Errorf("model: accepted is %v", err == nil)
@@ -244,7 +244,7 @@ func TestTenantMistakes(t *testing.T) {
 		"it goes in no step":                 {"model.cube", "\tif c.Space.Leaving {\n\t\treturn 4\n\t}\n", ""},
 		"it's settled while it goes":         {"model.cube", "\t\treturn 4\n", "\t\treturn 0\n"},
 		"the finalizer is no step":           {"model.cube", "\t\treturn 3 // the", "\t\treturn 1 // the"},
-		"a request may change it for fun":    {"model.cube", "return near(steps(c), steps(apply(c, w)), same(c, apply(c, w)))", "return steps(apply(c, w)) <= steps(c)"},
+		"a request may change it for fun":    {"model.cube", "return kube.Near(steps(c), steps(apply(c, w)), same(c, apply(c, w)))", "return steps(apply(c, w)) <= steps(c)"},
 		"a version is used twice":            {"model.cube", "t.ResourceVersion != run.Now.Tenant.Version || ", "true || "},
 		"a run that ends is a start":         {"time.cube", "isDue, isBusy, isStart, isStop,", "isDue, isBusy, isStop, isStart,"},
 		"it writes the Tenant in every run":  {"controller.cube", "if controllerutil.AddFinalizer(&tenant, finalizer) {", "if controllerutil.AddFinalizer(&tenant, finalizer) || true {"},

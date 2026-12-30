@@ -13,8 +13,9 @@ import (
 	"context"
 
 	"github.com/swist/gocube/controllers/api"
+	                                          
 	rbacv1 "k8s.io/api/rbac/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	                                              
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -24,16 +25,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
-
-// Only contracts use these, and Go wants every import to be used.
-var _ = apierrors.IsNotFound
-var _ = reconcile.TerminalError
-var _ = builder.ControllerManagedBy
-var _ = controllerutil.AddFinalizer
-var _ predicate.Predicate
-var _ metav1.ObjectMeta
-var _ rbacv1.ClusterRole
-var _ handler.EventHandler
 
 // ---- The world
 
@@ -51,18 +42,14 @@ var _ handler.EventHandler
 	Version string
 }
 
-     type World struct {
+     type State struct {
 	Site  Site
 	Child Child
-
-	// The queue of the controller. Due also counts a change that the watch hasn't told it about yet.
-	Due     bool // whether another run will start
-	Running bool // whether one is going on. There's never more than one for the same Website
 }
 
 // settled is what the controller is for: a Website has its child, with the right labels, and if somebody
 // deletes the Website, then the finalizer comes off. Read this and safe first.
-     func settled(c World) bool {
+     func settled(c State) bool {
 	if !c.Site.There {
 		return true
 	}
@@ -72,10 +59,10 @@ var _ handler.EventHandler
 	return c.Site.Held && ours(c)
 }
 
-     func ours(c World) bool { return c.Child.There && c.Child.Ours }
+     func ours(c State) bool { return c.Child.There && c.Child.Ours }
 
 // safe says that no child is left behind: if there's one, then the finalizer is on.
-     func safe(c World) bool { return c.Site.Held || !c.Child.There }
+     func safe(c State) bool { return c.Site.Held || !c.Child.There }
 
 type Write struct { tag int; c0 *struct{ f0 bool; f1 string; f2 string; f3 bool }; c1 *struct{ f0 bool; f1 string }; c2 *struct{ f0 bool; f1 string; f2 string } }; func Update(x0 bool, x1 string, x2 string, x3 bool) Write { return Write{tag: 0, c0: &struct{ f0 bool; f1 string; f2 string; f3 bool }{x0, x1, x2, x3}} }; func Create(x0 bool, x1 string) Write { return Write{tag: 1, c1: &struct{ f0 bool; f1 string }{x0, x1}} }; func Change(x0 bool, x1 string, x2 string) Write { return Write{tag: 2, c2: &struct{ f0 bool; f1 string; f2 string }{x0, x1, x2}} }; func Delete() Write { return Write{tag: 3} }            
                                                                                                         
@@ -85,7 +72,7 @@ type Write struct { tag int; c0 *struct{ f0 bool; f1 string; f2 string; f3 bool 
  
 
 // takes says whether the server does what a request asks for.
-     func takes(c World, w Write) bool {
+     func takes(c State, w Write) bool {
 	switch cube := w ; cube.tag {
 	case 0                                 : held := cube.c0.f0; _ = held; seen := cube.c0.f1; _ = seen; version := cube.c0.f2; _ = version; last := cube.c0.f3; _ = last;
 		return c.Site.There && (seen == "" || seen == c.Site.Version) && (c.Site.Held || !held || !c.Site.Deleting)
@@ -98,94 +85,34 @@ type Write struct { tag int; c0 *struct{ f0 bool; f1 string; f2 string; f3 bool 
 	default: panic("unreachable") }
 }
 
-// apply is what happens if a request arrives.
-     func apply(c World, w Write) World {
-	if takes(c, w) {
-		return changed(c, w)
-	}
-	return c
-}
-
 // The controller hears of a change to the Website, and of one to a child whose labels name it, before the
 // change or after it. A child that is deleted is gone at once. We assume that nobody puts a finalizer on it.
-     func changed(c World, w Write) World {
+     func changed(c State, w Write) State {
 	switch cube := w ; cube.tag {
 	case 0                                 : held := cube.c0.f0; _ = held; seen := cube.c0.f1; _ = seen; version := cube.c0.f2; _ = version; last := cube.c0.f3; _ = last;
-		return World{Site: Site{There: held || !c.Site.Deleting || !last, Deleting: c.Site.Deleting, Held: held, Version: version}, Child: c.Child, Due: c.Due || version != c.Site.Version || held != c.Site.Held, Running: c.Running}
+		return State{Site: Site{There: held || !c.Site.Deleting || !last, Deleting: c.Site.Deleting, Held: held, Version: version}, Child: c.Child}
 	case 1                     : ours := cube.c1.f0; _ = ours; version := cube.c1.f1; _ = version;
-		return World{Site: c.Site, Child: Child{There: true, Ours: ours, Version: version}, Due: c.Due || ours, Running: c.Running}
+		return State{Site: c.Site, Child: Child{There: true, Ours: ours, Version: version}}
 	case 2                           : ours := cube.c2.f0; _ = ours; seen := cube.c2.f1; _ = seen; version := cube.c2.f2; _ = version;
-		return World{Site: c.Site, Child: Child{There: true, Ours: ours, Version: version}, Due: c.Due || (ours || c.Child.Ours) && (version != c.Child.Version || ours != c.Child.Ours), Running: c.Running}
+		return State{Site: c.Site, Child: Child{There: true, Ours: ours, Version: version}}
 	case 3        :
-		return World{Site: c.Site, Child: Child{There: false, Ours: false, Version: ""}, Due: c.Due || c.Child.Ours, Running: c.Running}
-	default: panic("unreachable") }
-}
-
-// ---- What can happen
-
-type Event struct { tag int; c1 *struct{ f0 Write }; c2 *struct{ f0 bool }; c3 *struct{ f0 bool; f1 bool }; c5 *struct{ f0 World } }; func Nothing() Event { return Event{tag: 0} }; func Arrives(x0 Write) Event { return Event{tag: 1, c1: &struct{ f0 Write }{x0}} }; func Starts(x0 bool) Event { return Event{tag: 2, c2: &struct{ f0 bool }{x0}} }; func Ends(x0 bool, x1 bool) Event { return Event{tag: 3, c3: &struct{ f0 bool; f1 bool }{x0, x1}} }; func Restarts() Event { return Event{tag: 4} }; func Others(x0 World) Event { return Event{tag: 5, c5: &struct{ f0 World }{x0}} }            
-                                                     
-                                                      
-                                                                                 
-                                                                                                     
-                                                                                                   
-                                                          
- 
-
-     func after(c World, e Event) World {
-	switch cube := e ; cube.tag {
-	case 0         :
-		return c
-	case 1          : w := cube.c1.f0; _ = w;
-		return apply(c, w)
-	case 2            : more := cube.c2.f0; _ = more;
-		return World{Site: c.Site, Child: c.Child, Due: more, Running: true}
-	case 3                 : good := cube.c3.f0; _ = good; again := cube.c3.f1; _ = again;
-		return World{Site: c.Site, Child: c.Child, Due: c.Due || again, Running: false}
-	case 4          :
-		return World{Site: c.Site, Child: c.Child, Due: true, Running: false}
-	case 5          : to := cube.c5.f0; _ = to;
-		return others(c, to)
+		return State{Site: c.Site, Child: Child{There: false, Ours: false, Version: ""}}
 	default: panic("unreachable") }
 }
 
 // may is what somebody else can do. They can make, change and delete the Website, and change and delete
 // the child. We assume that they don't touch our finalizer, and don't make a child with this name.
-     func may(c, to World) bool {
+     func may(c, to State) bool {
 	return c.Site.Held == to.Site.Held && (!c.Site.Held || to.Site.There && (!c.Site.Deleting || to.Site.Deleting)) && (c.Child.There || !to.Child.There)
 }
 
-     func heard(c, to World) bool { return c.Site != to.Site || (ours(c) || ours(to)) && c.Child != to.Child }
-
-     func others(c, to World) World {
-	if may(c, to) {
-		return World{Site: to.Site, Child: to.Child, Due: c.Due || heard(c, to), Running: c.Running}
-	}
-	return c
-}
+     func heard(c, to State) bool { return c.Site != to.Site || (ours(c) || ours(to)) && c.Child != to.Child }
 
 // ---- What the controller has to do
 
-// guards: no request leaves a child behind, whatever goes wrong. So the finalizer is on before there's
+// fine: no request leaves a child behind, whatever goes wrong. So the finalizer is on before there's
 // a child, and the child is gone before the finalizer comes off.
-     func guards(c World, e Event) bool {
-	switch cube := e ; cube.tag {
-	case 0         :
-		return true
-	case 1          : w := cube.c1.f0; _ = w;
-		return guarded(c, w)
-	case 2            : more := cube.c2.f0; _ = more;
-		return true
-	case 3                 : good := cube.c3.f0; _ = good; again := cube.c3.f1; _ = again;
-		return true
-	case 4          :
-		return true
-	case 5          : to := cube.c5.f0; _ = to;
-		return true
-	default: panic("unreachable") }
-}
-
-     func guarded(c World, w Write) bool {
+     func fine(c State, w Write) bool {
 	switch cube := w ; cube.tag {
 	case 0                                 : held := cube.c0.f0; _ = held; seen := cube.c0.f1; _ = seen; version := cube.c0.f2; _ = version; last := cube.c0.f3; _ = last;
 		return held || !c.Child.There && (c.Site.Deleting || !c.Site.Held)
@@ -199,7 +126,7 @@ type Event struct { tag int; c1 *struct{ f0 Write }; c2 *struct{ f0 bool }; c3 *
 }
 
 // steps is how far there is to go. Each one is a request.
-     func steps(c World) int {
+     func steps(c State) int {
 	if settled(c) {
 		return 0
 	}
@@ -209,128 +136,67 @@ type Event struct { tag int; c1 *struct{ f0 Write }; c2 *struct{ f0 bool }; c3 *
 	return 1
 }
 
-// kept: get there, and break nothing.
-     func kept(c World, e Event) bool {
-	switch cube := e ; cube.tag {
-	case 0         :
-		return true
-	case 1          : w := cube.c1.f0; _ = w;
-		return near(steps(c), steps(apply(c, w)), same(c, apply(c, w))) // it brings it closer, or changes nothing
-	case 2            : more := cube.c2.f0; _ = more;
-		return true
-	case 3                 : good := cube.c3.f0; _ = good; again := cube.c3.f1; _ = again;
-		return !good || settled(c)
-	case 4          :
-		return true
-	case 5          : to := cube.c5.f0; _ = to;
-		return true
-	default: panic("unreachable") }
+// controller is all this for kube.GetsThere, with the two proofs that it asks for.
+                                             
+                                 
+                                                                                         
+                                                                                                                            
+                                                                                                                     
+                                                                                                
+    
+  
+ 
+
+// guard is safe and fine for kube.AlwaysSafe.
+                                                      
+                                               
+                         
+                                                                                                                 
+             
+                                          
+                                                                                                                                                                                         
+                              
+                                                                                                                                                     
+                                    
+                                                                                                                                                                       
+                 
+                                                                                                              
+    
+    
+                                                                                                  
+                                                                            
+    
+                                                                                                                
+             
+                                          
+                                                                                                                                                   
+                              
+                                                                                                                           
+                                    
+                                                                                                                                       
+                 
+                                                                                                 
+    
+    
+  
+ 
+
+// Which is what a run is about here: a Website, and one of its two children.
+     type Which struct {
+	Site types.NamespacedName
+	Role bool // whether the child is the ClusterRole, and not the binding
 }
 
-// wakes: the controller only stops if it's done, or if it will be called again.
-     func wakes(c World, e Event) bool {
-	switch cube := e ; cube.tag {
-	case 0         :
-		return true
-	case 1          : w := cube.c1.f0; _ = w;
-		return c.Running // no request comes from anywhere else
-	case 2            : more := cube.c2.f0; _ = more;
-		return true
-	case 3                 : good := cube.c3.f0; _ = good; again := cube.c3.f1; _ = again;
-		return again || c.Due || settled(c)
-	case 4          :
-		return true
-	case 5          : to := cube.c5.f0; _ = to;
-		return true
-	default: panic("unreachable") }
-}
+// allowed is what each request has to keep.
+                                                                                                                         
 
-// isStart: a run starts.
-     func isStart(e Event) bool {
-	switch cube := e ; cube.tag {
-	case 0         :
-		return false
-	case 1          : w := cube.c1.f0; _ = w;
-		return false
-	case 2            : more := cube.c2.f0; _ = more;
-		return true
-	case 3                 : good := cube.c3.f0; _ = good; again := cube.c3.f1; _ = again;
-		return false
-	case 4          :
-		return false
-	case 5          : to := cube.c5.f0; _ = to;
-		return false
-	default: panic("unreachable") }
-}
-
-// isStop: a run is over, one way or another.
-     func isStop(e Event) bool {
-	switch cube := e ; cube.tag {
-	case 0         :
-		return false
-	case 1          : w := cube.c1.f0; _ = w;
-		return false
-	case 2            : more := cube.c2.f0; _ = more;
-		return false
-	case 3                 : good := cube.c3.f0; _ = good; again := cube.c3.f1; _ = again;
-		return true
-	case 4          :
-		return true
-	case 5          : to := cube.c5.f0; _ = to;
-		return false
-	default: panic("unreachable") }
-}
-
-     func isGood(e Event) bool {
-	switch cube := e ; cube.tag {
-	case 0         :
-		return false
-	case 1          : w := cube.c1.f0; _ = w;
-		return false
-	case 2            : more := cube.c2.f0; _ = more;
-		return false
-	case 3                 : good := cube.c3.f0; _ = good; again := cube.c3.f1; _ = again;
-		return good
-	case 4          :
-		return false
-	case 5          : to := cube.c5.f0; _ = to;
-		return false
-	default: panic("unreachable") }
-}
-
-     func isCalm(e Event) bool {
-	switch cube := e ; cube.tag {
-	case 0         :
-		return true
-	case 1          : w := cube.c1.f0; _ = w;
-		return true
-	case 2            : more := cube.c2.f0; _ = more;
-		return true
-	case 3                 : good := cube.c3.f0; _ = good; again := cube.c3.f1; _ = again;
-		return true
-	case 4          :
-		return true
-	case 5          : to := cube.c5.f0; _ = to;
-		return false
-	default: panic("unreachable") }
-}
-
+// expected also says that if all goes well, then the server doesn't refuse it. A proof is about one of the
+// two children, and it believes that the requests about the other one succeed in a good run. It can, because
+// the same proof also goes for the other one, and there this is what it has to show.
+                                                                                                                           
 // ---- One run
 
-// Run is what one call of Reconcile has to do with. No code can see it.
-     type Run struct {
-	Now    World
-	Before World                // right before the last request arrived
-	Key    types.NamespacedName // the Website that this is about
-	Role   bool                 // whether the child is the ClusterRole, and not the binding
-	Calm   bool                 // nobody else changes anything
-	Good   bool                 // also nothing fails, and it reads what there is
-}
-
-                 
-
-// about says that a call is for our Website.
-     func about(r Run, key types.NamespacedName) bool { return r.Key == key }
+                                    
 
 const finalizer = "example.com/roles"
 
@@ -361,19 +227,12 @@ const finalizer = "example.com/roles"
 var _ func(types.NamespacedName) (string) = nameOf                                                           
                                 
 
-                                                                                    
-                                                                                     
+                                                                                                                
+                                                                                                                 
 
 // Nobody knows these before the server answers.
                                         
                                   
-
-     func sameRun(a, b Run) bool { return a.Key == b.Key && a.Role == b.Role && a.Calm == b.Calm && a.Good == b.Good }
-
-     func same(a, b World) bool { return a.Site == b.Site && a.Child == b.Child }
-
-// goesOn is what may have happened from one call to the next.
-     func goesOn(from, to World) bool { return may(from, to) && (to.Due || !from.Due && !heard(from, to)) }
 
 func _(a client.Reader, b interface { Get ( ctx context . Context , key client . ObjectKey , obj client . Object , opts ... client . GetOption ) error ; } ) { b = a }                                       
                                                                                                       
@@ -381,57 +240,29 @@ func _(a client.Reader, b interface { Get ( ctx context . Context , key client .
                                                                                                   
                      
                                    
-                                                                                  
-                                                  
-                               
+                                                                         
                                                                                                                                                        
-                                                                                                                                       
-                                                                                                                                                                                                      
-                                                                                                                                                                            
-                                                                                                                                                                     
-                                                                                                                                                              
-                                                                                                                                              
-                                                                                                                                                                                         
+                                                                                                                                                  
+                                                                                                                                                                                                                       
+                                                                                                                                                                                       
+                                                                                                                                                                                      
+                                                                                                                                                                         
+                                                                                                                                                         
+                                                                                                                                                                                                          
                                                                                                                               
-                                                                                                                                                       
+                                                                                                                                                            
                                                                                                                       
-                                                                                                                                                                                                                 
-                                                                                                                                                        
-                                                                                                                                                                                                                   
-                                                                                                                                     
+                                                                                                                                                                                                                                       
                                                                                                                                                               
+                                                                                                                                                                                                                                    
+                                                                                                                                     
+                                                                                                                                                                   
                                                                                                                              
-                                                                                                                                                                                                                              
-                                                                                                                                                                  
-                                                                                                                                                                                                                                
+                                                                                                                                                                                                                                                    
+                                                                                                                                                                        
+                                                                                                                                                                                                                                                 
     
  
-
-// allowed is what each request has to keep.
-     func allowed(r Run, w Write) bool { return guards(r.Now, Arrives(w)) && (!r.Calm || kept(r.Now, Arrives(w))) }
-
-// expected also says that if all goes well, then the server doesn't refuse it. A proof is about one of the
-// two children, and it believes that the requests about the other one succeed in a good run. It can, because
-// the same proof also goes for the other one, and there this is what it has to show.
-     func expected(r Run, w Write) bool { return allowed(r, w) && (!r.Good || takes(r.Now, w)) }
-
-// reached says when a request arrived: others may have been faster.
-     func reached(was, now Run) bool {
-	return sameRun(was, now) && goesOn(was.Now, now.Before) && (!now.Calm || same(was.Now, now.Before))
-}
-
-// did says what a request did. An error can also mean that only the answer got lost.
-     func did(now Run, w Write, err error) bool {
-	if !takes(now.Before, w) {
-		return err != nil && became(now.Now, now.Before)
-	}
-	if err == nil {
-		return became(now.Now, changed(now.Before, w))
-	}
-	return !now.Good && (became(now.Now, now.Before) || became(now.Now, changed(now.Before, w)))
-}
-
-     func became(now, c World) bool { return same(now, c) && now.Due == c.Due }
 
 // A request that isn't in this model says requires false, so no code here may send it.
 func _(a client.Writer, b interface { Create ( ctx context . Context , obj client . Object , opts ... client . CreateOption ) error ; Update ( ctx context . Context , obj client . Object , opts ... client . UpdateOption ) error ; Delete ( ctx context . Context , obj client . Object , opts ... client . DeleteOption ) error ; Patch ( ctx context . Context , obj client . Object , patch client . Patch , opts ... client . PatchOption ) error ; DeleteAllOf ( ctx context . Context , obj client . Object , opts ... client . DeleteAllOfOption ) error ; } ) { b = a }                                       
@@ -439,53 +270,53 @@ func _(a client.Writer, b interface { Create ( ctx context . Context , obj clien
                      
                                    
                                                                   
-                                                                                                                                                                   
-                                                                                                                                  
+                                                                                                                                                                              
+                                                                                                                                       
                                                                                                               
-                                                                                                                      
-                                                                                                                                                                               
-                                                                                                                                                                             
                                                                                                                                          
+                                                                                                                                                                                                             
+                                                                                                                                                                                        
+                                                                                                                                              
                                                                                                                         
-                                                                                                                                
-                                                                                                                                                                                         
+                                                                                                                                                   
+                                                                                                                                                                                                                       
                                                                                   
                      
                                    
                                                   
-                                                                                                                                           
-    
-                                                                                                                                                
-                                                                                                                    
-                                                 
                                                                                                                                                             
     
-                                                                                                                                                                                      
-                                                                                                                                  
-                                                                                                              
-                                                                                                                      
-                                                                                                                                                                                                       
+                                                                                                                                                                             
+                                                                                                                    
+                                                 
                                                                                                                                                                                                 
+    
+                                                                                                                                                                                                 
+                                                                                                                                       
+                                                                                                              
                                                                                                                                          
+                                                                                                                                                                                                                                     
+                                                                                                                                                                                                           
+                                                                                                                                              
                                                                                                                         
-                                                                                                                                
-                                                                                                                                                                                                                 
+                                                                                                                                                   
+                                                                                                                                                                                                                                               
                                                                                   
                                    
                       
                                                                   
                                                                                                                   
-                                                                                                                                                     
+                                                                                                                                                          
                                                                                                               
-                                                                                                                                                 
-                                                                                                                                                     
-                                                                                                                                                                
-                                                                                                                            
-                                                                                                                                                            
-                                                                                                                        
+                                                                                                                                                                                       
                                                                                                                                                            
-                                                                                                                                                               
-                                                                                                                                                                          
+                                                                                                                                                                      
+                                                                                                                            
+                                                                                                                                                                 
+                                                                                                                        
+                                                                                                                                                                                                 
+                                                                                                                                                                     
+                                                                                                                                                                                
                                                                                                     
                 
                                                                                             
@@ -545,21 +376,21 @@ var _ func(context.Context, client.Client, client.Object, controllerutil.MutateF
               
                                      
           
-                             
+                                  
   
                                                
              
-                                
+                                     
   
                             
                          
   
            
           
-                             
+                                  
   
              
-                                
+                                     
   
                                       
              
@@ -625,12 +456,15 @@ var _ func(*builder.Builder, predicate.Predicate) (*builder.Builder) = (*builder
 func _(a reconcile.Reconciler, b interface { Reconcile ( ctx context . Context , req reconcile . Request ) ( reconcile . Result , error ) ; } ) { b = a; a = b }                                              
                                                                                 
                       
-                                         
-                                                                              
-                                                                               
+                                             
+                                                                                                      
+                                                                                                       
  
 var _ func(*builder.Builder, reconcile.Reconciler) (error) = (*builder.Builder).Complete                                                                         
                   
                      
                                                                           
                 
+
+
+const _ = ^uint(0)>>63 - 1 // gocube: this package is only checked for machines where an int has 64 bits

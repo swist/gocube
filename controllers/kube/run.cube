@@ -1,0 +1,55 @@
+package kube
+
+// run.cube: what one call of Reconcile has to do with. The contracts of the client are about this.
+
+// Run is one run. No code can see it. K says what the run is about: often that's the name of an object.
+pure type Run[S, K any] struct {
+	Now    World[S]
+	Before World[S] // right before the last request arrived
+	Key    K
+	Calm   bool // nobody else changes anything, and the caches know what others did before
+	Good   bool // also nothing fails, and what it reads is what there is
+}
+
+proof SameRun[S any, K comparable](a, b Run[S, K]) bool { return a.Key == b.Key && a.Calm == b.Calm && a.Good == b.Good }
+
+// mayBe is what others may have done from one call to the next. In a calm run, that's nothing.
+proof mayBe[S comparable, W any](m Model[S, W], calm bool, from, to World[S]) bool {
+	return m.May(from.State, to.State) && (to.Due || !from.Due && !m.Heard(from.State, to.State)) && (!calm || from.State == to.State)
+}
+
+// GoneOn: now is the same run as was, a bit later, and it hasn't sent a request in between.
+proof GoneOn[S comparable, W any, K comparable](m Model[S, W], was, now Run[S, K]) bool {
+	return SameRun(was, now) && mayBe(m, now.Calm, was.Now, now.Now) && (!now.Good || now.Calm)
+}
+
+// Reached: a request has arrived. Others may have been faster.
+proof Reached[S comparable, W any, K comparable](m Model[S, W], was, now Run[S, K]) bool {
+	return SameRun(was, now) && mayBe(m, now.Calm, was.Now, now.Before)
+}
+
+// Did is what a request did. An error can also mean that only the answer got lost.
+proof Did[S comparable, W any, K any](m Model[S, W], now Run[S, K], w W, err error) bool {
+	if !m.Takes(now.Before.State, w) {
+		return err != nil && became(now.Now, now.Before)
+	}
+	if err == nil {
+		return became(now.Now, After(m, now.Before, Arrives(w)))
+	}
+	return !now.Good && (became(now.Now, now.Before) || became(now.Now, After(m, now.Before, Arrives(w))))
+}
+
+proof became[S comparable](now, c World[S]) bool { return now.State == c.State && now.Due == c.Due }
+
+// Allowed is what each request has to keep, unless somebody else is at work too.
+proof Allowed[S comparable, W any, K any](m Model[S, W], r Run[S, K], w W) bool { return !r.Calm || Closer(m, r.Now.State, w) }
+
+// Expected also says that if all goes well, then the server doesn't refuse it. A proof is about one child,
+// and it believes that the requests about the other ones succeed in a good run. It can, because the same
+// proof also goes for those, and there this is what it has to show.
+proof Expected[S comparable, W any, K any](m Model[S, W], r Run[S, K], w W) bool {
+	return Allowed(m, r, w) && (!r.Good || m.Takes(r.Now.State, w))
+}
+
+// Missed: the controller will hear of something that it doesn't know yet.
+proof Missed[S, K any](r Run[S, K]) bool { return r.Now.Due && !r.Calm }

@@ -6,6 +6,7 @@ import (
 	"context"
 
 	"github.com/swist/gocube/controllers/api"
+	"github.com/swist/gocube/controllers/kube"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -39,9 +40,9 @@ checked func hasHost(site api.Website, name string) bool
 checked func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error)
 	requires reads(r)
 	preserves owns(&run)
-	requires about(run, req.NamespacedName)
-	ensures kept(run.Now, Ends(run.Good, err != nil || result.RequeueAfter > 0))
-	ensures wakes(run.Now, Ends(run.Good, err != nil || result.RequeueAfter > 0))
+	requires about(run.Key, req.NamespacedName)
+	ensures kube.Kept(controller(), run.Now, kube.Ends(run.Good, err != nil || result.RequeueAfter > 0))
+	ensures kube.Wakes(controller(), run.Now, kube.Ends(run.Good, err != nil || result.RequeueAfter > 0))
 {
 	var site api.Website
 	if err := r.Get(ctx, req.NamespacedName, &site); err != nil {
@@ -51,8 +52,8 @@ checked func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, nil
 	}
 	for i, host := range site.Spec.Hosts
-		invariant about(run, req.NamespacedName) && knows(run, site)
-		invariant done(run) || every(site.Spec.Hosts, func(j int, h string) bool { return i <= j || run.Child.Name != site.Name + "-" + h })
+		invariant about(run.Key, req.NamespacedName) && knows(run, site)
+		invariant done(run) || every(site.Spec.Hosts, func(j int, h string) bool { return i <= j || run.Key.Child.Name != site.Name + "-" + h })
 	{
 		deploy := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: site.Name + "-" + host, Namespace: site.Namespace}}
 		if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, deploy, func() error {
@@ -67,9 +68,9 @@ checked func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, err
 	}
 	for i := range all.Items
-		invariant about(run, req.NamespacedName) && knows(run, site)
-		invariant done(run) || !run.Now.Site.Host && !every(all.Items, func(j int, d appsv1.Deployment) bool { return j < i || !isIt(d, run.Child) || !controls(d.OwnerReferences, site.UID) })
-		invariant every(all.Items, func(j int, d appsv1.Deployment) bool { return j < i || !isIt(d, run.Child) || !controls(d.OwnerReferences, site.UID) || mayDelete(run) })
+		invariant about(run.Key, req.NamespacedName) && knows(run, site)
+		invariant done(run) || !run.Now.State.Site.Host && !every(all.Items, func(j int, d appsv1.Deployment) bool { return j < i || !isIt(d, run.Key.Child) || !controls(d.OwnerReferences, site.UID) })
+		invariant every(all.Items, func(j int, d appsv1.Deployment) bool { return j < i || !isIt(d, run.Key.Child) || !controls(d.OwnerReferences, site.UID) || mayDelete(run) })
 	{
 		d := &all.Items[i]
 		if !metav1.IsControlledBy(d, &site) || hasHost(site, d.Name) {

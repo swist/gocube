@@ -12,8 +12,9 @@ import (
 	"context"
 
 	"github.com/swist/gocube/controllers/api"
+	                                          
 	appsv1 "k8s.io/api/apps/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	                                              
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -24,13 +25,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
-
-// Only contracts use these, and Go wants every import to be used.
-var _ = apierrors.IsNotFound
-var _ = reconcile.TerminalError
-var _ = builder.ControllerManagedBy
-var _ predicate.Predicate
-var _ api.Website
 
 // ---- What the proof sees of an object
 
@@ -69,23 +63,19 @@ var _ api.Website
 
 // ---- The cluster
 
-     type Cluster struct {
+     type State struct {
 	Site    Site
 	There   bool // whether there's a Deployment
 	Deploy  Deploy
-
-	// The queue of the controller. Due also counts a change that the watch hasn't told it about yet.
-	Due     bool // whether another run will start
-	Running bool // whether one is going on. There's never more than one for the same Website
 }
 
 // settled is what the controller is for: there's a Deployment with the right image, and the status of the
 // Website says how many replicas are ready. Read this one first.
-     func settled(c Cluster) bool {
+     func settled(c State) bool {
 	return !c.Site.Wanted || ours(c) && c.Deploy.Image == c.Site.Image && c.Site.Ready == c.Deploy.Ready
 }
 
-     func ours(c Cluster) bool { return c.There && c.Deploy.Owned }
+     func ours(c State) bool { return c.There && c.Deploy.Owned }
 
 type Write struct { tag int; c0 *struct{ f0 bool; f1 string }; c1 *struct{ f0 int32; f1 int32 } }; func Apply(x0 bool, x1 string) Write { return Write{tag: 0, c0: &struct{ f0 bool; f1 string }{x0, x1}} }; func Status(x0 int32, x1 int32) Write { return Write{tag: 1, c1: &struct{ f0 int32; f1 int32 }{x0, x1}} }            
                                                                        
@@ -93,7 +83,7 @@ type Write struct { tag int; c0 *struct{ f0 bool; f1 string }; c1 *struct{ f0 in
  
 
 // takes says whether the server does what a request asks for.
-     func takes(c Cluster, w Write) bool {
+     func takes(c State, w Write) bool {
 	switch cube := w ; cube.tag {
 	case 0                   : owned := cube.c0.f0; _ = owned; image := cube.c0.f1; _ = image;
 		return true
@@ -102,29 +92,21 @@ type Write struct { tag int; c0 *struct{ f0 bool; f1 string }; c1 *struct{ f0 in
 	default: panic("unreachable") }
 }
 
-// apply is what happens if a request arrives.
-     func apply(c Cluster, w Write) Cluster {
-	if takes(c, w) {
-		return changed(c, w)
-	}
-	return c
-}
-
 // Apply makes the Deployment if there is none, and it leaves alone what it doesn't mention. A merge patch
 // only has what differs. If a request changes nothing, then nobody hears of it.
 //
 // An Apply can also change labels and other things that aren't in this model. That counts as no change here,
 // because the server changes nothing if the same comes again.
-     func changed(c Cluster, w Write) Cluster {
+     func changed(c State, w Write) State {
 	switch cube := w ; cube.tag {
 	case 0                   : owned := cube.c0.f0; _ = owned; image := cube.c0.f1; _ = image;
-		return Cluster{Site: c.Site, There: true, Deploy: applied(c, owned, image), Due: c.Due || (owned || ours(c)) && (!c.There || applied(c, owned, image) != c.Deploy), Running: c.Running}
+		return State{Site: c.Site, There: true, Deploy: applied(c, owned, image)}
 	case 1                   : from := cube.c1.f0; _ = from; ready := cube.c1.f1; _ = ready;
-		return Cluster{Site: patched(c.Site, from, ready), There: c.There, Deploy: c.Deploy, Due: c.Due || patched(c.Site, from, ready) != c.Site, Running: c.Running}
+		return State{Site: patched(c.Site, from, ready), There: c.There, Deploy: c.Deploy}
 	default: panic("unreachable") }
 }
 
-     func applied(c Cluster, owned bool, image string) Deploy {
+     func applied(c State, owned bool, image string) Deploy {
 	if c.There {
 		return Deploy{Owned: owned || c.Deploy.Owned, Image: image, Ready: c.Deploy.Ready}
 	}
@@ -142,46 +124,18 @@ type Write struct { tag int; c0 *struct{ f0 bool; f1 string }; c1 *struct{ f0 in
 	return next
 }
 
-// ---- What can happen
-
-type Event struct { tag int; c1 *struct{ f0 Write }; c2 *struct{ f0 bool }; c3 *struct{ f0 bool; f1 bool }; c5 *struct{ f0 Cluster } }; func Nothing() Event { return Event{tag: 0} }; func Arrives(x0 Write) Event { return Event{tag: 1, c1: &struct{ f0 Write }{x0}} }; func Starts(x0 bool) Event { return Event{tag: 2, c2: &struct{ f0 bool }{x0}} }; func Ends(x0 bool, x1 bool) Event { return Event{tag: 3, c3: &struct{ f0 bool; f1 bool }{x0, x1}} }; func Restarts() Event { return Event{tag: 4} }; func Others(x0 Cluster) Event { return Event{tag: 5, c5: &struct{ f0 Cluster }{x0}} }            
-                                                      
-                                                       
-                                                                                  
-                                                                                                      
-                                                                                                    
-                                                           
- 
-
-     func after(c Cluster, e Event) Cluster {
-	switch cube := e ; cube.tag {
-	case 0         :
-		return c
-	case 1          : w := cube.c1.f0; _ = w;
-		return apply(c, w)
-	case 2            : more := cube.c2.f0; _ = more;
-		return Cluster{Site: c.Site, There: c.There, Deploy: c.Deploy, Due: more, Running: true}
-	case 3                 : good := cube.c3.f0; _ = good; again := cube.c3.f1; _ = again;
-		return Cluster{Site: c.Site, There: c.There, Deploy: c.Deploy, Due: c.Due || again, Running: false}
-	case 4          :
-		return Cluster{Site: c.Site, There: c.There, Deploy: c.Deploy, Due: true, Running: false}
-	case 5          : to := cube.c5.f0; _ = to;
-		return Cluster{Site: to.Site, There: to.There, Deploy: to.Deploy, Due: c.Due || heard(c, to), Running: c.Running}
-	default: panic("unreachable") }
-}
-
 // heard says whether the controller hears of a change by somebody else: if it's to the Website, or to
 // a Deployment that has it as its owner, before or after.
-     func heard(c, to Cluster) bool {
+     func heard(c, to State) bool {
 	return c.Site != to.Site || (ours(c) || ours(to)) && !same(c, to)
 }
 
-     func same(c, to Cluster) bool {
+     func same(c, to State) bool {
 	return c.There == to.There && c.Deploy == to.Deploy
 }
 
 // steps is how far there is to go. Each one is a request: first the Deployment, and then the status.
-     func steps(c Cluster) int {
+     func steps(c State) int {
 	if settled(c) {
 		return 0
 	}
@@ -191,148 +145,29 @@ type Event struct { tag int; c1 *struct{ f0 Write }; c2 *struct{ f0 bool }; c3 *
 	return 2
 }
 
-// kept is the first thing that the controller has to do: get there, and break nothing.
-     func kept(c Cluster, e Event) bool {
-	switch cube := e ; cube.tag {
-	case 0         :
-		return true
-	case 1          : w := cube.c1.f0; _ = w;
-		return near(steps(c), steps(apply(c, w)), still(c, apply(c, w))) // it brings it closer, or changes nothing
-	case 2            : more := cube.c2.f0; _ = more;
-		return true
-	case 3                 : good := cube.c3.f0; _ = good; again := cube.c3.f1; _ = again;
-		return !good || settled(c) // a good run ends in one
-	case 4          :
-		return true
-	case 5          : to := cube.c5.f0; _ = to;
-		return true
-	default: panic("unreachable") }
-}
+// Others can do anything here.
+     func anything(from, to State) bool { return true }
 
-// wakes is the second one: it only stops if it's done, or if it will be called again.
-     func wakes(c Cluster, e Event) bool {
-	switch cube := e ; cube.tag {
-	case 0         :
-		return true
-	case 1          : w := cube.c1.f0; _ = w;
-		return true
-	case 2            : more := cube.c2.f0; _ = more;
-		return true
-	case 3                 : good := cube.c3.f0; _ = good; again := cube.c3.f1; _ = again;
-		return again || c.Due || settled(c)
-	case 4          :
-		return true
-	case 5          : to := cube.c5.f0; _ = to;
-		return true
-	default: panic("unreachable") }
-}
-
-// isStart: a run starts.
-     func isStart(e Event) bool {
-	switch cube := e ; cube.tag {
-	case 0         :
-		return false
-	case 1          : w := cube.c1.f0; _ = w;
-		return false
-	case 2            : more := cube.c2.f0; _ = more;
-		return true
-	case 3                 : good := cube.c3.f0; _ = good; again := cube.c3.f1; _ = again;
-		return false
-	case 4          :
-		return false
-	case 5          : to := cube.c5.f0; _ = to;
-		return false
-	default: panic("unreachable") }
-}
-
-// isStop: a run is over, one way or another.
-     func isStop(e Event) bool {
-	switch cube := e ; cube.tag {
-	case 0         :
-		return false
-	case 1          : w := cube.c1.f0; _ = w;
-		return false
-	case 2            : more := cube.c2.f0; _ = more;
-		return false
-	case 3                 : good := cube.c3.f0; _ = good; again := cube.c3.f1; _ = again;
-		return true
-	case 4          :
-		return true
-	case 5          : to := cube.c5.f0; _ = to;
-		return false
-	default: panic("unreachable") }
-}
-
-     func isGood(e Event) bool {
-	switch cube := e ; cube.tag {
-	case 0         :
-		return false
-	case 1          : w := cube.c1.f0; _ = w;
-		return false
-	case 2            : more := cube.c2.f0; _ = more;
-		return false
-	case 3                 : good := cube.c3.f0; _ = good; again := cube.c3.f1; _ = again;
-		return good
-	case 4          :
-		return false
-	case 5          : to := cube.c5.f0; _ = to;
-		return false
-	default: panic("unreachable") }
-}
-
-     func isCalm(e Event) bool {
-	switch cube := e ; cube.tag {
-	case 0         :
-		return true
-	case 1          : w := cube.c1.f0; _ = w;
-		return true
-	case 2            : more := cube.c2.f0; _ = more;
-		return true
-	case 3                 : good := cube.c3.f0; _ = good; again := cube.c3.f1; _ = again;
-		return true
-	case 4          :
-		return true
-	case 5          : to := cube.c5.f0; _ = to;
-		return false
-	default: panic("unreachable") }
-}
+// controller is all this for kube.GetsThere, with the two proofs that it asks for.
+                                             
+                                 
+                                                                                              
+                                                                                                                            
+                                                                                                            
+                                                                                       
+    
+  
+ 
 
 // ---- One run
 
-// Run is what one call of Reconcile has to do with. No code can see it.
-     type Run struct {
-	Now    Cluster
-	Before Cluster              // right before the last request arrived
-	Key    types.NamespacedName // the Website that this is about
-	Calm   bool                 // nobody else changes anything, and the caches know what others did before
-	Good   bool                 // also nothing fails, and what it reads is what there is
-}
-
-                 
-
-// about says that a call is for our Website. Its Deployment has the same name.
-     func about(r Run, key types.NamespacedName) bool { return r.Key == key }
+                                                   
 
      func isIt(d appsv1.Deployment, key types.NamespacedName) bool {
 	return d.Name == key.Name && d.Namespace == key.Namespace
 }
 
-// goesOn is what others may have done from one call to the next.
-     func goesOn(from, to Cluster) bool {
-	return to.Due || !from.Due && !heard(from, to)
-}
-
-// still is what a calm run can count on.
-     func still(from, to Cluster) bool { return from.Site == to.Site && same(from, to) }
-
-     func became(now, c Cluster) bool { return still(c, now) && now.Due == c.Due }
-
-     func sameRun(a, b Run) bool { return a.Key == b.Key && a.Calm == b.Calm && a.Good == b.Good }
-
-// missed says that the controller will hear of something that it doesn't know yet.
-     func missed(r Run) bool { return r.Now.Due && !r.Calm }
-
-                                                    
+                                                  
                                                               
  
 
@@ -342,42 +177,19 @@ func _(a client.Reader, b interface { Get ( ctx context . Context , key client .
                                                                                                   
                      
                                    
-                                                                 
-                                                   
-                               
+                                                  
                                                                                                                             
-                                                                                                                                       
-                                                                                                                                               
-                                                                                                                             
+                                                                                                                                                  
+                                                                                                                                                          
+                                                                                                                                   
                                                                                                                         
                                                                                                                                                         
-                                                                                                                                                                                                       
-                                                                                                                                               
-                                                                                                                                                                                
+                                                                                                                                                                                                                         
+                                                                                                                                                     
+                                                                                                                                                                                            
                                                               
     
  
-
-// reached says when a request arrived: others may have been faster.
-     func reached(was, now Run) bool {
-	return sameRun(was, now) && goesOn(was.Now, now.Before) && (!now.Calm || still(was.Now, now.Before))
-}
-
-// did says what a request w to our Deployment did. An error can also mean that only the answer got lost.
-     func did(now Run, w Write, err error) bool {
-	if !takes(now.Before, w) {
-		return err != nil && became(now.Now, now.Before)
-	}
-	if err == nil {
-		return became(now.Now, changed(now.Before, w))
-	}
-	return !now.Good && (became(now.Now, now.Before) || became(now.Now, changed(now.Before, w)))
-}
-
-// allowed is what each request has to keep: it breaks no match. And a good run sends none that is refused.
-     func allowed(r Run, w Write) bool {
-	return (!r.Calm || kept(r.Now, Arrives(w))) && (!r.Good || takes(r.Now, w))
-}
 
 // ---- Patches
 
@@ -416,11 +228,11 @@ func _(a client.Writer, b interface { Patch ( ctx context . Context , obj client
                                                  
                                                                   
                                                                                                     
-                                                                                                                                                                        
+                                                                                                                                                                                                  
                                                                                                            
-                                                                                                                   
-                                                                                                                                                                                          
-                                                                                                                             
+                                                                                                                                      
+                                                                                                                                                                                                                   
+                                                                                                                                   
                                                                                   
                 
                                                                                   
@@ -439,10 +251,10 @@ func _(a client.SubResourceWriter, b interface { Patch ( ctx context . Context ,
                                                                          
                                    
                                                                         
-                                                                                                                                                 
+                                                                                                                                                                     
                                                                                                        
-                                                                                                               
-                                                                                                                                                           
+                                                                                                                                  
+                                                                                                                                                                              
                                                                                              
                 
                                                                                                                         
@@ -496,12 +308,15 @@ var _ func(*builder.Builder, predicate.Predicate) (*builder.Builder) = (*builder
 func _(a reconcile.Reconciler, b interface { Reconcile ( ctx context . Context , req reconcile . Request ) ( reconcile . Result , error ) ; } ) { b = a; a = b }                                              
                                                                                 
                       
-                                         
-                                                                              
-                                                                               
+                                        
+                                                                                                      
+                                                                                                       
  
 var _ func(*builder.Builder, reconcile.Reconciler) (error) = (*builder.Builder).Complete                                                                         
                   
                      
                                                            
                 
+
+
+const _ = ^uint(0)>>63 - 1 // gocube: this package is only checked for machines where an int has 64 bits

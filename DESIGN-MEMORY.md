@@ -197,9 +197,21 @@ How checked code deals with memory that changes. Lessons 10 to 17 work today. **
 - **The limit is on steps, not on time.** So a proof that works on one computer works on another one, with the same version of Z3.
 - **Nothing rechecks a yes.** Z3 can write down why, and in Lean, the steps of `omega` and `grind` are checked. That would be the way to have less to trust.
 
+## Proofs from another package
+
+`kube.GetsThere(controller(), ...)` in `controllers/website` uses a proof in `controllers/kube` ([lesson 36](LESSON-36.md)).
+
+- **The other package is read and checked again**, from its `.cube` files. The alternative is to believe its generated Go, which has no proofs in it, or to write down what was checked. Then something would have to notice when that is old. Checking `kube` takes less than a tenth of a second, so I didn't.
+- **The name of the package becomes a part of each name.** `Moment` is `kube.Moment` everywhere, also in errors. So the checker has one list of declarations, as before, and didn't need to learn about packages.
+- **Only packages of the same module.** For others, gocube would have to know what `go.mod` and the module cache say.
+- **What a package trusts, its users trust too.** If two packages say something about the same func, then using both is refused.
+- **An import that only proofs use isn't in the Go that comes out**, because Go doesn't allow one that nothing uses.
+
 ## Later
 
-**One model for more than one controller.** The six models have much in common, and each package has its own copy. Sharing needs two things: proofs that another package can use, and a way to say "for each field of `T`".
+**Views of an object, and "for each field of `T`".** The controllers share the queue, the runs and the proof about time, but each one says for itself what `Create` does to a Deployment, and which of its fields matter. To share that too, a proof would have to be about any type with a name, labels and owners, and a view would have to go over the fields of `T`.
+
+**ByLogic for each kind of request.** `ByLogic(P(w))` doesn't try each case of a `data` value `w`, so you write a `switch` with the same line in every case.
 
 **Counting what's left in the cluster.** A controller that scales up and down by the length of a list needs the number of objects with some property.
 

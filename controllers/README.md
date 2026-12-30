@@ -2,7 +2,7 @@
 
 Each program in [`patterns`](patterns) is one thing that controllers do, written with controller-runtime 0.25 and client-go 0.37. `gocube check` accepts all of them, which means that they don't panic, race, or hang, and that their loops end. [Lesson 25](../LESSON-25.md) explains how, and what it doesn't prove. `43-still-true` only deletes pods that are still finished when the request arrives ([lesson 31](../LESSON-31.md)).
 
-Six controllers also have a proof that the cluster gets to where it should be, and stays there ([lesson 26](../LESSON-26.md)). gocube has no rules about Kubernetes. What each proof believes is in the `model.cube` next to it:
+Six controllers also have a proof that the cluster gets to where it should be, and stays there ([lesson 26](../LESSON-26.md)). gocube has no rules about Kubernetes. What each proof believes is in the `model.cube` next to it, and in [`kube/cluster.cube`](kube/cluster.cube):
 
 | Controller | What it does | Lesson |
 |---|---|---|
@@ -17,7 +17,7 @@ Six controllers also have a proof that the cluster gets to where it should be, a
 gocube build ./website ./hosts ./rollout ./bucket ./roles ./tenant
 ```
 
-They share two files, `countdown.cube` and `turns.cube` ([lesson 33](../LESSON-33.md)). To write one of your own, copy the one that is closest, and start with `settled` in its `model.cube`.
+What they have in common is in [`kube`](kube): the queue, the runs, and the proof that they get there ([lesson 36](../LESSON-36.md)). To write one of your own, copy the one that is closest, and start with `settled` in its `model.cube`.
 
 This is a module of its own, so that gocube itself needs nothing from Kubernetes.
 

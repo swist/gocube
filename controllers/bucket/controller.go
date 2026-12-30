@@ -8,6 +8,7 @@ import (
 	"context"
 
 	"github.com/swist/gocube/controllers/api"
+	                                          
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -23,9 +24,9 @@ import (
         func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
                   
                      
-                                        
-                                                                             
-                                                                              
+                                       
+                                                                                                     
+                                                                                                      
  
 	var site api.Website
 	if err := r.Get(ctx, req.NamespacedName, &site); err != nil {

@@ -42,7 +42,7 @@ func TestRollout(t *testing.T) {
 		{"the patch for the whole object", file, "r.Status().Patch(", "r.Patch(", "client.Writer.Patch requires"},
 		{"Update for the status", file, "r.Status().Patch(ctx, &site, client.MergeFrom(before))", "r.Status().Update(ctx, &site)", "Update requires"},
 		{"doesn't look at Deployments", file, "		Owns(&appsv1.Deployment{}).\n", "", "Complete requires"},
-		{"promises too little", file, "	ensures wakes(run.Now, Ends(run.Good, err != nil || result.RequeueAfter > 0))\n", "", "Reconcile"},
+		{"promises too little", file, "	ensures kube.Wakes(controller(), run.Now, kube.Ends(run.Good, err != nil || result.RequeueAfter > 0))\n", "", "Reconcile"},
 	})
 }
 
@@ -52,6 +52,9 @@ func TestReconcilePromises(t *testing.T) {
 		for _, part := range []string{"kept", "wakes"} {
 			files := filesOf(t, name)
 			line := "	ensures " + part + "(run.Now, Ends(run.Good, err != nil || result.RequeueAfter > 0))\n"
+			if name != "tenant" {
+				line = "	ensures kube." + strings.ToUpper(part[:1]) + part[1:] + "(controller(), run.Now, kube.Ends(run.Good, err != nil || result.RequeueAfter > 0))\n"
+			}
 			if !strings.Contains(files["controller.cube"], line) {
 				t.Fatalf("%s: no such line: %s", name, line)
 			}
