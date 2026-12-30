@@ -81,9 +81,10 @@ checked func F(s Server) requires s != nil preserves owns(&state) ensures state.
 pure type R struct { s Server } requires s != nil
 checked func (r *R) Run(n int) requires reads(r) preserves owns(&state) { if n > 0 { a := &A{n}; r.s.Send(a) } }
 checked func F(s Server) requires s != nil preserves owns(&state) ensures state.N == 3 { a := &A{3}; s.Send(a); var j Job = &R{s}; f := j.Run; f(5) }`, "doesn't say so"},
-		"whenIs in code":   {`checked func F(x Thing) bool { return whenIs(x, func(a *A) bool { return true }) }`, "whenIs only makes sense in the contract"},
-		"never":            {`checked func F(x Thing) requires whenIs(x, func(n Thing) bool { return true }) { }`, "not an interface"},
-		"not an interface": {`checked func F(x *A) requires whenIs(x, func(n *A) bool { return true }) { }`, "needs an interface"},
+		"through a trusted func": {`trusted func twice(s Server, t Thing) error requires s != nil && t != nil preserves owns(t); checked func F(s Server) requires s != nil preserves owns(&state) { b := &B{1}; twice(s, b) }`, "has to say what happens to state"},
+		"whenIs in code":         {`checked func F(x Thing) bool { return whenIs(x, func(a *A) bool { return true }) }`, "whenIs only makes sense in the contract"},
+		"never":                  {`checked func F(x Thing) requires whenIs(x, func(n Thing) bool { return true }) { }`, "not an interface"},
+		"not an interface":       {`checked func F(x *A) requires whenIs(x, func(n *A) bool { return true }) { }`, "needs an interface"},
 	} {
 		err := goCheck(ghostsGo + c.src)
 		if err == nil || unused(err) {
@@ -94,11 +95,11 @@ checked func F(s Server) requires s != nil preserves owns(&state) ensures state.
 	}
 }
 
-// TestWebsite has the package whose model of Kubernetes is a file.
+// TestWebsite has the two packages whose model of Kubernetes is a file.
 func TestWebsite(t *testing.T) {
 	needsKubernetes(t)
 	gocube := buildGocube(t)
-	for _, args := range [][]string{{gocube, "verify", "./website"}, {"go", "vet", "./website"}} {
+	for _, args := range [][]string{{gocube, "verify", "./website"}, {gocube, "verify", "./tenant"}, {"go", "vet", "./website", "./tenant"}} {
 		cmd := exec.Command(args[0], args[1:]...)
 		cmd.Dir = "controllers"
 		if out, err := cmd.CombinedOutput(); err != nil {

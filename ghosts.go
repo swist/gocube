@@ -105,6 +105,33 @@ func (c Ctx) quietly(at token.Pos, d *Decl) {
 	c.Quiet[shortName(d.Name)] = at
 }
 
+// passesOn is for a trusted func that gets an interface with methods that use a proof var, such as
+// CreateOrUpdate, which gets a client. It may call them, so its contract has to say what that does.
+func (c Ctx) passesOn(at token.Pos, d *Decl, params []Local) {
+	if d.Kind != "trusted" || ofIface(d) {
+		return
+	}
+	for _, n := range c.Ghosts {
+		says := func(d *Decl) bool {
+			return slices.ContainsFunc(d.Requires, func(e Expr) bool { return mentionsIdent(e, n) })
+		}
+		if says(d) {
+			continue
+		}
+		for _, p := range params {
+			if !isIface(p.Type) {
+				continue
+			}
+			for _, m := range c.methodsOf(ifaceName(p.Type)) {
+				if says(m.Decl) {
+					fail(at, "%s gets a %s, and its method %s uses %s. The contract of %s has to say what happens to %s, as in: preserves owns(&%s)",
+						d.Name, ifaceName(p.Type), shortName(m.Decl.Name), n, d.Name, n, n)
+				}
+			}
+		}
+	}
+}
+
 // noneHidden makes sure that only code outside of this package calls the methods in Hides, such
 // as the manager, which calls Reconcile. It has no part in any proof here.
 func (ck *Checker) noneHidden() {

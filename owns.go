@@ -1674,6 +1674,7 @@ func (c Ctx) call(e *Call, g *Global, id *Ident, args []argument, need Value) (C
 	f.Entry = nil
 	f = f.take(g.Decl.Requires, e.Pos(), "what "+id.Name+" requires", id.Name, nil)
 	c.quietly(e.Pos(), g.Decl)
+	c.passesOn(e.Pos(), g.Decl, params)
 	now.left = f.Held
 	for _, m := range before {
 		if at, ok := c.Busy[m.ID]; ok {

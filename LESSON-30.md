@@ -142,7 +142,7 @@ The last two are correct, so here the model is the better one. If `Get` fails an
 ## What it doesn't do
 
 - **It covers one Website with one Deployment**, and of these only the replicas and the image. Labels or ports could be wrong and it wouldn't say so.
-- **It leaves out** `List`, statuses, finalizers, server-side apply and several children. `Patch` and `DeleteAllOf` are refused, and so is a change to the Website itself.
+- **It leaves out** `List`, statuses, server-side apply and several children. [Lesson 32](LESSON-32.md) has finalizers. `Patch` and `DeleteAllOf` are refused, and so is a change to the Website itself.
 - **It assumes that a good run comes** if the controller is called again and again. A request that always fails, such as an image name that a webhook refuses, isn't something that a proof can help with.
 - **The match only stays if the others have stopped**, and the caches have seen what they did. Being called again doesn't need that.
 - **It only knows `For` and `Owns` without options.** A handler of your own with `Watches` doesn't count, and `WithEventFilter` and `TerminalError` are refused.

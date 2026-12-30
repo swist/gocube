@@ -1,0 +1,467 @@
+package tenant
+
+// model.cube: what this package believes about Kubernetes. If a proof about the controller is right and
+// the controller isn't, then look here.
+//
+// It's about one Tenant and its Namespace. A Namespace that somebody deletes is there for a while,
+// until everything in it is gone.
+
+import (
+	"context"
+
+	"github.com/swist/gocube/controllers/api"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+)
+
+// Only contracts use these, and Go wants every import to be used.
+var _ = apierrors.IsNotFound
+var _ = reconcile.TerminalError
+var _ api.Tenant
+var _ = builder.ControllerManagedBy
+var _ = controllerutil.AddFinalizer
+var _ predicate.Predicate
+var _ handler.EventHandler
+var _ metav1.ObjectMeta
+
+// ---- The cluster
+
+pure type Tenant struct {
+	There    bool
+	Deleting bool // whether somebody has deleted it. It stays until all finalizers are off
+	Held     bool // whether our finalizer is on
+	Version  string
+}
+
+pure type Space struct {
+	There   bool
+	Leaving bool // whether somebody has deleted it
+}
+
+pure type Cluster struct {
+	Tenant Tenant
+	Space  Space
+
+	// The queue of the controller. Due also counts a change that the watch hasn't told it about yet.
+	Due     bool // whether another run will start
+	Running bool // whether one is going on. There's never more than one for the same Tenant
+	Added   bool // whether that one has put the finalizer on
+}
+
+// settled is what the controller is for: a Tenant has a Namespace, and if somebody deletes the Tenant,
+// then the finalizer comes off. Read this and safe first.
+pure func settled(c Cluster) bool {
+	if !c.Tenant.There {
+		return true
+	}
+	if c.Tenant.Deleting {
+		return !c.Tenant.Held
+	}
+	return c.Tenant.Held && c.Space.There && !c.Space.Leaving
+}
+
+// safe says that no Namespace is left behind: if there's one, then the finalizer is on.
+pure func safe(c Cluster) bool { return c.Tenant.Held || !c.Space.There }
+
+data Write {
+	Update(held bool, seen, version string, last bool) // to the Tenant. last: no other finalizer is on it
+	Create()                                          // the Namespace
+	Delete()                                          // the Namespace. It takes a while until it's gone
+}
+
+// takes says whether the server does what a request asks for.
+pure func takes(c Cluster, w Write) bool {
+	switch w {
+	case Update(held, seen, version, last):
+		return c.Tenant.There && (seen == "" || seen == c.Tenant.Version) && (c.Tenant.Held || !held || !c.Tenant.Deleting)
+	case Create():
+		return !c.Space.There
+	case Delete():
+		return c.Space.There && !c.Space.Leaving
+	}
+}
+
+// apply is what happens if a request arrives.
+pure func apply(c Cluster, w Write) Cluster {
+	if takes(c, w) {
+		return changed(c, w)
+	}
+	return c
+}
+
+// The controller hears of every change, also of its own.
+pure func changed(c Cluster, w Write) Cluster {
+	switch w {
+	case Update(held, seen, version, last):
+		return Cluster{Tenant: Tenant{There: held || !c.Tenant.Deleting || !last, Deleting: c.Tenant.Deleting, Held: held, Version: version}, Space: c.Space, Due: true, Running: c.Running, Added: c.Added || held && !c.Tenant.Held}
+	case Create():
+		return Cluster{Tenant: c.Tenant, Space: Space{There: true, Leaving: false}, Due: true, Running: c.Running, Added: c.Added}
+	case Delete():
+		return Cluster{Tenant: c.Tenant, Space: Space{There: true, Leaving: true}, Due: true, Running: c.Running, Added: c.Added}
+	}
+}
+
+// ---- What can happen
+
+data Event {
+	Nothing()              // also a request that failed
+	Arrives(w Write)       // a request of the controller
+	Starts(more bool)      // a run starts. Something else may still be in the queue
+	Ends(good, again bool) // a run ends. For good, see Run
+	Restarts()             // the program crashes and starts again, and then it looks at every Tenant
+	Gone()                 // a Namespace that was on its way is gone
+	Others(to Cluster)     // somebody else changes something
+}
+
+pure func after(c Cluster, e Event) Cluster {
+	switch e {
+	case Nothing():
+		return c
+	case Arrives(w):
+		return apply(c, w)
+	case Starts(more):
+		return Cluster{Tenant: c.Tenant, Space: c.Space, Due: more, Running: true, Added: false}
+	case Ends(good, again):
+		return Cluster{Tenant: c.Tenant, Space: c.Space, Due: c.Due || again, Running: false, Added: false}
+	case Restarts():
+		return Cluster{Tenant: c.Tenant, Space: c.Space, Due: true, Running: false, Added: false}
+	case Gone():
+		return gone(c)
+	case Others(to):
+		return others(c, to)
+	}
+}
+
+pure func gone(c Cluster) Cluster {
+	if c.Space.Leaving {
+		return Cluster{Tenant: c.Tenant, Space: Space{There: false, Leaving: false}, Due: true, Running: c.Running, Added: c.Added}
+	}
+	return c
+}
+
+// others is what somebody else can do. They can make, change and delete the Tenant, and delete the
+// Namespace. We assume that they don't touch our finalizer, and don't make a Namespace with this name.
+pure func may(c, to Cluster) bool {
+	return c.Tenant.Held == to.Tenant.Held && (!c.Tenant.Held || to.Tenant.There && (!c.Tenant.Deleting || to.Tenant.Deleting)) &&
+		(c.Space.There || !to.Space.There) && (!c.Space.Leaving || !to.Space.There || to.Space.Leaving) && (to.Space.There || !to.Space.Leaving)
+}
+
+pure func others(c, to Cluster) Cluster {
+	if may(c, to) {
+		return Cluster{Tenant: to.Tenant, Space: to.Space, Due: true, Running: c.Running, Added: c.Added}
+	}
+	return c
+}
+
+// ---- What the controller has to do
+
+// guards: no request leaves a Namespace behind, whatever goes wrong. So the finalizer is on before
+// there's a Namespace, and it's gone before the finalizer comes off.
+pure func guards(c Cluster, e Event) bool {
+	switch e {
+	case Nothing():
+		return true
+	case Arrives(w):
+		return guarded(c, w)
+	case Starts(more):
+		return true
+	case Ends(good, again):
+		return true
+	case Restarts():
+		return true
+	case Gone():
+		return true
+	case Others(to):
+		return true
+	}
+}
+
+pure func guarded(c Cluster, w Write) bool {
+	switch w {
+	case Update(held, seen, version, last):
+		return held || !c.Space.There && (c.Tenant.Deleting || !c.Tenant.Held)
+	case Create():
+		return c.Tenant.Held
+	case Delete():
+		return true
+	}
+}
+
+// oneStep is where a good run may end: it's done, or it waits for the Namespace to go, or it has put
+// the finalizer on.
+pure func oneStep(c Cluster) bool { return settled(c) || c.Space.Leaving || c.Added && isWanted(c) && c.Tenant.Held }
+
+pure func isWanted(c Cluster) bool { return !c.Tenant.Deleting && !c.Space.Leaving }
+
+// kept: a good run gets one step further, and no request goes back.
+pure func kept(c Cluster, e Event) bool {
+	switch e {
+	case Nothing():
+		return true
+	case Arrives(w):
+		return forward(c, w)
+	case Starts(more):
+		return true
+	case Ends(good, again):
+		return !good || oneStep(c)
+	case Restarts():
+		return true
+	case Gone():
+		return true
+	case Others(to):
+		return true
+	}
+}
+
+pure func forward(c Cluster, w Write) bool {
+	switch w {
+	case Update(held, seen, version, last):
+		return held || c.Tenant.Deleting || !settled(c)
+	case Create():
+		return !c.Tenant.Deleting
+	case Delete():
+		return c.Tenant.Deleting
+	}
+}
+
+// wakes: the controller only stops if it's done, if it will be called again, or if it waits for the
+// Namespace to go. It hears of that.
+pure func wakes(c Cluster, e Event) bool {
+	switch e {
+	case Nothing():
+		return true
+	case Arrives(w):
+		return true
+	case Starts(more):
+		return true
+	case Ends(good, again):
+		return again || c.Due || settled(c) || c.Space.Leaving
+	case Restarts():
+		return true
+	case Gone():
+		return true
+	case Others(to):
+		return true
+	}
+}
+
+pure func isGood(e Event) bool {
+	switch e {
+	case Nothing():
+		return false
+	case Arrives(w):
+		return false
+	case Starts(more):
+		return false
+	case Ends(good, again):
+		return good
+	case Restarts():
+		return false
+	case Gone():
+		return false
+	case Others(to):
+		return false
+	}
+}
+
+// Nobody else changes anything. A Namespace that is on its way may still go.
+pure func isCalm(e Event) bool {
+	switch e {
+	case Nothing():
+		return true
+	case Arrives(w):
+		return true
+	case Starts(more):
+		return true
+	case Ends(good, again):
+		return true
+	case Restarts():
+		return true
+	case Gone():
+		return true
+	case Others(to):
+		return false
+	}
+}
+
+// ---- One run
+
+// Run is what one call of Reconcile has to do with. No code can see it.
+pure type Run struct {
+	Now    Cluster
+	Before Cluster // right before the last request arrived
+	Name   string  // the Tenant that this is about, and its Namespace
+	Calm   bool    // nobody else changes anything
+	Good   bool    // also nothing fails, it reads what there is, and no Namespace goes while it runs
+}
+
+proof var run Run
+
+const finalizer = "example.com/tenant"
+
+// has says whether a finalizer is in a list.
+trusted proof has(finalizers []string, name string) bool
+
+proof viewTenant(t api.Tenant) Tenant {
+	return Tenant{There: true, Deleting: t.DeletionTimestamp != nil, Held: has(t.Finalizers, finalizer), Version: t.ResourceVersion}
+}
+
+pure func viewSpace(n corev1.Namespace) Space { return Space{There: true, Leaving: n.DeletionTimestamp != nil} }
+
+// Nobody knows these before the server answers.
+trusted proof newVersion(c Cluster) string
+trusted proof isLast(c Cluster) bool
+
+// goesOn is what may have happened from one call to the next.
+pure func goesOn(was, now Run) bool {
+	return was.Name == now.Name && was.Calm == now.Calm && was.Good == now.Good && may(was.Now, now.Now) && was.Now.Added == now.Now.Added && (now.Now.Due || !was.Now.Due && same(was.Now, now.Now))
+}
+
+pure func same(a, b Cluster) bool { return a.Tenant == b.Tenant && a.Space == b.Space }
+
+// still is what a calm run can count on, and a good one.
+pure func still(calm, good bool, from, to Cluster) bool {
+	return (!calm || from.Tenant == to.Tenant) && (!good || from.Space == to.Space)
+}
+
+trusted type client.Reader interface {
+	// It reads from a cache, which may be behind. It's never behind on what this controller read before,
+	// and the controller only takes the finalizer off after it has read that the Tenant is deleted.
+	Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error
+		requires obj != nil
+		preserves owns(obj) && owns(&run)
+		ensures goesOn(old(run), run) && still(run.Calm, run.Good, old(run.Now), run.Now) && safe(run.Now)
+		ensures !run.Good || run.Calm
+		ensures whenIs(obj, func(t *api.Tenant) bool { return err != nil || t.Name == key.Name && t.ResourceVersion != "" })
+		ensures key.Name != run.Name || whenIs(obj, func(t *api.Tenant) bool { return err != nil || run.Now.Due || viewTenant(*t) == run.Now.Tenant })
+		ensures key.Name != run.Name || whenIs(obj, func(t *api.Tenant) bool { return err != nil || !has(t.Finalizers, finalizer) || t.DeletionTimestamp != nil || run.Now.Tenant.Held })
+		ensures key.Name != run.Name || whenIs(obj, func(t *api.Tenant) bool { return err != nil || t.DeletionTimestamp == nil || run.Now.Tenant.Deleting || !run.Now.Tenant.Held })
+		ensures key.Name != run.Name || whenIs(obj, func(t *api.Tenant) bool { return err != nil || !run.Calm || (t.DeletionTimestamp != nil) == run.Now.Tenant.Deleting })
+		ensures key.Name != run.Name || whenIs(obj, func(t *api.Tenant) bool { return !apierrors.IsNotFound(err) || run.Now.Due || !run.Now.Tenant.There })
+		ensures key.Name != run.Name || whenIs(obj, func(t *api.Tenant) bool { return !run.Good || err == nil && viewTenant(*t) == run.Now.Tenant || apierrors.IsNotFound(err) && !run.Now.Tenant.There })
+		ensures whenIs(obj, func(n *corev1.Namespace) bool { return err != nil || n.Name == key.Name && n.ResourceVersion != "" })
+		ensures key.Name != run.Name || whenIs(obj, func(n *corev1.Namespace) bool { return err != nil || run.Now.Due || viewSpace(*n) == run.Now.Space })
+		ensures key.Name != run.Name || whenIs(obj, func(n *corev1.Namespace) bool { return !apierrors.IsNotFound(err) || run.Now.Due || !run.Now.Space.There })
+		ensures key.Name != run.Name || whenIs(obj, func(n *corev1.Namespace) bool { return !run.Good || err == nil && viewSpace(*n) == run.Now.Space || apierrors.IsNotFound(err) && !run.Now.Space.There })
+	...
+}
+
+// allowed is what each request has to keep.
+pure func allowed(r Run, w Write) bool { return guards(r.Now, Arrives(w)) && (!r.Calm || kept(r.Now, Arrives(w))) }
+
+// reached says when a request arrived: others may have been faster.
+pure func reached(was, now Run) bool {
+	return was.Name == now.Name && was.Calm == now.Calm && was.Good == now.Good && may(was.Now, now.Before) && was.Now.Added == now.Before.Added && (now.Before.Due || !was.Now.Due && same(was.Now, now.Before)) &&
+		still(now.Calm, now.Good, was.Now, now.Before)
+}
+
+// did says what a request did. An error can also mean that only the answer got lost.
+pure func did(now Run, w Write, err error) bool {
+	if !takes(now.Before, w) {
+		return err != nil && became(now.Now, now.Before)
+	}
+	if err == nil {
+		return became(now.Now, changed(now.Before, w))
+	}
+	return !now.Good && (became(now.Now, now.Before) || became(now.Now, changed(now.Before, w)))
+}
+
+pure func became(now, c Cluster) bool { return same(now, c) && now.Due == c.Due && now.Added == c.Added }
+
+// A request that isn't in this model says requires false, so no code here may send it.
+trusted type client.Writer interface {
+	Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error
+		requires obj != nil
+		preserves owns(obj) && owns(&run)
+		requires whenIs(obj, func(t *api.Tenant) bool { return false })
+		requires whenIs(obj, func(n *corev1.Namespace) bool { return n.Name != run.Name || allowed(run, Create()) })
+		ensures whenIs(obj, func(n *corev1.Namespace) bool { return old(n.Name) == run.Name && reached(old(run), run) || old(n.Name) != run.Name && run == old(run) })
+		ensures whenIs(obj, func(n *corev1.Namespace) bool { return old(n.Name) != run.Name || did(run, Create(), err) })
+		ensures whenIs(obj, func(n *corev1.Namespace) bool { return old(n.Name) != run.Name || !apierrors.IsAlreadyExists(err) || run.Before.Space.There })
+	Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error
+		requires obj != nil
+		preserves owns(obj) && owns(&run)
+		requires whenIs(obj, func(n *corev1.Namespace) bool { return false })
+		requires whenIs(obj, func(t *api.Tenant) bool {
+			return t.Name != run.Name || allowed(run, Update(has(t.Finalizers, finalizer), t.ResourceVersion, newVersion(run.Now), isLast(run.Now)))
+		})
+		ensures whenIs(obj, func(t *api.Tenant) bool { return t.Name == run.Name && reached(old(run), run) || t.Name != run.Name && run == old(run) })
+		ensures whenIs(obj, func(t *api.Tenant) bool { return t.Name == old(t.Name) })
+		ensures whenIs(obj, func(t *api.Tenant) bool {
+			return t.Name != run.Name || did(run, Update(old(has(t.Finalizers, finalizer)), old(t.ResourceVersion), newVersion(run.Before), isLast(run.Before)), err)
+		})
+	// It always asks the server. A Namespace that is on its way gives an error, but not IsNotFound.
+	Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error
+		requires obj != nil && reads(obj)
+		preserves owns(&run)
+		requires whenIs(obj, func(t *api.Tenant) bool { return false })
+		requires whenIs(obj, func(n *corev1.Namespace) bool { return n.Name != run.Name || allowed(run, Delete()) })
+		ensures whenIs(obj, func(n *corev1.Namespace) bool { return n.Name == run.Name && reached(old(run), run) || n.Name != run.Name && run == old(run) })
+		ensures whenIs(obj, func(n *corev1.Namespace) bool { return n.Name != run.Name || did(run, Delete(), err) })
+		ensures whenIs(obj, func(n *corev1.Namespace) bool { return n.Name != run.Name || !apierrors.IsNotFound(err) || !run.Before.Space.There })
+		ensures whenIs(obj, func(n *corev1.Namespace) bool { return n.Name != run.Name || !run.Good || run.Before.Space.There || apierrors.IsNotFound(err) })
+	Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error
+		requires false
+	DeleteAllOf(ctx context.Context, obj client.Object, opts ...client.DeleteAllOfOption) error
+		requires false
+	...
+}
+
+// These only change the list of finalizers.
+trusted func controllerutil.ContainsFinalizer(o client.Object, name string) bool
+	requires o != nil && reads(o)
+	ensures whenIs(o, func(t *api.Tenant) bool { return result == has(t.Finalizers, name) })
+trusted func controllerutil.AddFinalizer(o client.Object, name string) (added bool)
+	requires o != nil
+	preserves owns(o)
+	ensures whenIs(o, func(t *api.Tenant) bool { return has(t.Finalizers, name) && added == !old(has(t.Finalizers, name)) })
+	ensures whenIs(o, func(t *api.Tenant) bool { return t.Name == old(t.Name) && t.ResourceVersion == old(t.ResourceVersion) && t.DeletionTimestamp == old(t.DeletionTimestamp) })
+trusted func controllerutil.RemoveFinalizer(o client.Object, name string) (removed bool)
+	requires o != nil
+	preserves owns(o)
+	ensures whenIs(o, func(t *api.Tenant) bool { return !has(t.Finalizers, name) && removed == old(has(t.Finalizers, name)) })
+	ensures whenIs(o, func(t *api.Tenant) bool { return t.Name == old(t.Name) && t.ResourceVersion == old(t.ResourceVersion) && t.DeletionTimestamp == old(t.DeletionTimestamp) })
+
+// The server never sets a DeletionTimestamp to the year 1.
+trusted func (t *metav1.Time) IsZero() bool
+	requires t == nil || reads(t)
+	ensures result == (t == nil)
+
+// After any other error, the controller tries again.
+trusted func reconcile.TerminalError(wrapped error) error
+	requires false
+
+// ---- What the manager listens to
+
+trusted proof hearsTenants(b builder.Builder) bool
+trusted proof hearsSpaces(b builder.Builder) bool
+
+// With options, it may leave out some changes.
+trusted func (b *builder.Builder) For(object client.Object, opts ...builder.ForOption) *builder.Builder
+	requires object != nil && reads(object)
+	preserves owns(b)
+	ensures result == b
+	ensures len(opts) != 0 || whenIs(object, func(t *api.Tenant) bool { return hearsTenants(*b) })
+	ensures hearsSpaces(*b) == old(hearsSpaces(*b))
+// EnqueueRequestForObject asks for the Tenant with the name of the Namespace.
+trusted func (b *builder.Builder) Watches(object client.Object, eventHandler handler.EventHandler, opts ...builder.WatchesOption) *builder.Builder
+	requires object != nil && reads(object) && eventHandler != nil
+	preserves owns(b)
+	ensures result == b
+	ensures len(opts) != 0 || whenIs(object, func(n *corev1.Namespace) bool {
+		return whenIs(eventHandler, func(h *handler.EnqueueRequestForObject) bool { return hearsSpaces(*b) })
+	})
+	ensures hearsTenants(*b) == old(hearsTenants(*b))
+trusted func (b *builder.Builder) WithEventFilter(p predicate.Predicate) *builder.Builder
+	requires false
+trusted func (b *builder.Builder) Complete(r reconcile.Reconciler) error
+	requires r != nil
+	requires owns(b) && hearsTenants(*b) && hearsSpaces(*b)
+	ensures owns(b)
