@@ -15,6 +15,84 @@ var websites = []struct {
 	model      bool // whether it's accepted
 }{
 	{"the example", "", true},
+	{"a merge patch", `	var deploy appsv1.Deployment
+	err := r.Get(ctx, req.NamespacedName, &deploy)
+	if apierrors.IsNotFound(err) {
+		d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: req.Name, Namespace: req.Namespace}}
+		d.Spec.Replicas = &replicas
+		d.Spec.Template.Spec.Containers = containers
+		if err := ctrl.SetControllerReference(&site, d, r.Scheme); err != nil {
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{}, r.Create(ctx, d)
+	}
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	before := deploy.DeepCopy()
+	deploy.Spec.Replicas = &replicas
+	deploy.Spec.Template.Spec.Containers = containers
+	if err := ctrl.SetControllerReference(&site, &deploy, r.Scheme); err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{}, r.Patch(ctx, &deploy, client.MergeFrom(before))
+`, true},
+	{"a merge patch from a late copy", `	var deploy appsv1.Deployment
+	err := r.Get(ctx, req.NamespacedName, &deploy)
+	if apierrors.IsNotFound(err) {
+		d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: req.Name, Namespace: req.Namespace}}
+		d.Spec.Replicas = &replicas
+		d.Spec.Template.Spec.Containers = containers
+		if err := ctrl.SetControllerReference(&site, d, r.Scheme); err != nil {
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{}, r.Create(ctx, d)
+	}
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	deploy.Spec.Replicas = &replicas
+	deploy.Spec.Template.Spec.Containers = containers
+	if err := ctrl.SetControllerReference(&site, &deploy, r.Scheme); err != nil {
+		return ctrl.Result{}, err
+	}
+	before := deploy.DeepCopy()
+	return ctrl.Result{}, r.Patch(ctx, &deploy, client.MergeFrom(before))
+`, false},
+	{"a merge patch without the owner", `	var deploy appsv1.Deployment
+	err := r.Get(ctx, req.NamespacedName, &deploy)
+	if apierrors.IsNotFound(err) {
+		d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: req.Name, Namespace: req.Namespace}}
+		d.Spec.Replicas = &replicas
+		d.Spec.Template.Spec.Containers = containers
+		if err := ctrl.SetControllerReference(&site, d, r.Scheme); err != nil {
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{}, r.Create(ctx, d)
+	}
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	before := deploy.DeepCopy()
+	deploy.Spec.Replicas = &replicas
+	deploy.Spec.Template.Spec.Containers = containers
+	return ctrl.Result{}, r.Patch(ctx, &deploy, client.MergeFrom(before))
+`, false},
+	{"CreateOrPatch", `	deploy := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: req.Name, Namespace: req.Namespace}}
+	_, err := controllerutil.CreateOrPatch(ctx, r.Client, deploy, func() error {
+		deploy.Spec.Replicas = &replicas
+		deploy.Spec.Template.Spec.Containers = containers
+		return ctrl.SetControllerReference(&site, deploy, r.Scheme)
+	})
+	return ctrl.Result{}, err
+`, true},
+	{"CreateOrPatch without the replicas", `	deploy := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: req.Name, Namespace: req.Namespace}}
+	_, err := controllerutil.CreateOrPatch(ctx, r.Client, deploy, func() error {
+		deploy.Spec.Template.Spec.Containers = containers
+		return ctrl.SetControllerReference(&site, deploy, r.Scheme)
+	})
+	return ctrl.Result{}, err
+`, false},
 	{"deletes all of them at the end", `	var deploy appsv1.Deployment
 	if err := r.Get(ctx, req.NamespacedName, &deploy); err != nil {
 		return ctrl.Result{}, err
@@ -487,7 +565,7 @@ func TestWebsiteMistakes(t *testing.T) {
 		"the owner doesn't matter":                 {"model.cube", "return matches(c) && (!c.Site.Wanted || c.Deploy.Owned)", "return matches(c)"},
 		"it also has to do more":                   {"model.cube", "c.There && c.Deploy.Scaled &&", "c.There && c.Version == \"1\" && c.Deploy.Scaled &&"},
 		"a Website from the cache can be anything": {"model.cube", "return err != nil || kube.Missed(run) || viewSite(*s) == run.Now.State.Site })", "return true })"},
-		"it's settled at once":                     {"model.cube", "\t\treturn 0\n\t}\n\treturn 1\n", "\t\treturn 0\n\t}\n\treturn 0\n"},
+		"it's settled at once":                     {"model.cube", "\t\treturn one(!settled(c))\n", "\t\treturn 0\n"},
 		"Reconcile promises too much":              {"controller.cube", "Ends(run.Good, err != nil || result.RequeueAfter > 0))\n	ensures", "Ends(true, err != nil || result.RequeueAfter > 0))\n	ensures"},
 		"it doesn't look at Deployments":           {"controller.cube", "		Owns(&appsv1.Deployment{}).\n", ""},
 		"it looks at others":                       {"controller.cube", "		Owns(&appsv1.Deployment{}).\n", "		Owns(&corev1.Pod{}).\n"},
