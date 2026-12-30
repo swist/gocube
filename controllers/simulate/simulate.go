@@ -161,6 +161,8 @@ func (c *cluster) arrive(kind string) bool {
 		c.queued = true
 	case c.wakes == "Watches":
 		c.queued = true
+	case c.wakes == "Same name": // EnqueueRequestForObject
+		c.queued = c.queued || k.key == me
 	case c.wakes == "Owns":
 		for _, o := range []client.Object{c.history[i-1][k], c.history[i][k]} {
 			if o == nil {

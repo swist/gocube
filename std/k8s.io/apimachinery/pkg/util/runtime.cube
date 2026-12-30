@@ -1,10 +1,15 @@
 package runtime
 
-import "k8s.io/apimachinery/pkg/util/runtime"
+import (
+	"context"
+	"k8s.io/apimachinery/pkg/util/runtime"
+)
 
 trusted func runtime.HandleError(err error)
 // After a panic, it writes a line to the log and panics again.
 trusted func runtime.HandleCrash(additionalHandlers ...func(any))
+trusted func runtime.HandleErrorWithContext(ctx context.Context, err error, msg string, keysAndValues ...any)
+trusted func runtime.HandleCrashWithContext(ctx context.Context, additionalHandlers ...func(context.Context, any))
 // It panics if err isn't nil.
 trusted func runtime.Must(err error)
 	ensures err == nil

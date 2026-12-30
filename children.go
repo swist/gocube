@@ -71,7 +71,7 @@ func (c Ctx) pick() Ctx {
 	for n, v := range list {
 		for f := range w.all.D.Names {
 			m, elem := c.table(all, f)
-			if _, ok := w.owned[elem.(VData).D.Name]; !ok {
+			if _, ok := w.wakes[elem.(VData).D.Name]; !ok {
 				continue
 			}
 			for _, k := range keysOf(c.level(), v, m, nil) {
@@ -84,7 +84,9 @@ func (c Ctx) pick() Ctx {
 		if others[a.field] == nil {
 			_, elem := c.table(all, a.field)
 			o := hide("(somebody else's "+strings.ToLower(shortName(elem.(VData).D.Name))+")", elem)
-			c = c.assume(c.isControlled(o, elem), false)
+			if w.wakes[elem.(VData).D.Name].owner { // the others are noticed
+				c = c.assume(c.isControlled(o, elem), false)
+			}
 			others[a.field] = o
 		}
 	}
@@ -102,8 +104,8 @@ func (c Ctx) pick() Ctx {
 			return eval(env, p.terms[a.piece])
 		}
 		anyway := both(in(prim("del", m, a.key, w.keyType)), in(prim("put", m, a.key, others[a.field], w.keyType)))
-		if w.owned[elem.(VData).D.Name] {
-			p.owners = append(p.owners, c.quote(either(both(has, c.isControlled(get, elem)), anyway)))
+		if !w.wakes[elem.(VData).D.Name].all {
+			p.owners = append(p.owners, c.quote(either(c.noticedIn(has, get, a.key, elem.(VData)), anyway)))
 			p.whose = append(p.whose, len(p.keys))
 		}
 		p.keys = append(p.keys, c.quote(a.key))
@@ -387,6 +389,13 @@ func (c Ctx) noErrors(errs []int) Value {
 // collecting marks in dropped that a slice of errors doesn't say what failed.
 const collecting = -998
 
+// noFirst is the same for: if there are errors, then the first one isn't nil, as for errs[0].
+const noFirst = -997
+
+func firstError(errs Value) Value {
+	return either(prim("==", prim("len", errs), VLit{int64(0)}), hasError(errs, VLit{int64(0)}))
+}
+
 // collects finds the slices of errors that a loop changes, and takes it that one of them has what
 // failed in the rounds before. was is from before the loop.
 func (c Ctx) collects(was Ctx, s *For, ids []int, drop map[dropped]bool) Ctx {
@@ -418,7 +427,11 @@ func (c Ctx) collects(was Ctx, s *For, ids []int, drop map[dropped]bool) Ctx {
 		at := c.Env[c.level()-1]
 		c = c.assume(either(prim("same", err, null(VPrim{Op: "error"})), hasError(c.Env[c.current(id)], at)), true)
 		c.Failures = append(c.Failures[:len(c.Failures):len(c.Failures)], failure{err: err, at: s.At})
-		c.Collects = &collected{id, err, at, before}
+		first := !drop[dropped{s, id, noFirst}] && was.proves(firstError(was.Env[was.current(id)]))
+		if first {
+			c = c.assume(firstError(c.Env[c.current(id)]), true)
+		}
+		c.Collects = &collected{id, err, at, first, before}
 		return c
 	}
 	return c
@@ -428,6 +441,7 @@ func (c Ctx) collects(was Ctx, s *For, ids []int, drop map[dropped]bool) Ctx {
 type collected struct {
 	id      int
 	err, at Value
+	first   bool
 	before  *collected // for an earlier loop
 }
 
@@ -454,6 +468,9 @@ func (c Ctx) collected(s *For, top Ctx, drop map[dropped]bool) Value {
 	}
 	if !ok {
 		panic(dropped{s, k.id, collecting})
+	}
+	if k.first && !c.proves(firstError(errs)) {
+		panic(dropped{s, k.id, noFirst})
 	}
 	return there
 }

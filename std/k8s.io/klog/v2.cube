@@ -1,0 +1,18 @@
+package klog
+
+import (
+	"context"
+	"k8s.io/klog/v2"
+)
+
+trusted type klog.KMetadata interface {
+	GetName() string
+		requires reads(self)
+	GetNamespace() string
+		requires reads(self)
+}
+
+trusted func klog.FromContext(ctx context.Context) klog.Logger
+trusted func klog.KObj(obj klog.KMetadata) klog.ObjectRef
+	requires obj != nil && reads(obj)
+trusted func klog.KRef(namespace, name string) klog.ObjectRef

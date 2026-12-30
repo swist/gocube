@@ -40,6 +40,9 @@ trusted func workqueue.DefaultTypedControllerRateLimiter[T comparable]() workque
 trusted func workqueue.NewTypedRateLimitingQueue[T comparable](rateLimiter workqueue.TypedRateLimiter[T]) workqueue.TypedRateLimitingInterface[T]
 	requires rateLimiter != nil
 	ensures result != nil && ends(result)
+trusted func workqueue.NewTypedRateLimitingQueueWithConfig[T comparable](rateLimiter workqueue.TypedRateLimiter[T], config workqueue.TypedRateLimitingQueueConfig[T]) workqueue.TypedRateLimitingInterface[T]
+	requires rateLimiter != nil
+	ensures result != nil && ends(result)
 trusted func workqueue.NewTypedItemExponentialFailureRateLimiter[T comparable](baseDelay time.Duration, maxDelay time.Duration) workqueue.TypedRateLimiter[T]
 	ensures result != nil
 trusted func workqueue.NewTypedItemFastSlowRateLimiter[T comparable](fastDelay, slowDelay time.Duration, maxFastAttempts int) workqueue.TypedRateLimiter[T]

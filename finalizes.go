@@ -161,14 +161,7 @@ func (c Ctx) notGoing(v Value, ty VData) Value {
 	if !w.good || w.phase == careful {
 		return VLit{true}
 	}
-	owns, watched := w.owned[ty.D.Name]
-	switch {
-	case watched && !owns:
-		return negate(deleted(v, ty))
-	case owns:
-		return negate(both(deleted(v, ty), c.isControlled(v, ty)))
-	}
-	return VLit{true}
+	return negate(both(deleted(v, ty), c.noticedIn(VLit{true}, v, c.keyOf(v, ty), ty)))
 }
 
 // ---- Runs for an object that is being deleted
@@ -252,10 +245,8 @@ func (c Ctx) oneMore(out []Value) bool {
 // noticed reports whether a change of this object wakes the controller. Owns only looks at the owner,
 // of the object before the change and after it.
 func (c Ctx) noticed(field int, key, all Value) bool {
-	w := c.World
 	m, elem := c.table(all, field)
-	owns, watched := w.owned[elem.(VData).D.Name]
-	return watched && (!owns || c.proves(both(prim("has", m, key, w.keyType), c.isControlled(prim("get", m, key, w.keyType), elem))))
+	return c.proves(c.noticedAt(m, key, elem.(VData)))
 }
 
 // pieceAt is piece for one key, in place of the one that stands for any other.
@@ -427,17 +418,25 @@ func opInside(v Value, op string) bool {
 }
 
 // worksOutside says that nothing fails in a good run, and that goes for trusted funcs that take a
-// context as well.
-func (c Ctx) worksOutside(g *Global, params []Local, out, types []Value) Ctx {
+// context as well. In any other run it can fail, and if the contracts are about what it does, then
+// somebody has to try again.
+func (c Ctx) worksOutside(at token.Pos, g *Global, params []Local, out, types []Value) Ctx {
 	w := c.World
-	if w == nil || !w.good || w.phase == careful || g.Decl == nil || g.Decl.Std || len(out) == 0 {
+	if w == nil || w.phase == careful || g.Decl == nil || g.Decl.Std || len(out) == 0 {
 		return c
 	}
-	if names, _ := c.outsideFacts(g); g.Decl.Kind != "trusted" && len(names) == 0 {
+	names, _ := c.outsideFacts(g)
+	if g.Decl.Kind != "trusted" && len(names) == 0 {
 		return c
 	}
 	n := len(out) - 1
 	if typeName(types[n]) != "error" || !slices.ContainsFunc(params, func(p Local) bool { return typeName(p.Type) == "context.Context" }) {
+		return c
+	}
+	if !w.good {
+		if len(names) > 0 {
+			return c.mayFail(at, out[n])
+		}
 		return c
 	}
 	return c.assume(prim("same", out[n], null(types[n])), true)

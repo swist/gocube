@@ -627,7 +627,7 @@ func (c Ctx) freeze(at token.Pos, ptr, elem Value, where string) Ctx {
 	}
 	if d, ok := m.Type.(VData); ok { // all that belongs to it goes along
 		for _, k := range c.partsOf(d, m.Val) {
-			if k.elem == nil || isOpen(k.elem) || isComing(k.elem) || isDuty(k.elem) || isFunc(k.elem) || k.kind == "shared" {
+			if k.elem == nil || isOpen(k.elem) || isComing(k.elem) || isDuty(k.elem) || isFunc(k.elem) || k.kind == "shared" && !hasMutex(k.elem) {
 				fail(at, "can't prove %s\n    %s has a requires about memory that belongs to it, and that can't go along yet", what, c.show(m.Type))
 			}
 			in := c

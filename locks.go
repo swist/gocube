@@ -135,6 +135,17 @@ func (c Ctx) isShared(ptr Value) (share, bool) {
 			return s, true
 		}
 	}
+	for _, m := range c.Held { // nobody writes to a frozen struct, so what it shares stays shared
+		d, ok := m.Type.(VData)
+		if !ok || !m.Frozen || m.Unless != nil && !c.proves(negate(m.Unless)) {
+			continue
+		}
+		for _, k := range c.partsOf(d, m.Val) {
+			if k.kind == "shared" && k.elem != nil && (k.unless == nil || c.proves(negate(k.unless))) && equal(c.level(), k.ptr, ptr) {
+				return share{Ptr: ptr, Type: k.elem}, true
+			}
+		}
+	}
 	return share{}, false
 }
 
@@ -310,6 +321,9 @@ func (c Ctx) unlock(at token.Pos, ptr, elem Value, read bool) Ctx {
 // mayLock proves shared(ptr) for a func that is called.
 func (c Ctx) mayLock(at token.Pos, ptr, elem Value, what, who string) {
 	i := c.find(ptr)
+	if i >= 0 && c.proves(VLit{false}) { // nothing gets here, and then everything looks the same
+		return
+	}
 	if i >= 0 && !c.Outer[c.Held[i].ID] && c.Entry == nil {
 		fail(at, "possible deadlock: %s may lock %s.%s, which is already locked here%s", who, c.show(ptr), mutexOf(elem), c.lockedOn(c.Held[i]))
 	}
