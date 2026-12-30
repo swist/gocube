@@ -75,6 +75,8 @@ trusted pure func client.IgnoreNotFound(err error) error
 trusted pure func client.IgnoreAlreadyExists(err error) error
 	ensures err != nil || result == nil
 	ensures result == nil || result == err
+	ensures result == nil || !apierrors.IsAlreadyExists(err)
+	ensures result != nil || err == nil || apierrors.IsAlreadyExists(err)
 trusted func client.ObjectKeyFromObject(obj client.Object) client.ObjectKey
 	requires obj != nil && reads(obj)
 

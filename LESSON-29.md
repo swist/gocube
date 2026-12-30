@@ -139,7 +139,7 @@ can't prove what API.Send requires
 
 | Now in the checker | As a `.cube` file | What's missing |
 |---|---|---|
-| from single runs to "from then on" | done, for one good run | the same for `decreases`, with several runs |
+| from single runs to "from then on" | done. In [lesson 32](LESSON-32.md) it takes several runs | a number of runs that depends on the cluster, as with `decreases` |
 | what the server does | works in small | one model for all types of objects. The checker has no way to say "for each field of `T`", and a merge patch needs that |
 | what a cache may show | works in small | nothing that I know of |
 | that others change nothing | works in small, and could say more: a rule for what they *may* do, such as making Pods at any time, but none for a claim that is being deleted | nothing that I know of |
