@@ -1,4 +1,4 @@
-// Package bucket is a controller for something that isn't in the cluster, with a finalizer. See lesson 32.
+// Package bucket is a controller for something that isn't in the cluster, with a finalizer. See lesson 28.
 package bucket
 
 import (
@@ -20,8 +20,9 @@ pure type Reconciler struct {
 checked func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error)
 	requires reads(r)
 	preserves owns(&run)
-	ensures run.Key != req.NamespacedName || kept(run.Now, Ends(run.Good, err != nil || result.RequeueAfter > 0))
-	ensures run.Key != req.NamespacedName || wakes(run.Now, Ends(run.Good, err != nil || result.RequeueAfter > 0))
+	requires about(run, req.NamespacedName)
+	ensures kept(run.Now, Ends(run.Good, err != nil || result.RequeueAfter > 0))
+	ensures wakes(run.Now, Ends(run.Good, err != nil || result.RequeueAfter > 0))
 {
 	var site api.Website
 	if err := r.Get(ctx, req.NamespacedName, &site); err != nil {
@@ -51,6 +52,7 @@ checked func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 // SetupWithManager tells the manager when to call Reconcile.
 checked func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error
 	requires frozen(r) && mgr != nil
+	preserves owns(&run)
 {
 	return ctrl.NewControllerManagedBy(mgr).For(&api.Website{}).Complete(r)
 }

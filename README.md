@@ -88,12 +88,12 @@ They assume that you know Go and have seen a little Lean. Many end with an exerc
 24. [Timeouts, quit channels and other ordinary concurrency](LESSON-24.md)
 25. [Kubernetes controllers](LESSON-25.md)
 26. [Controllers that get there](LESSON-26.md)
-27. [One child for each item](LESSON-27.md)
+27. [One child for each item](LESSON-27.md), server-side apply and statuses
 28. [Finalizers, and controllers that delete](LESSON-28.md)
 29. [The cluster as a file that you can read](LESSON-29.md)
 30. [The same, with the real client](LESSON-30.md)
 31. [What was true when you looked](LESSON-31.md)
-32. [Finalizers, in the model](LESSON-32.md)
+32. [Waiting until it's gone](LESSON-32.md)
 33. [Liveness once, for every controller](LESSON-33.md)
 
 [DESIGN-MEMORY.md](DESIGN-MEMORY.md) explains the choices behind lessons 10 to 33, and what could come next.

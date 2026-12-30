@@ -111,11 +111,11 @@ type Write struct { tag int; c0 *struct{ f0 bool; f1 string; f2 string; f3 bool 
      func changed(c World, w Write) World {
 	switch cube := w ; cube.tag {
 	case 0                                 : held := cube.c0.f0; _ = held; seen := cube.c0.f1; _ = seen; version := cube.c0.f2; _ = version; last := cube.c0.f3; _ = last;
-		return World{Site: Site{There: held || !c.Site.Deleting || !last, Deleting: c.Site.Deleting, Held: held, Version: version}, Child: c.Child, Due: true, Running: c.Running}
+		return World{Site: Site{There: held || !c.Site.Deleting || !last, Deleting: c.Site.Deleting, Held: held, Version: version}, Child: c.Child, Due: c.Due || version != c.Site.Version || held != c.Site.Held, Running: c.Running}
 	case 1                     : ours := cube.c1.f0; _ = ours; version := cube.c1.f1; _ = version;
 		return World{Site: c.Site, Child: Child{There: true, Ours: ours, Version: version}, Due: c.Due || ours, Running: c.Running}
 	case 2                           : ours := cube.c2.f0; _ = ours; seen := cube.c2.f1; _ = seen; version := cube.c2.f2; _ = version;
-		return World{Site: c.Site, Child: Child{There: true, Ours: ours, Version: version}, Due: c.Due || ours || c.Child.Ours, Running: c.Running}
+		return World{Site: c.Site, Child: Child{There: true, Ours: ours, Version: version}, Due: c.Due || (ours || c.Child.Ours) && (version != c.Child.Version || ours != c.Child.Ours), Running: c.Running}
 	case 3        :
 		return World{Site: c.Site, Child: Child{There: false, Ours: false, Version: ""}, Due: c.Due || c.Child.Ours, Running: c.Running}
 	default: panic("unreachable") }
@@ -198,13 +198,24 @@ type Event struct { tag int; c1 *struct{ f0 Write }; c2 *struct{ f0 bool }; c3 *
 	default: panic("unreachable") }
 }
 
+// steps is how far there is to go. Each one is a request.
+     func steps(c World) int {
+	if settled(c) {
+		return 0
+	}
+	if c.Site.Deleting && c.Child.There || !c.Site.Held {
+		return 2 // the child has to go before the finalizer comes off, or the finalizer has to go on before the child
+	}
+	return 1
+}
+
 // kept: get there, and break nothing.
      func kept(c World, e Event) bool {
 	switch cube := e ; cube.tag {
 	case 0         :
 		return true
 	case 1          : w := cube.c1.f0; _ = w;
-		return !settled(c) || settled(apply(c, w))
+		return near(steps(c), steps(apply(c, w)), same(c, apply(c, w))) // it brings it closer, or changes nothing
 	case 2            : more := cube.c2.f0; _ = more;
 		return true
 	case 3                 : good := cube.c3.f0; _ = good; again := cube.c3.f1; _ = again;
@@ -231,6 +242,42 @@ type Event struct { tag int; c1 *struct{ f0 Write }; c2 *struct{ f0 bool }; c3 *
 		return true
 	case 5          : to := cube.c5.f0; _ = to;
 		return true
+	default: panic("unreachable") }
+}
+
+// isStart: a run starts.
+     func isStart(e Event) bool {
+	switch cube := e ; cube.tag {
+	case 0         :
+		return false
+	case 1          : w := cube.c1.f0; _ = w;
+		return false
+	case 2            : more := cube.c2.f0; _ = more;
+		return true
+	case 3                 : good := cube.c3.f0; _ = good; again := cube.c3.f1; _ = again;
+		return false
+	case 4          :
+		return false
+	case 5          : to := cube.c5.f0; _ = to;
+		return false
+	default: panic("unreachable") }
+}
+
+// isStop: a run is over, one way or another.
+     func isStop(e Event) bool {
+	switch cube := e ; cube.tag {
+	case 0         :
+		return false
+	case 1          : w := cube.c1.f0; _ = w;
+		return false
+	case 2            : more := cube.c2.f0; _ = more;
+		return false
+	case 3                 : good := cube.c3.f0; _ = good; again := cube.c3.f1; _ = again;
+		return true
+	case 4          :
+		return true
+	case 5          : to := cube.c5.f0; _ = to;
+		return false
 	default: panic("unreachable") }
 }
 
@@ -281,6 +328,9 @@ type Event struct { tag int; c1 *struct{ f0 Write }; c2 *struct{ f0 bool }; c3 *
 }
 
                  
+
+// about says that a call is for our Website.
+     func about(r Run, key types.NamespacedName) bool { return r.Key == key }
 
 const finalizer = "example.com/roles"
 
@@ -336,6 +386,7 @@ func _(a client.Reader, b interface { Get ( ctx context . Context , key client .
                                
                                                                                                                                                        
                                                                                                                                        
+                                                                                                                                                                                                      
                                                                                                                                                                             
                                                                                                                                                                      
                                                                                                                                                               
@@ -568,10 +619,18 @@ var _ func(*builder.Builder, client.Object, handler.EventHandler, ...builder.Wat
                                                      
 var _ func(*builder.Builder, predicate.Predicate) (*builder.Builder) = (*builder.Builder).WithEventFilter                                                                                          
                
+
+// Complete asks for a Reconcile with this contract. It calls that for one Website after the other, and run
+// is about the one that it calls it for.
+func _(a reconcile.Reconciler, b interface { Reconcile ( ctx context . Context , req reconcile . Request ) ( reconcile . Result , error ) ; } ) { b = a; a = b }                                              
+                                                                                
+                      
+                                         
+                                                                              
+                                                                               
+ 
 var _ func(*builder.Builder, reconcile.Reconciler) (error) = (*builder.Builder).Complete                                                                         
                   
+                     
                                                                           
                 
-
-
-const _ = ^uint(0)>>63 - 1 // gocube: this package is only checked for machines where an int has 64 bits

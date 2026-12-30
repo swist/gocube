@@ -80,13 +80,13 @@ func TestBucket(t *testing.T) {
 		off  = "		return ctrl.Result{}, r.Update(ctx, &site)\n"
 	)
 	editPackage(t, "bucket", []edit{
-		{"makes it first", file, add + last, "	if err := r.Buckets.Create(ctx, bucket); err != nil {\n		return ctrl.Result{}, err\n	}\n" + add + "	return ctrl.Result{}, nil\n", "Buckets.Create requires"},
+		{"makes it first", file, add + last, "	if err := r.Buckets.Create(ctx, bucket); err != nil {\n		return ctrl.Result{}, err\n	}\n" + add + "	return ctrl.Result{}, nil\n", "  requires ownerOf(name) != run.Key || allowed(run, Make())"},
 		{"never deletes it", file, remove, "", "client.Writer.Update requires"},
 		{"ignores an error of Delete", file, remove, "		_ = r.Buckets.Delete(ctx, bucket)\n", "client.Writer.Update requires"},
 		{"gives up if Delete fails", file, remove, strings.Replace(remove, "{}, err\n", "{}, nil\n", 1), ends},
 		{"ignores an error of Create", file, last, "	_ = r.Buckets.Create(ctx, bucket)\n	return ctrl.Result{}, nil\n", ends},
 		{"ignores an error of Update", file, off, "		_ = r.Update(ctx, &site)\n		return ctrl.Result{}, nil\n", ends},
-		{"another bucket", file, "r.Buckets.Delete(ctx, bucket)", "r.Buckets.Delete(ctx, req.Name)", "Buckets.Delete requires"},
+		{"another bucket", file, "r.Buckets.Delete(ctx, bucket)", "r.Buckets.Delete(ctx, req.Name)", ends},
 		{"makes it again", file, remove, remove + "		if err := r.Buckets.Create(ctx, bucket); err != nil {\n			return ctrl.Result{}, err\n		}\n", "Buckets.Create requires"},
 		{"in a helper", file, "	return ctrl.Result{}, r.Buckets.Create(ctx, bucket)\n}\n", `	return ctrl.Result{}, r.make(ctx, bucket)
 }
@@ -115,7 +115,7 @@ func TestBucketMistakes(t *testing.T) {
 		{"a run can stop anywhere", model, "return again || c.Due || settled(c)", "return true", "can't prove"},
 		{"a good run can end anywhere", model, "return !good || settled(c)", "return true", "can't prove"},
 		{"requests come from anywhere", model, "return c.Running //", "return true //", "can't prove"},
-		{"any request will do", model, "return !settled(c) || settled(apply(c, w))", "return true", "can't prove"},
+		{"any request will do", model, "return near(steps(c), steps(apply(c, w)), same(c, apply(c, w)))", "return true", "can't prove"},
 		{"a crash empties the queue", model, "Due: true, Running: false", "Due: false, Running: false", "can't prove"},
 		{"others may make a bucket", model, " && c.Bucket == to.Bucket\n", "\n", "can't prove"},
 		{"others may take the finalizer off", model, "return c.Site.Held == to.Site.Held && (", "return (", "can't prove"},

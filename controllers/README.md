@@ -1,10 +1,23 @@
 # Kubernetes controllers, checked
 
-Each program in [`patterns`](patterns) is one thing that controllers do, written with controller-runtime 0.25 and client-go 0.37. `gocube check` accepts all of them, which means that they don't panic, race, or hang, and that their loops end. [Lesson 25](../LESSON-25.md) explains how, and what it doesn't prove. `39-settles` also shows that the cluster gets to where it should be, and stays there ([lesson 26](../LESSON-26.md)). `40-children` does that for one Deployment per host, and deletes the ones that aren't wanted any more ([lesson 27](../LESSON-27.md)). `41-cluster-scoped` and `42-bucket` clean up before a finalizer comes off ([lesson 28](../LESSON-28.md)). `43-still-true` only deletes pods that are still finished when the request arrives ([lesson 31](../LESSON-31.md)).
+Each program in [`patterns`](patterns) is one thing that controllers do, written with controller-runtime 0.25 and client-go 0.37. `gocube check` accepts all of them, which means that they don't panic, race, or hang, and that their loops end. [Lesson 25](../LESSON-25.md) explains how, and what it doesn't prove. `43-still-true` only deletes pods that are still finished when the request arrives ([lesson 31](../LESSON-31.md)).
 
-[`website`](website) is a controller that is checked against a model of Kubernetes in a `.cube` file, instead of with `settles` ([lesson 30](../LESSON-30.md)). [`tenant`](tenant) does the same for one with a finalizer ([lesson 32](../LESSON-32.md)).
+Six controllers also have a proof that the cluster gets to where it should be, and stays there ([lesson 26](../LESSON-26.md)). gocube has no rules about Kubernetes. What each proof believes is in the `model.cube` next to it:
 
-Their proofs about time share one part, `countdown.cube` ([lesson 33](../LESSON-33.md)).
+| Controller | What it does | Lesson |
+|---|---|---|
+| [`website`](website) | one Deployment for each Website | [30](../LESSON-30.md) |
+| [`hosts`](hosts) | one for each host in a list, and deletes the ones that aren't wanted any more | [27](../LESSON-27.md) |
+| [`rollout`](rollout) | server-side apply, and a status | [27](../LESSON-27.md) |
+| [`bucket`](bucket) | something outside of the cluster, with a finalizer | [28](../LESSON-28.md) |
+| [`roles`](roles) | two children without an owner, found by their labels | [28](../LESSON-28.md) |
+| [`tenant`](tenant) | waits until its Namespace is really gone | [32](../LESSON-32.md) |
+
+```sh
+gocube build ./website ./hosts ./rollout ./bucket ./roles ./tenant
+```
+
+They share two files, `countdown.cube` and `turns.cube` ([lesson 33](../LESSON-33.md)). To write one of your own, copy the one that is closest, and start with `settled` in its `model.cube`.
 
 This is a module of its own, so that gocube itself needs nothing from Kubernetes.
 
@@ -39,6 +52,6 @@ These are the contracts that nearly all need:
 go run ./gen ../std
 ```
 
-`simulate` is a small cluster where requests fail, caches are late and others change things. `TestSettlesRandom` in the main module uses it to test `settles`.
+`simulate` is a small cluster, written in Go, where requests fail, caches are late and others change things. `TestSimulate` in the main module runs `website`, `hosts` and `rollout` in it, to see whether the models are right.
 
 `TestControllers` in the main module checks the patterns and all contracts for these packages, and has Go compile what comes out. It's skipped if the modules can't be downloaded.

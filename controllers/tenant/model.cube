@@ -100,11 +100,11 @@ pure func apply(c Cluster, w Write) Cluster {
 pure func changed(c Cluster, w Write) Cluster {
 	switch w {
 	case Update(held, seen, version, last):
-		return Cluster{Tenant: Tenant{There: held || !c.Tenant.Deleting || !last, Deleting: c.Tenant.Deleting, Held: held, Version: version}, Space: c.Space, Due: true, Running: c.Running, Added: c.Added || held && !c.Tenant.Held}
+		return Cluster{Tenant: Tenant{There: held || !c.Tenant.Deleting || !last, Deleting: c.Tenant.Deleting, Held: held, Version: version}, Space: c.Space, Due: c.Due || version != c.Tenant.Version || held != c.Tenant.Held, Running: c.Running, Added: c.Added || held && !c.Tenant.Held}
 	case Create():
 		return Cluster{Tenant: c.Tenant, Space: Space{There: true, Leaving: false}, Due: true, Running: c.Running, Added: c.Added}
 	case Delete():
-		return Cluster{Tenant: c.Tenant, Space: Space{There: true, Leaving: true}, Due: true, Running: c.Running, Added: c.Added}
+		return Cluster{Tenant: c.Tenant, Space: Space{There: true, Leaving: true}, Due: c.Due || !c.Space.Leaving, Running: c.Running, Added: c.Added}
 	}
 }
 
@@ -200,13 +200,36 @@ pure func oneStep(c Cluster) bool { return settled(c) || c.Space.Leaving || c.Ad
 
 pure func isWanted(c Cluster) bool { return !c.Tenant.Deleting && !c.Space.Leaving }
 
+// steps is how far there is to go. Each one waits for a good run, but 4 waits for the Namespace to go.
+pure func steps(c Cluster) int {
+	if settled(c) {
+		return 0
+	}
+	if c.Space.Leaving {
+		return 4
+	}
+	if c.Tenant.Deleting {
+		if c.Space.There {
+			return 5 // it has to be deleted
+		}
+		return 1 // the finalizer has to come off
+	}
+	if !c.Tenant.Held {
+		return 3 // the finalizer has to go on
+	}
+	if c.Added {
+		return 2 // the run that did it has to end
+	}
+	return 1 // the Namespace is missing
+}
+
 // kept: a good run gets one step further, and no request goes back.
 pure func kept(c Cluster, e Event) bool {
 	switch e {
 	case Nothing():
 		return true
 	case Arrives(w):
-		return forward(c, w)
+		return near(steps(c), steps(apply(c, w)), same(c, apply(c, w))) // it brings it closer, or changes nothing
 	case Starts(more):
 		return true
 	case Ends(good, again):
@@ -217,17 +240,6 @@ pure func kept(c Cluster, e Event) bool {
 		return true
 	case Others(to):
 		return true
-	}
-}
-
-pure func forward(c Cluster, w Write) bool {
-	switch w {
-	case Update(held, seen, version, last):
-		return held || c.Tenant.Deleting || !settled(c)
-	case Create():
-		return !c.Tenant.Deleting
-	case Delete():
-		return c.Tenant.Deleting
 	}
 }
 
@@ -249,6 +261,46 @@ pure func wakes(c Cluster, e Event) bool {
 		return true
 	case Others(to):
 		return true
+	}
+}
+
+// isStart: a run starts.
+pure func isStart(e Event) bool {
+	switch e {
+	case Nothing():
+		return false
+	case Arrives(w):
+		return false
+	case Starts(more):
+		return true
+	case Ends(good, again):
+		return false
+	case Restarts():
+		return false
+	case Gone():
+		return false
+	case Others(to):
+		return false
+	}
+}
+
+// isStop: a run is over, one way or another.
+pure func isStop(e Event) bool {
+	switch e {
+	case Nothing():
+		return false
+	case Arrives(w):
+		return false
+	case Starts(more):
+		return false
+	case Ends(good, again):
+		return true
+	case Restarts():
+		return true
+	case Gone():
+		return false
+	case Others(to):
+		return false
 	}
 }
 
@@ -304,6 +356,9 @@ pure type Run struct {
 
 proof var run Run
 
+// about says that a call is for our Tenant.
+pure func about(r Run, key client.ObjectKey) bool { return r.Name == key.Name }
+
 const finalizer = "example.com/tenant"
 
 // has says whether a finalizer is in a list.
@@ -341,6 +396,7 @@ trusted type client.Reader interface {
 		ensures !run.Good || run.Calm
 		ensures whenIs(obj, func(t *api.Tenant) bool { return err != nil || t.Name == key.Name && t.ResourceVersion != "" })
 		ensures key.Name != run.Name || whenIs(obj, func(t *api.Tenant) bool { return err != nil || run.Now.Due || viewTenant(*t) == run.Now.Tenant })
+		ensures key.Name != run.Name || whenIs(obj, func(t *api.Tenant) bool { return err != nil || t.ResourceVersion != run.Now.Tenant.Version || viewTenant(*t) == run.Now.Tenant }) // a version is never used twice
 		ensures key.Name != run.Name || whenIs(obj, func(t *api.Tenant) bool { return err != nil || !has(t.Finalizers, finalizer) || t.DeletionTimestamp != nil || run.Now.Tenant.Held })
 		ensures key.Name != run.Name || whenIs(obj, func(t *api.Tenant) bool { return err != nil || t.DeletionTimestamp == nil || run.Now.Tenant.Deleting || !run.Now.Tenant.Held })
 		ensures key.Name != run.Name || whenIs(obj, func(t *api.Tenant) bool { return err != nil || !run.Calm || (t.DeletionTimestamp != nil) == run.Now.Tenant.Deleting })
@@ -461,7 +517,18 @@ trusted func (b *builder.Builder) Watches(object client.Object, eventHandler han
 	ensures hearsTenants(*b) == old(hearsTenants(*b))
 trusted func (b *builder.Builder) WithEventFilter(p predicate.Predicate) *builder.Builder
 	requires false
+
+// Complete asks for a Reconcile with this contract. It calls that for one Tenant after the other, and run
+// is about the one that it calls it for.
+trusted type reconcile.Reconciler interface {
+	Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error)
+		preserves owns(&run)
+		requires about(run, req.NamespacedName)
+		ensures kept(run.Now, Ends(run.Good, err != nil || result.RequeueAfter > 0))
+		ensures wakes(run.Now, Ends(run.Good, err != nil || result.RequeueAfter > 0))
+}
 trusted func (b *builder.Builder) Complete(r reconcile.Reconciler) error
 	requires r != nil
+	preserves owns(&run)
 	requires owns(b) && hearsTenants(*b) && hearsSpaces(*b)
 	ensures owns(b)

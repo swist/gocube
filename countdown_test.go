@@ -9,8 +9,10 @@ import (
 )
 
 // countdownFor is countdown.cube for another package.
-func countdownFor(t *testing.T, dir string) string {
-	src, err := os.ReadFile(dir + "/countdown.cube")
+func countdownFor(t *testing.T, dir string) string { return sharedFor(t, dir, "countdown.cube") }
+
+func sharedFor(t *testing.T, dir, name string) string {
+	src, err := os.ReadFile(dir + "/" + name)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -20,10 +22,55 @@ func countdownFor(t *testing.T, dir string) string {
 // TestCountdownIsOne: a package can't use the proofs of another one yet, so each has a copy.
 func TestCountdownIsOne(t *testing.T) {
 	want := countdownFor(t, "pool")
-	for _, dir := range []string{"controllers/website", "controllers/tenant", "controllers/bucket", "controllers/roles"} {
+	for _, dir := range []string{"controllers/website", "controllers/tenant", "controllers/bucket", "controllers/roles", "controllers/hosts", "controllers/rollout"} {
 		if countdownFor(t, dir) != want {
 			t.Errorf("%s/countdown.cube isn't the same as pool/countdown.cube", dir)
 		}
+	}
+}
+
+// TestTurnsIsOne is the same for turns.cube.
+func TestTurnsIsOne(t *testing.T) {
+	want := sharedFor(t, "controllers/tenant", "turns.cube")
+	for _, dir := range []string{"controllers/website", "controllers/bucket", "controllers/roles", "controllers/hosts", "controllers/rollout"} {
+		if sharedFor(t, dir, "turns.cube") != want {
+			t.Errorf("%s/turns.cube isn't the same as controllers/tenant/turns.cube", dir)
+		}
+	}
+}
+
+// TestTurnsMistakes breaks the proof that a good run comes.
+func TestTurnsMistakes(t *testing.T) {
+	first, turns := countdownFor(t, "controllers/tenant"), sharedFor(t, "controllers/tenant", "turns.cube")
+	check := func(turns string) error {
+		_, _, err := process("turns.cube", []byte(first+strings.TrimPrefix(turns, "package p\n")))
+		return err
+	}
+	if err := check(turns); err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct{ from, to string }{
+		"a run may start twice":           {"return due && !busy }", "return due && busy }"},
+		"a bad run is fine":               {"return !stops || good || !alike }", "return true }"},
+		"good runs only while it changes": {"return !stops || good || !alike }", "return !stops || good || alike }"},
+		"changes needn't bring it closer": {"return follows(n, acted, next) && closer(n, next, alike) }", "return follows(n, acted, next) }"},
+		"closer can be the same":          {"was == 0 || alike || now < was", "was == 0 || alike || now <= was"},
+		"alike doesn't carry on":          {"return !a || !b || c }", "return true }"},
+		"a run that starts isn't busy":    {"so starts(e) == true) busy(effect(s, e)) == true,\n\tequal", "so starts(e) == true) due(effect(s, e)) == true,\n\tequal"},
+		"runs that go on don't end":       {"turn, ends, Later(works(t).Wait, t)", "turn, turn, Later(works(t).Wait, t)"},
+		"it doesn't wait for the caches":  {"works(t).Wait, t,\n", "Start(), t,\n"},
+		"it ends when it starts":          {"](Next(s.Wait), t,\n", "](s.Wait, t,\n"},
+	} {
+		if strings.Count(turns, c.from) != 1 {
+			t.Errorf("%s: %q is there %d times", name, c.from, strings.Count(turns, c.from))
+			continue
+		}
+		err := check(strings.Replace(turns, c.from, c.to, 1))
+		if err == nil {
+			t.Errorf("%s: accepted", name)
+			continue
+		}
+		t.Logf("%s: %.200s", name, err)
 	}
 }
 

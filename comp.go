@@ -336,6 +336,18 @@ func (c Ctx) logic(e *Call) (Term, Value) {
 	return TPrim{Op: "logic", Args: []Term{goal}}, VPath{vBool, v, VLit{true}}
 }
 
+// byLogicToo gives the proof of want if t is a ByLogic about another bool that is always the same as the
+// one in want. That can be the case for two ways to write the same ifs: if a { if b ... } or if b { if a ... }.
+func (c Ctx) byLogicToo(t Term, got, want Value) Term {
+	p, ok := t.(TPrim)
+	g, ok1 := got.(VPath)
+	w, ok2 := want.(VPath)
+	if !ok || p.Op != "logic" || !ok1 || !ok2 || !equal(c.level(), g.Type, w.Type) || !equal(c.level(), g.R, w.R) || equal(c.level(), g.L, w.L) || !c.proves(sameKey(vBool, g.L, w.L)) {
+		return nil
+	}
+	return TPrim{Op: "logic", Args: []Term{c.quote(w.L)}}
+}
+
 // linear is a sum of unknown ints, each some number of times. Overflow is fine:
 // if a sum is zero modulo 2^64, it is modulo 2^32 too.
 type linear struct {

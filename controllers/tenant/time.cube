@@ -85,63 +85,59 @@ proof AlwaysSafe[H History[Cluster, Event, after]](
 
 // ---- Getting there
 
-// steps is how far there is to go. Each one waits for a good run, but 3 waits for the Namespace to go.
-pure func steps(c Cluster) int {
-	if settled(c) {
-		return 0
-	}
-	if c.Space.Leaving {
-		return 3
-	}
-	if c.Tenant.Deleting {
-		if c.Space.There {
-			return 4 // it has to be deleted
-		}
-		return 1 // the finalizer has to come off
-	}
-	if c.Tenant.Held && !c.Added {
-		return 1 // the Namespace is missing
-	}
-	return 2 // so is the finalizer
-}
-
 // comes: a good run ends right now, or there's nothing left to do.
 pure func comes(c Cluster, e Event) bool { return isGood(e) || !c.Due && !c.Running }
 
 pure func acts(c Cluster, e Event) bool { return !c.Space.Leaving && comes(c, e) }
 
-proof CountsOn(c Cluster, e Event, guard guards(c, e) == true, does kept(c, e) == true, calm isCalm(e) == true, on goingOn(c) == true) follows(steps(c), acts(c, e), steps(after(c, e))) == true {
+// CountsOn: every event follows the countdown, and whatever changes something brings it closer.
+proof CountsOn(c Cluster, e Event, guard guards(c, e) == true, does kept(c, e) == true, calm isCalm(e) == true, on goingOn(c) == true) onward(steps(c), acts(c, e), steps(after(c, e)), same(c, after(c, e))) == true {
 	switch e {
 	case Nothing():
-		return ByLogic(follows(steps(c), acts(c, Nothing()), steps(after(c, Nothing()))), guard, does, on)
+		return ByLogic(onward(steps(c), acts(c, Nothing()), steps(after(c, Nothing())), same(c, after(c, Nothing()))), guard, does, on)
 	case Arrives(w):
 		switch w {
 		case Update(held, seen, version, last):
-			return ByLogic(follows(steps(c), acts(c, Arrives(Update(held, seen, version, last))), steps(after(c, Arrives(Update(held, seen, version, last))))), guard, does, on)
+			return ByLogic(onward(steps(c), acts(c, Arrives(Update(held, seen, version, last))), steps(after(c, Arrives(Update(held, seen, version, last)))), same(c, after(c, Arrives(Update(held, seen, version, last))))), guard, does, on)
 		case Create():
-			return ByLogic(follows(steps(c), acts(c, Arrives(Create())), steps(after(c, Arrives(Create())))), guard, does, on)
+			return ByLogic(onward(steps(c), acts(c, Arrives(Create())), steps(after(c, Arrives(Create()))), same(c, after(c, Arrives(Create())))), guard, does, on)
 		case Delete():
-			return ByLogic(follows(steps(c), acts(c, Arrives(Delete())), steps(after(c, Arrives(Delete())))), guard, does, on)
+			return ByLogic(onward(steps(c), acts(c, Arrives(Delete())), steps(after(c, Arrives(Delete()))), same(c, after(c, Arrives(Delete())))), guard, does, on)
 		}
 	case Starts(more):
-		return ByLogic(follows(steps(c), acts(c, Starts(more)), steps(after(c, Starts(more)))), guard, does, on)
+		return ByLogic(onward(steps(c), acts(c, Starts(more)), steps(after(c, Starts(more))), same(c, after(c, Starts(more)))), guard, does, on)
 	case Ends(good, again):
-		return ByLogic(follows(steps(c), acts(c, Ends(good, again)), steps(after(c, Ends(good, again)))), guard, does, on)
+		return ByLogic(onward(steps(c), acts(c, Ends(good, again)), steps(after(c, Ends(good, again))), same(c, after(c, Ends(good, again)))), guard, does, on)
 	case Restarts():
-		return ByLogic(follows(steps(c), acts(c, Restarts()), steps(after(c, Restarts()))), guard, does, on)
+		return ByLogic(onward(steps(c), acts(c, Restarts()), steps(after(c, Restarts())), same(c, after(c, Restarts()))), guard, does, on)
 	case Gone():
-		return ByLogic(follows(steps(c), acts(c, Gone()), steps(after(c, Gone()))), guard, does, on)
+		return ByLogic(onward(steps(c), acts(c, Gone()), steps(after(c, Gone())), same(c, after(c, Gone()))), guard, does, on)
 	case Others(to):
-		return ByLogic(follows(steps(c), acts(c, Others(to)), steps(after(c, Others(to)))), calm)
+		return ByLogic(onward(steps(c), acts(c, Others(to)), steps(after(c, Others(to))), same(c, after(c, Others(to)))), calm)
 	}
 }
 
-// Comes: some time after t, a good run ends, or the controller has nothing left to do.
-//
-// Lean:  ∃ wait, comes (at (t + wait)) (what (t + wait))
-pure type Comes[H History[Cluster, Event, after], t Moment] struct {
-	Wait Moment
-	Now  comes(H.At(Later(Wait, t)), H.What(Later(Wait, t))) == true
+pure func isDue(c Cluster) bool { return c.Due }
+
+pure func isBusy(c Cluster) bool { return c.Running }
+
+proof Begins(c Cluster, e Event, so isStart(e) == true) isBusy(after(c, e)) == true {
+	switch e {
+	case Nothing():
+		return ByLogic(isBusy(after(c, Nothing())), so)
+	case Arrives(w):
+		return ByLogic(isBusy(after(c, Arrives(w))), so)
+	case Starts(more):
+		return ByLogic(isBusy(after(c, Starts(more))), so)
+	case Ends(good, again):
+		return ByLogic(isBusy(after(c, Ends(good, again))), so)
+	case Restarts():
+		return ByLogic(isBusy(after(c, Restarts())), so)
+	case Gone():
+		return ByLogic(isBusy(after(c, Gone())), so)
+	case Others(to):
+		return ByLogic(isBusy(after(c, Others(to))), so)
+	}
 }
 
 // Goes: some time after t, the Namespace isn't on its way any more.
@@ -150,13 +146,13 @@ pure type Goes[H History[Cluster, Event, after], t Moment] struct {
 	Now  H.At(Later(Wait, t)).Space.Leaving == false
 }
 
-// ComesOrGoes: what it waits for comes, or it's a step further already. A good run doesn't help while the Namespace
-// is on its way, and then it's enough that the Namespace goes.
-proof ComesOrGoes[H History[Cluster, Event, after]](t Moment, fair Comes[H, t], ends Goes[H, t]) Sometime[func(u Moment) bool { return moves(steps(H.At(t)), steps(H.At(u)), acts(H.At(u), H.What(u))) }, t] {
+// ComesOrGoes: a good run doesn't help while the Namespace is on its way, and then it's enough that the
+// Namespace goes.
+proof ComesOrGoes[H History[Cluster, Event, after]](t Moment, fair Sometime[func(u Moment) bool { return moves(steps(H.At(t)), steps(H.At(u)), comes(H.At(u), H.What(u))) }, t], goes Goes[H, t]) Sometime[func(u Moment) bool { return moves(steps(H.At(t)), steps(H.At(u)), acts(H.At(u), H.What(u))) }, t] {
 	if H.At(t).Space.Leaving {
 		return Sometime[func(u Moment) bool { return moves(steps(H.At(t)), steps(H.At(u)), acts(H.At(u), H.What(u))) }, t]{
-			Wait: ends.Wait,
-			Now:  ByLogic(moves(steps(H.At(t)), steps(H.At(Later(ends.Wait, t))), acts(H.At(Later(ends.Wait, t)), H.What(Later(ends.Wait, t)))), ends.Now),
+			Wait: goes.Wait,
+			Now:  ByLogic(moves(steps(H.At(t)), steps(H.At(Later(goes.Wait, t))), acts(H.At(Later(goes.Wait, t)), H.What(Later(goes.Wait, t)))), goes.Now),
 		}
 	}
 	return Sometime[func(u Moment) bool { return moves(steps(H.At(t)), steps(H.At(u)), acts(H.At(u), H.What(u))) }, t]{
@@ -165,32 +161,54 @@ proof ComesOrGoes[H History[Cluster, Event, after]](t Moment, fair Comes[H, t], 
 	}
 }
 
+// Every is CountsOn at every time after from.
+proof Every[H History[Cluster, Event, after]](from Moment,
+	starts goingOn(H.At(Start())) == true,
+	wakes func(t Moment) wakes(H.At(t), H.What(t)) == true,
+	guard func(t Moment) guards(H.At(t), H.What(t)) == true,
+	calm func(t Moment) isCalm(H.What(Later(t, from))) == true,
+	does func(t Moment) kept(H.At(Later(t, from)), H.What(Later(t, from))) == true,
+	t Moment) onward(steps(H.At(Later(t, from))), acts(H.At(Later(t, from)), H.What(Later(t, from))), steps(after(H.At(Later(t, from)), H.What(Later(t, from)))), same(H.At(Later(t, from)), after(H.At(Later(t, from)), H.What(Later(t, from))))) == true {
+	return CountsOn(H.At(Later(t, from)), H.What(Later(t, from)), guard(Later(t, from)), does(t), calm(t),
+		Always[Cluster, Event, after, H, goingOn](starts, func(u Moment, on goingOn(H.At(u)) == true) goingOn(after(H.At(u), H.What(u))) == true {
+			return GoesOn(H.At(u), H.What(u), wakes(u), on)
+		}, Later(t, from)))
+}
+
 // GetsThere: from some time on, a Tenant has its Namespace, or it's deleted and the finalizer is off.
 //
-//   - starts: when the program starts, it looks at every Tenant. That's assumed.
-//   - calm: after from, the others change nothing. That's assumed.
-//   - fair: what's in the queue gets its run, and if that goes on for long enough, then one of these
-//     is a good one. That's assumed too.
-//   - ends: a Namespace that is on its way goes in the end. That's assumed.
-//   - wakes, guard and does: the controller keeps its contract. That's what gocube proves about the code.
+// The controller keeps its contract. That's what gocube proves about the code:
+//   - wakes, guard, does
+//
+// All of these are assumed:
+//   - starts: when the program starts, it looks at every Tenant.
+//   - calm: after from, the others change nothing.
+//   - turn: a run that is due starts some time.
+//   - ends: a run that goes on ends some time, or the program crashes.
+//   - works: failures stop some time. And as long as nothing changes, the caches catch up. See Works.
+//   - goes: a Namespace that is on its way goes in the end.
 proof GetsThere[H History[Cluster, Event, after]](from Moment,
 	starts goingOn(H.At(Start())) == true,
 	wakes func(t Moment) wakes(H.At(t), H.What(t)) == true,
 	guard func(t Moment) guards(H.At(t), H.What(t)) == true,
 	calm func(t Moment) isCalm(H.What(Later(t, from))) == true,
 	does func(t Moment) kept(H.At(Later(t, from)), H.What(Later(t, from))) == true,
-	fair func(t Moment) Comes[Since[Cluster, Event, after](H, from), t],
-	ends func(t Moment) Goes[Since[Cluster, Event, after](H, from), t],
+	turn func(t Moment, due waits(isDue(H.At(Later(t, from))), isBusy(H.At(Later(t, from)))) == true) Sometime[func(u Moment) bool { return isStart(H.What(Later(u, from))) }, t],
+	ends func(t Moment, on isBusy(H.At(Later(t, from))) == true) Sometime[func(u Moment) bool { return isStop(H.What(Later(u, from))) }, t],
+	works func(t Moment) Works[Cluster, Event, after, Since[Cluster, Event, after](H, from), isStop, isGood, same, t],
+	goes func(t Moment) Goes[Since[Cluster, Event, after](H, from), t],
 ) Settled[func(t Moment) any { return settled(H.At(t)) == true }] {
 	return GetsToZero[Cluster, Event, after, H, steps, acts, settled](from,
 		func(c Cluster, none isZero(steps(c)) == true) settled(c) == true { return ByLogic(settled(c), none) },
 		func(t Moment) follows(steps(H.At(Later(t, from))), acts(H.At(Later(t, from)), H.What(Later(t, from))), steps(after(H.At(Later(t, from)), H.What(Later(t, from))))) == true {
-			return CountsOn(H.At(Later(t, from)), H.What(Later(t, from)), guard(Later(t, from)), does(t), calm(t),
-				Always[Cluster, Event, after, H, goingOn](starts, func(u Moment, on goingOn(H.At(u)) == true) goingOn(after(H.At(u), H.What(u))) == true {
-					return GoesOn(H.At(u), H.What(u), wakes(u), on)
-				}, Later(t, from)))
+			return ByLogic(follows(steps(H.At(Later(t, from))), acts(H.At(Later(t, from)), H.What(Later(t, from))), steps(after(H.At(Later(t, from)), H.What(Later(t, from))))), Every[H](from, starts, wakes, guard, calm, does, t))
 		},
 		func(t Moment) Sometime[func(u Moment) bool { return moves(steps(H.At(Later(t, from))), steps(H.At(Later(u, from))), acts(H.At(Later(u, from)), H.What(Later(u, from)))) }, t] {
-			return ComesOrGoes[Since[Cluster, Event, after](H, from)](t, fair(t), ends(t))
+			return ComesOrGoes[Since[Cluster, Event, after](H, from)](t, GoodRunComes[Cluster, Event, after, Since[Cluster, Event, after](H, from), isDue, isBusy, isStart, isStop, isGood, same, steps, acts](
+				Begins,
+				func(a Cluster) same(a, a) == true { return ByLogic(same(a, a)) },
+				func(a, b, c Cluster) andThen(same(a, b), same(b, c), same(a, c)) == true { return ByLogic(andThen(same(a, b), same(b, c), same(a, c))) },
+				func(u Moment) onward(steps(H.At(Later(u, from))), acts(H.At(Later(u, from)), H.What(Later(u, from))), steps(after(H.At(Later(u, from)), H.What(Later(u, from)))), same(H.At(Later(u, from)), after(H.At(Later(u, from)), H.What(Later(u, from))))) == true { return Every[H](from, starts, wakes, guard, calm, does, u) },
+				turn, ends, works, t), goes(t))
 		})
 }

@@ -54,7 +54,7 @@ func analyse(dir string, files []*source, taken map[string]bool) (a analysis) {
 	fset := token.NewFileSet()
 	file := fset.AddFile(filepath.Join(dir, "package"), -1, len(src))
 	report := func(e *Error, soft bool) {
-		msg := e.Msg
+		msg := withLines(fset, e.Msg)
 		if circle != nil && strings.HasPrefix(msg, "undefined") {
 			msg += fmt.Sprintf("\n%s and %s use each other's declarations, so that may be why", filepath.Base(circle[0].path), filepath.Base(circle[1].path))
 		}

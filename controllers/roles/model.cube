@@ -108,11 +108,11 @@ pure func apply(c World, w Write) World {
 pure func changed(c World, w Write) World {
 	switch w {
 	case Update(held, seen, version, last):
-		return World{Site: Site{There: held || !c.Site.Deleting || !last, Deleting: c.Site.Deleting, Held: held, Version: version}, Child: c.Child, Due: true, Running: c.Running}
+		return World{Site: Site{There: held || !c.Site.Deleting || !last, Deleting: c.Site.Deleting, Held: held, Version: version}, Child: c.Child, Due: c.Due || version != c.Site.Version || held != c.Site.Held, Running: c.Running}
 	case Create(ours, version):
 		return World{Site: c.Site, Child: Child{There: true, Ours: ours, Version: version}, Due: c.Due || ours, Running: c.Running}
 	case Change(ours, seen, version):
-		return World{Site: c.Site, Child: Child{There: true, Ours: ours, Version: version}, Due: c.Due || ours || c.Child.Ours, Running: c.Running}
+		return World{Site: c.Site, Child: Child{There: true, Ours: ours, Version: version}, Due: c.Due || (ours || c.Child.Ours) && (version != c.Child.Version || ours != c.Child.Ours), Running: c.Running}
 	case Delete():
 		return World{Site: c.Site, Child: Child{There: false, Ours: false, Version: ""}, Due: c.Due || c.Child.Ours, Running: c.Running}
 	}
@@ -195,13 +195,24 @@ pure func guarded(c World, w Write) bool {
 	}
 }
 
+// steps is how far there is to go. Each one is a request.
+pure func steps(c World) int {
+	if settled(c) {
+		return 0
+	}
+	if c.Site.Deleting && c.Child.There || !c.Site.Held {
+		return 2 // the child has to go before the finalizer comes off, or the finalizer has to go on before the child
+	}
+	return 1
+}
+
 // kept: get there, and break nothing.
 pure func kept(c World, e Event) bool {
 	switch e {
 	case Nothing():
 		return true
 	case Arrives(w):
-		return !settled(c) || settled(apply(c, w))
+		return near(steps(c), steps(apply(c, w)), same(c, apply(c, w))) // it brings it closer, or changes nothing
 	case Starts(more):
 		return true
 	case Ends(good, again):
@@ -228,6 +239,42 @@ pure func wakes(c World, e Event) bool {
 		return true
 	case Others(to):
 		return true
+	}
+}
+
+// isStart: a run starts.
+pure func isStart(e Event) bool {
+	switch e {
+	case Nothing():
+		return false
+	case Arrives(w):
+		return false
+	case Starts(more):
+		return true
+	case Ends(good, again):
+		return false
+	case Restarts():
+		return false
+	case Others(to):
+		return false
+	}
+}
+
+// isStop: a run is over, one way or another.
+pure func isStop(e Event) bool {
+	switch e {
+	case Nothing():
+		return false
+	case Arrives(w):
+		return false
+	case Starts(more):
+		return false
+	case Ends(good, again):
+		return true
+	case Restarts():
+		return true
+	case Others(to):
+		return false
 	}
 }
 
@@ -278,6 +325,9 @@ pure type Run struct {
 }
 
 proof var run Run
+
+// about says that a call is for our Website.
+pure func about(r Run, key types.NamespacedName) bool { return r.Key == key }
 
 const finalizer = "example.com/roles"
 
@@ -333,6 +383,7 @@ trusted type client.Reader interface {
 		ensures !run.Good || run.Calm
 		ensures whenIs(obj, func(s *api.Website) bool { return err != nil || s.Name == key.Name && s.Namespace == key.Namespace && s.ResourceVersion != "" })
 		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return err != nil || run.Now.Due || viewSite(*s) == run.Now.Site })
+		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return err != nil || s.ResourceVersion != run.Now.Site.Version || viewSite(*s) == run.Now.Site }) // a version is never used twice
 		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return err != nil || !has(s.Finalizers, finalizer) || s.DeletionTimestamp != nil || run.Now.Site.Held })
 		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return err != nil || s.DeletionTimestamp == nil || run.Now.Site.Deleting || !run.Now.Site.Held })
 		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return err != nil || !run.Calm || (s.DeletionTimestamp != nil) == run.Now.Site.Deleting })
@@ -565,7 +616,18 @@ trusted func (b *builder.Builder) Watches(object client.Object, eventHandler han
 	ensures !old(hearsBindings(*b)) || hearsBindings(*b)
 trusted func (b *builder.Builder) WithEventFilter(p predicate.Predicate) *builder.Builder
 	requires false
+
+// Complete asks for a Reconcile with this contract. It calls that for one Website after the other, and run
+// is about the one that it calls it for.
+trusted type reconcile.Reconciler interface {
+	Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error)
+		preserves owns(&run)
+		requires about(run, req.NamespacedName)
+		ensures kept(run.Now, Ends(run.Good, err != nil || result.RequeueAfter > 0))
+		ensures wakes(run.Now, Ends(run.Good, err != nil || result.RequeueAfter > 0))
+}
 trusted func (b *builder.Builder) Complete(r reconcile.Reconciler) error
 	requires r != nil
+	preserves owns(&run)
 	requires owns(b) && hearsSites(*b) && hearsRoles(*b) && hearsBindings(*b)
 	ensures owns(b)

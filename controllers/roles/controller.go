@@ -2,7 +2,7 @@
 
 //line controller.cube:1:1
 // Package roles is a controller that makes objects without a namespace. They can't have a Website as their
-// owner, so their labels name it, and a finalizer takes care that they go with it. See lesson 32.
+// owner, so their labels name it, and a finalizer takes care that they go with it. See lesson 28.
 package roles
 
 import (
@@ -29,8 +29,9 @@ import (
         func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
                   
                      
-                                                                                                              
-                                                                                                               
+                                        
+                                                                             
+                                                                              
  
 	var site api.Website
 	if err := r.Get(ctx, req.NamespacedName, &site); err != nil {
@@ -85,6 +86,7 @@ import (
 // SetupWithManager tells the manager when to call Reconcile.
         func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
                                  
+                     
  
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&api.Website{}).

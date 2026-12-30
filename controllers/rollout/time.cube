@@ -1,0 +1,125 @@
+package rollout
+
+// time.cube: from single events to "from some time on, it's settled". GetsThere at the end is the claim.
+// What is the same for every controller is in countdown.cube. See lessons 30 and 33.
+
+// goingOn: the controller is done, or it's at work, or it will be. This holds at every time.
+pure func goingOn(c Cluster) bool { return c.Due || c.Running || settled(c) }
+
+// If a request changes a Deployment that is ours, or makes it ours, then another run is due.
+proof RequestGoesOn(c Cluster, w Write, on goingOn(c) == true) goingOn(apply(c, w)) == true {
+	switch w {
+	case Apply(owned, image):
+		return ByLogic(goingOn(apply(c, Apply(owned, image))), on)
+	case Status(from, ready):
+		return ByLogic(goingOn(apply(c, Status(from, ready))), on)
+	}
+}
+
+// Nobody has to be calm here.
+proof GoesOn(c Cluster, e Event, wakes wakes(c, e) == true, on goingOn(c) == true) goingOn(after(c, e)) == true {
+	switch e {
+	case Nothing():
+		return ByLogic(goingOn(c), wakes, on)
+	case Arrives(w):
+		return RequestGoesOn(c, w, on)
+	case Starts(more):
+		return ByLogic(goingOn(after(c, Starts(more))), wakes, on)
+	case Ends(good, again):
+		return ByLogic(goingOn(after(c, Ends(good, again))), wakes, on)
+	case Restarts():
+		return ByLogic(goingOn(after(c, Restarts())), wakes, on)
+	case Others(to):
+		return ByLogic(goingOn(after(c, Others(to))), wakes, on)
+	}
+}
+
+// comes: a good run ends right now, or there's nothing left to do.
+pure func comes(c Cluster, e Event) bool { return isGood(e) || !c.Due && !c.Running }
+
+// CountsOn: every event follows the countdown, and whatever changes something brings it closer.
+proof CountsOn(c Cluster, e Event, does kept(c, e) == true, calm isCalm(e) == true, on goingOn(c) == true) onward(steps(c), comes(c, e), steps(after(c, e)), same(c, after(c, e))) == true {
+	switch e {
+	case Nothing():
+		return ByLogic(onward(steps(c), comes(c, Nothing()), steps(after(c, Nothing())), same(c, after(c, Nothing()))), does, on)
+	case Arrives(w):
+		return ByLogic(onward(steps(c), comes(c, Arrives(w)), steps(after(c, Arrives(w))), same(c, after(c, Arrives(w)))), does, on)
+	case Starts(more):
+		return ByLogic(onward(steps(c), comes(c, Starts(more)), steps(after(c, Starts(more))), same(c, after(c, Starts(more)))), does, on)
+	case Ends(good, again):
+		return ByLogic(onward(steps(c), comes(c, Ends(good, again)), steps(after(c, Ends(good, again))), same(c, after(c, Ends(good, again)))), does, on)
+	case Restarts():
+		return ByLogic(onward(steps(c), comes(c, Restarts()), steps(after(c, Restarts())), same(c, after(c, Restarts()))), does, on)
+	case Others(to):
+		return ByLogic(onward(steps(c), comes(c, Others(to)), steps(after(c, Others(to))), same(c, after(c, Others(to)))), calm)
+	}
+}
+
+pure func isDue(c Cluster) bool { return c.Due }
+
+pure func isBusy(c Cluster) bool { return c.Running }
+
+proof Begins(c Cluster, e Event, so isStart(e) == true) isBusy(after(c, e)) == true {
+	switch e {
+	case Nothing():
+		return ByLogic(isBusy(after(c, Nothing())), so)
+	case Arrives(w):
+		return ByLogic(isBusy(after(c, Arrives(w))), so)
+	case Starts(more):
+		return ByLogic(isBusy(after(c, Starts(more))), so)
+	case Ends(good, again):
+		return ByLogic(isBusy(after(c, Ends(good, again))), so)
+	case Restarts():
+		return ByLogic(isBusy(after(c, Restarts())), so)
+	case Others(to):
+		return ByLogic(isBusy(after(c, Others(to))), so)
+	}
+}
+
+// Every is CountsOn at every time after from.
+proof Every[H History[Cluster, Event, after]](from Moment,
+	starts goingOn(H.At(Start())) == true,
+	wakes func(t Moment) wakes(H.At(t), H.What(t)) == true,
+	calm func(t Moment) isCalm(H.What(Later(t, from))) == true,
+	does func(t Moment) kept(H.At(Later(t, from)), H.What(Later(t, from))) == true,
+	t Moment) onward(steps(H.At(Later(t, from))), comes(H.At(Later(t, from)), H.What(Later(t, from))), steps(after(H.At(Later(t, from)), H.What(Later(t, from)))), same(H.At(Later(t, from)), after(H.At(Later(t, from)), H.What(Later(t, from))))) == true {
+	return CountsOn(H.At(Later(t, from)), H.What(Later(t, from)), does(t), calm(t),
+		Always[Cluster, Event, after, H, goingOn](starts, func(u Moment, on goingOn(H.At(u)) == true) goingOn(after(H.At(u), H.What(u))) == true {
+			return GoesOn(H.At(u), H.What(u), wakes(u), on)
+		}, Later(t, from)))
+}
+
+// GetsThere: from some time on, the cluster matches, and it stays like that.
+//
+// The controller keeps its contract. That's what gocube proves about the code:
+//   - wakes, does
+//
+// All of these are assumed:
+//   - starts: when the program starts, it looks at every Website.
+//   - calm: after from, the others change nothing.
+//   - turn: a run that is due starts some time.
+//   - ends: a run that goes on ends some time, or the program crashes.
+//   - works: failures stop some time. And as long as nothing changes, the caches catch up. See Works.
+proof GetsThere[H History[Cluster, Event, after]](from Moment,
+	starts goingOn(H.At(Start())) == true,
+	wakes func(t Moment) wakes(H.At(t), H.What(t)) == true,
+	calm func(t Moment) isCalm(H.What(Later(t, from))) == true,
+	does func(t Moment) kept(H.At(Later(t, from)), H.What(Later(t, from))) == true,
+	turn func(t Moment, due waits(isDue(H.At(Later(t, from))), isBusy(H.At(Later(t, from)))) == true) Sometime[func(u Moment) bool { return isStart(H.What(Later(u, from))) }, t],
+	ends func(t Moment, on isBusy(H.At(Later(t, from))) == true) Sometime[func(u Moment) bool { return isStop(H.What(Later(u, from))) }, t],
+	works func(t Moment) Works[Cluster, Event, after, Since[Cluster, Event, after](H, from), isStop, isGood, same, t],
+) Settled[func(t Moment) any { return settled(H.At(t)) == true }] {
+	return GetsToZero[Cluster, Event, after, H, steps, comes, settled](from,
+		func(c Cluster, none isZero(steps(c)) == true) settled(c) == true { return ByLogic(settled(c), none) },
+		func(t Moment) follows(steps(H.At(Later(t, from))), comes(H.At(Later(t, from)), H.What(Later(t, from))), steps(after(H.At(Later(t, from)), H.What(Later(t, from))))) == true {
+			return ByLogic(follows(steps(H.At(Later(t, from))), comes(H.At(Later(t, from)), H.What(Later(t, from))), steps(after(H.At(Later(t, from)), H.What(Later(t, from))))), Every[H](from, starts, wakes, calm, does, t))
+		},
+		func(t Moment) Sometime[func(u Moment) bool { return moves(steps(H.At(Later(t, from))), steps(H.At(Later(u, from))), comes(H.At(Later(u, from)), H.What(Later(u, from)))) }, t] {
+			return GoodRunComes[Cluster, Event, after, Since[Cluster, Event, after](H, from), isDue, isBusy, isStart, isStop, isGood, same, steps, comes](
+				Begins,
+				func(a Cluster) same(a, a) == true { return ByLogic(same(a, a)) },
+				func(a, b, c Cluster) andThen(same(a, b), same(b, c), same(a, c)) == true { return ByLogic(andThen(same(a, b), same(b, c), same(a, c))) },
+				func(u Moment) onward(steps(H.At(Later(u, from))), comes(H.At(Later(u, from)), H.What(Later(u, from))), steps(after(H.At(Later(u, from)), H.What(Later(u, from)))), same(H.At(Later(u, from)), after(H.At(Later(u, from)), H.What(Later(u, from))))) == true { return Every[H](from, starts, wakes, calm, does, u) },
+				turn, ends, works, t)
+		})
+}
