@@ -374,9 +374,8 @@ func parseFile(file *token.File, src []byte, cons map[string]*Con) (decls []*Dec
 	return parseWith(file, src, cons, nil)
 }
 
-// parseWith is parseFile, where packages can get other names. rename has the name of the
-// file's own package, and its imports.
-func parseWith(file *token.File, src []byte, cons map[string]*Con, rename func(string, []imported) map[string]string) (decls []*Decl, p *parser) {
+// parseWith is parseFile, where change can give things other names first.
+func parseWith(file *token.File, src []byte, cons map[string]*Con, change func([]tok) []tok) (decls []*Decl, p *parser) {
 	p = &parser{file: file, src: src, cons: cons, consts: map[string]*constDecl{}}
 	var s scanner.Scanner
 	s.Init(file, src, func(pos token.Position, msg string) {
@@ -390,13 +389,8 @@ func parseWith(file *token.File, src []byte, cons map[string]*Con, rename func(s
 		}
 	}
 	p.imports = imports(p.toks)
-	if rename != nil {
-		as := rename(p.toks[1].lit, p.imports)
-		for i, t := range p.toks {
-			if to, ok := as[t.lit]; ok && t.kind == token.IDENT && p.toks[i+1].kind == token.PERIOD && p.toks[i-1].kind != token.PERIOD {
-				p.toks[i].lit = to
-			}
-		}
+	if change != nil {
+		p.toks = change(p.toks)
 	}
 	defer func() {
 		for _, d := range decls {

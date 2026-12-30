@@ -30,11 +30,11 @@ checked func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	requires reads(r)
 	preserves owns(&run)
 	requires about(run, req.NamespacedName)
-	ensures kept(run.Now, Ends(run.Good, err != nil || result.RequeueAfter > 0))
-	ensures wakes(run.Now, Ends(run.Good, err != nil || result.RequeueAfter > 0))
+	ensures kube.Kept(controller(), run.Now, kube.Ends(run.Good, err != nil || result.RequeueAfter > 0))
+	ensures kube.Wakes(controller(), run.Now, kube.Ends(run.Good, err != nil || result.RequeueAfter > 0))
 ```
 
-`kept` says that a good run ends in a match. `wakes` says that any other run is followed by another one. The body is ordinary Go, and all of the rest is erased.
+`Kept` says that a good run ends in a match. `Wakes` says that any other run is followed by another one. The body is ordinary Go, and all of the rest is erased.
 
 ## One run at a time
 
@@ -68,9 +68,9 @@ gocube proves `gets` and `stays` from your code. `some` says that there will be 
 | gocube | Meaning | Closest in Lean | Closest in TypeScript |
 |---|---|---|---|
 | `matches(c)` | what the controller is for | `ok` | `(c: Cluster) => boolean` |
-| `kept(run.Now, Ends(...))` | if this was a good run, it ends in a match | `gets` | none |
-| `kept(run.Now, Arrives(w))` | this request breaks no match | `stays` | none |
-| `wakes(run.Now, Ends(...))` | it's done, or it will be called again | none | none |
+| `kube.Kept(..., kube.Ends(...))` | if this was a good run, it ends in a match | `gets` | none |
+| `kube.Kept(..., kube.Arrives(w))` | this request breaks no match | `stays` | none |
+| `kube.Wakes(..., kube.Ends(...))` | it's done, or it will be called again | none | none |
 
 ## The usual mistake
 
@@ -87,7 +87,7 @@ return ctrl.Result{}, err
 
 ```
 controller.cube:67:9: can't prove what is ensured here
-    line  controller.cube:28  ensures kept(run.Now, Ends(run.Good, err != nil || result.RequeueAfter > 0))
+    line  controller.cube:28  ensures kube.Kept(controller(), run.Now, kube.Ends(run.Good, err != nil || result.RequeueAfter > 0))
     need  ...
 ```
 
@@ -135,7 +135,7 @@ With `Owns` that isn't always so. The other one may have deleted your Deployment
 - **Failures stop at some time, and others stop changing your objects.** Without that nobody gets there. Anvil assumes the same.
 - **The caches catch up and don't go back.** A controller that restarts and gets connected to an API server that is far behind can see the past again.
 - **The server stores what you send.** Defaults and webhooks can change it. If a webhook sets the replicas back, the proof doesn't know.
-- **The model is right.** It's about 500 lines for each controller here, in `model.cube`.
+- **The model is right.** It's 300 to 530 lines for each controller here, in `model.cube`, and 250 that they share in [`kube`](controllers/kube).
 
 ## These rules used to be in the checker
 
@@ -143,7 +143,7 @@ Until December 2026, gocube had two keywords for this, `settles` and `finalizes`
 
 It now takes more work, and some things aren't covered any more:
 
-- **Each controller has a model and a proof about time.** For a new one, copy the package that is closest and change what is different. That's still about 500 lines of model and 130 to 210 about time, and I haven't found a way to share the model between controllers.
+- **Each controller has a model.** For a new one, copy the package that is closest and change what is different. That's 300 to 460 lines, most of them about what a request does to your types. The queue, the runs and the proof about time are shared ([lesson 36](LESSON-36.md)).
 - **A type that isn't in the model has to be added** before a controller may change it.
 - **Loops need invariants that you write**, see [lesson 27](LESSON-27.md). `settles` found those itself.
 - **Not in any model yet**: `CreateOrPatch`, `DeleteAllOf`, `Update` for a status, a merge patch for a whole object, lists by label, several finalizers, one delete per run, and the retry helpers. You can add what a contract says about each of them in your `model.cube`, without changing gocube.

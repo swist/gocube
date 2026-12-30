@@ -19,29 +19,16 @@ func sharedFor(t *testing.T, dir, name string) string {
 	return string(regexp.MustCompile(`(?m)^package \w+$`).ReplaceAll(src, []byte("package p")))
 }
 
-// TestCountdownIsOne: a package can't use the proofs of another one yet, so each has a copy.
+// TestCountdownIsOne: pool is in another module than controllers, so it has a copy of its own.
 func TestCountdownIsOne(t *testing.T) {
-	want := countdownFor(t, "pool")
-	for _, dir := range []string{"controllers/website", "controllers/tenant", "controllers/bucket", "controllers/roles", "controllers/hosts", "controllers/rollout"} {
-		if countdownFor(t, dir) != want {
-			t.Errorf("%s/countdown.cube isn't the same as pool/countdown.cube", dir)
-		}
-	}
-}
-
-// TestTurnsIsOne is the same for turns.cube.
-func TestTurnsIsOne(t *testing.T) {
-	want := sharedFor(t, "controllers/tenant", "turns.cube")
-	for _, dir := range []string{"controllers/website", "controllers/bucket", "controllers/roles", "controllers/hosts", "controllers/rollout"} {
-		if sharedFor(t, dir, "turns.cube") != want {
-			t.Errorf("%s/turns.cube isn't the same as controllers/tenant/turns.cube", dir)
-		}
+	if countdownFor(t, "pool") != countdownFor(t, "controllers/kube") {
+		t.Error("controllers/kube/countdown.cube isn't the same as pool/countdown.cube")
 	}
 }
 
 // TestTurnsMistakes breaks the proof that a good run comes.
 func TestTurnsMistakes(t *testing.T) {
-	first, turns := countdownFor(t, "controllers/tenant"), sharedFor(t, "controllers/tenant", "turns.cube")
+	first, turns := countdownFor(t, "controllers/kube"), sharedFor(t, "controllers/kube", "turns.cube")
 	check := func(turns string) error {
 		_, _, err := process("turns.cube", []byte(first+strings.TrimPrefix(turns, "package p\n")))
 		return err
@@ -53,7 +40,7 @@ func TestTurnsMistakes(t *testing.T) {
 		"a run may start twice":           {"return due && !busy }", "return due && busy }"},
 		"a bad run is fine":               {"return !stops || good || !alike }", "return true }"},
 		"good runs only while it changes": {"return !stops || good || !alike }", "return !stops || good || alike }"},
-		"changes needn't bring it closer": {"return follows(n, acted, next) && closer(n, next, alike) }", "return follows(n, acted, next) }"},
+		"changes needn't bring it closer": {"return Follows(n, acted, next) && closer(n, next, alike) }", "return Follows(n, acted, next) }"},
 		"closer can be the same":          {"was == 0 || alike || now < was", "was == 0 || alike || now <= was"},
 		"alike doesn't carry on":          {"return !a || !b || c }", "return true }"},
 		"a run that starts isn't busy":    {"so starts(e) == true) busy(effect(s, e)) == true,\n\tequal", "so starts(e) == true) due(effect(s, e)) == true,\n\tequal"},
@@ -108,7 +95,7 @@ func TestCountdownMistakes(t *testing.T) {
 		"zero at the start":            {"countdown.cube", "\t\tFrom:  s.From,\n", "\t\tFrom:  Start(),\n"},
 		"one room is enough":           {"countdown.cube", "RoomFor(Left(from))", "Start()"},
 		"counting wraps":               {"countdown.cube", "\tif n < n+1 { // or it would wrap around\n\t\treturn n + 1\n\t}\n\treturn n\n", "\treturn n + 1\n"},
-		"fair once":                    {"time.cube", "\t\tfair)\n", "\t\tfunc(t Moment) Sometime[func(u Moment) bool { return moves(steps(H.At(Later(t, from))), steps(H.At(Later(u, from))), acts(H.At(Later(u, from)), H.What(Later(u, from)))) }, t] { return fair(Start()) })\n"},
+		"fair once":                    {"time.cube", "\t\tfair)\n", "\t\tfunc(t Moment) Sometime[func(u Moment) bool { return Moves(steps(H.At(Later(t, from))), steps(H.At(Later(u, from))), acts(H.At(Later(u, from)), H.What(Later(u, from)))) }, t] { return fair(Start()) })\n"},
 		"zero isn't settled":           {"time.cube", "\t\treturn far(p) + 1\n", "\t\treturn far(p)\n"},
 		"always zero":                  {"time.cube", "\tif p.Moved {\n\t\treturn far(p) + 1\n\t}\n\treturn far(p)\n", "\treturn 0\n"},
 		"every event helps":            {"time.cube", "bool { return isGood(e) }", "bool { return true }"},

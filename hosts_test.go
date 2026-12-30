@@ -37,7 +37,7 @@ func TestHosts(t *testing.T) {
 		{"another name", file, `Name: site.Name + "-" + host, Namespace`, `Name: host, Namespace`, "can't prove"},
 		{"another image", file, "Image: site.Spec.Image", `Image: "nginx"`, "can't prove"},
 		{"ignores an error", file, update, "		_, _ = controllerutil.CreateOrUpdate(ctx, r.Client, deploy, func() error {\n			deploy.Spec.Template.Spec.Containers = []corev1.Container{{Name: \"web\", Image: site.Spec.Image}}\n			return ctrl.SetControllerReference(&site, deploy, r.Scheme)\n		})\n", keeps},
-		{"promises too little", file, "	ensures wakes(run.Now, Ends(run.Good, err != nil || result.RequeueAfter > 0))\n", "", "Reconcile"},
-		{"says nothing of names in other packages", "model.cube", "r.Key == key && r.Child.Namespace == key.Namespace", "r.Key == key", "can't prove"},
+		{"promises too little", file, "	ensures kube.Wakes(controller(), run.Now, kube.Ends(run.Good, err != nil || result.RequeueAfter > 0))\n", "", "Reconcile"},
+		{"says nothing of names in other packages", "model.cube", "names.Site == key && names.Child.Namespace == key.Namespace", "names.Site == key", "can't prove"},
 	})
 }

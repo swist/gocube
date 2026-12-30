@@ -3,8 +3,8 @@
 //line countdown.cube:1:1
 package pool
 
-// countdown.cube: the proof about time that all controllers share, see lesson 33. Each package that needs it
-// has a copy, because a package can't use the proofs of another one yet. Change them all together.
+// countdown.cube: the proof about time that all controllers share, see lesson 33. It's in controllers/kube and in
+// pool, because those are in two modules. Change both together.
 
 type Moment struct { tag int; c1 *struct{ f0 Moment } }; func Start() Moment { return Moment{tag: 0} }; func Next(x0 Moment) Moment { return Moment{tag: 1, c1: &struct{ f0 Moment }{x0}} }             
         
@@ -60,14 +60,14 @@ type Moment struct { tag int; c1 *struct{ f0 Moment } }; func Start() Moment { r
 
      func atMost(a, b int) bool { return a <= b }
 
-     func isZero(n int) bool { return n == 0 }
+     func IsZero(n int) bool { return n == 0 }
 
-// moves: it's at zero, or it has gone down since, or what it waits for happens now.
-     func moves(was, now int, acted bool) bool { return was == 0 || now != was || acted }
+// Moves: it's at zero, or it has gone down since, or what it waits for happens now.
+     func Moves(was, now int, acted bool) bool { return was == 0 || now != was || acted }
 
-// follows is the machine. n is where the countdown is, next is where it's one event later, and acted says
+// Follows is the machine. n is where the countdown is, next is where it's one event later, and acted says
 // whether this event was what it was waiting for.
-     func follows(n int, acted bool, next int) bool {
+     func Follows(n int, acted bool, next int) bool {
 	return 0 <= n && 0 <= next && next <= n && (n == 0 || !acted || next < n)
 }
 

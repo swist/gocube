@@ -12,9 +12,10 @@ package tenant
 import (
 	"context"
 
-	"github.com/swist/gocube/controllers/api"
+	                                         
+	"github.com/swist/gocube/controllers/kube"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	                                              
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -23,16 +24,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
-
-// Only contracts use these, and Go wants every import to be used.
-var _ = apierrors.IsNotFound
-var _ = reconcile.TerminalError
-var _ api.Tenant
-var _ = builder.ControllerManagedBy
-var _ = controllerutil.AddFinalizer
-var _ predicate.Predicate
-var _ handler.EventHandler
-var _ metav1.ObjectMeta
 
 // ---- The cluster
 
@@ -232,7 +223,7 @@ type Event struct { tag int; c1 *struct{ f0 Write }; c2 *struct{ f0 bool }; c3 *
 	case 0         :
 		return true
 	case 1          : w := cube.c1.f0; _ = w;
-		return near(steps(c), steps(apply(c, w)), same(c, apply(c, w))) // it brings it closer, or changes nothing
+		return kube.Near(steps(c), steps(apply(c, w)), same(c, apply(c, w))) // it brings it closer, or changes nothing
 	case 2            : more := cube.c2.f0; _ = more;
 		return true
 	case 3                 : good := cube.c3.f0; _ = good; again := cube.c3.f1; _ = again;
@@ -535,3 +526,6 @@ var _ func(*builder.Builder, reconcile.Reconciler) (error) = (*builder.Builder).
                      
                                                         
                 
+
+
+const _ = ^uint(0)>>63 - 1 // gocube: this package is only checked for machines where an int has 64 bits

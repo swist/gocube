@@ -72,8 +72,8 @@ Before its turn, nothing is known about it. After it, the other rounds have to l
 
 ```go
 	for i, host := range site.Spec.Hosts
-		invariant about(run, req.NamespacedName) && knows(run, site)
-		invariant done(run) || every(site.Spec.Hosts, func(j int, h string) bool { return i <= j || run.Child.Name != site.Name + "-" + h })
+		invariant about(run.Key, req.NamespacedName) && knows(run, site)
+		invariant done(run) || every(site.Spec.Hosts, func(j int, h string) bool { return i <= j || run.Key.Child.Name != site.Name + "-" + h })
 	{
 ```
 
@@ -81,7 +81,7 @@ The first line is the same for every loop: this is still the same run, and it st
 
 | gocube | Meaning | Closest in Lean | Closest in TypeScript |
 |---|---|---|---|
-| `run.Child` | the name that was picked | `name`, after `intro name` | none |
+| `run.Key.Child` | the name that was picked | `name`, after `intro name` | none |
 | `every(hosts, func(j int, h string) bool { ... })` | all of them | `∀ j h, hosts[j]? = some h → ...` | `hosts.every((h, j) => ...)`, but only when it runs |
 | `done(run) \|\| every(...)` | its turn was there, or is still to come | `ok ∨ ∀ j < i, name ≠ nameOf hosts[j]` | none |
 
@@ -92,8 +92,10 @@ The proof is about one name, but a request for another host can fail too. Then `
 It believes it. And it may, because the same proof goes for the other name as well, and there it has to show it. So the contract of each request asks for this:
 
 ```go
-// expected also says that if all goes well, then the server doesn't refuse it.
-pure func expected(r Run, w Write) bool { return allowed(r, w) && (!r.Good || takes(r.Now, w)) }
+// Expected also says that if all goes well, then the server doesn't refuse it.
+proof Expected[...](m Model[S, W], r Run[S, K], w W) bool {
+	return Allowed(m, r, w) && (!r.Good || m.Takes(r.Now.State, w))
+}
 ```
 
 There's no circle in this. The first request of a good run has none before it, and each later one only counts on those before. This argument is only written here. gocube doesn't check it.

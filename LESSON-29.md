@@ -147,6 +147,7 @@ All of it is about Go in general:
 | a package's own `trusted type client.Writer` | what the client does, in this model | lesson 30 |
 | an interface whose methods have contracts | that `Reconcile` promises what the proof needs | lesson 30 |
 | a `trusted func` with a body | `CreateOrUpdate` | [lesson 28](LESSON-28.md) |
+| the `.cube` files of another package | one proof about time for all controllers | [lesson 36](LESSON-36.md) |
 | `keeps(f, before, after)` | what a func that you hand over has to give | below |
 
 This is `keeps`, from the contract of `EnqueueRequestsFromMapFunc` in the model of `roles`. The first func says what holds before a call. The second gets the parameters and then the results, and says what has to be true of them:

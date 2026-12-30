@@ -31,6 +31,7 @@ type source struct {
 	pkg     string
 	alone   bool            // marked //go:build ignore: not part of the package
 	defines map[string]bool // names of checked declarations and constructors
+	plain   map[string]bool // of these, the ones that aren't only methods
 	uses    map[string]bool // every name in the file
 }
 
@@ -71,7 +72,7 @@ func (s *source) scan() error {
 		return fmt.Errorf("%s: a file can't contain %q", s.path, fileMark)
 	}
 
-	s.defines, s.uses = map[string]bool{}, map[string]bool{}
+	s.defines, s.plain, s.uses = map[string]bool{}, map[string]bool{}, map[string]bool{}
 	var open []tok
 	start, data := true, false
 	for i, t := range toks {
@@ -82,12 +83,19 @@ func (s *source) scan() error {
 			case start && len(open) == 0 && (t.lit == "pure" || t.lit == "checked" || t.lit == "trusted"):
 				if name := declared(toks[i+1:]); name != "" {
 					s.defines[name] = true
+					k := i + 1
+					if toks[k].lit == "pure" {
+						k++
+					}
+					if toks[k].kind != token.FUNC || toks[k+1].kind != token.LPAREN {
+						s.plain[name] = true
+					}
 				}
 			case start && len(open) == 0 && (t.lit == "proof" || t.lit == "data") && next.kind == token.IDENT:
-				s.defines[next.lit] = true
+				s.defines[next.lit], s.plain[next.lit] = true, true
 				data = t.lit == "data"
 			case start && len(open) == 1 && data && next.kind == token.LPAREN:
-				s.defines[t.lit] = true
+				s.defines[t.lit], s.plain[t.lit] = true, true
 			}
 		case token.LPAREN, token.LBRACK, token.LBRACE:
 			open = append(open, t)
@@ -95,7 +103,7 @@ func (s *source) scan() error {
 			if len(open) == 0 {
 				return &posError{fset.Position(t.pos), fmt.Sprintf("this %s closes nothing", t.kind)}
 			}
-			if open = open[:len(open)-1]; len(open) == 0 {
+			if open = open[:len(open)-1]; len(open) == 0 && t.kind != token.RBRACK { // not after the [A] of a data type
 				data = false
 			}
 		}

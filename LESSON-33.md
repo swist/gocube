@@ -17,7 +17,7 @@ It's a number that counts down:
 ```go
 // n is where the countdown is, next is where it's one event later. acted says whether this event was
 // what the countdown was waiting for.
-pure func follows(n int, acted bool, next int) bool {
+pure func Follows(n int, acted bool, next int) bool {
 	return 0 <= n && 0 <= next && next <= n && (n == 0 || !acted || next < n)
 }
 ```
@@ -32,7 +32,7 @@ theorem counts_down (left : Nat → Nat) (acts : Nat → Prop)
     ∃ t₀, ∀ t, t₀ ≤ t → left t = 0
 ```
 
-Its proof is induction on how far there is to go. It's in [`countdown.cube`](pool/countdown.cube), about 230 lines with everything that belongs to it, and it's the same file in every package that uses it.
+Its proof is induction on how far there is to go. It's in [`countdown.cube`](pool/countdown.cube), about 230 lines with everything that belongs to it.
 
 ## What a controller says
 
@@ -69,7 +69,7 @@ If you get `steps` wrong, then the event where it goes wrong is refused. Say 3 i
 | gocube | Meaning | Closest in Lean | Closest in TypeScript |
 |---|---|---|---|
 | `steps(c)` | how far there is to go | what you give to `termination_by` | none |
-| `follows(n, acted, next)` | one event is right for the countdown | `next ≤ n ∧ (n = 0 ∨ ¬acted ∨ next < n)` | none |
+| `Follows(n, acted, next)` | one event is right for the countdown | `next ≤ n ∧ (n = 0 ∨ ¬acted ∨ next < n)` | none |
 | `Sometime[Yes, t]` | it happens at some time after `t` | `∃ u, t ≤ u ∧ Yes u` | none |
 | `GetsToZero` | the theorem above, for a cluster | `counts_down` | none |
 
@@ -87,7 +87,7 @@ theorem good_run_comes (due busy starts stops good : Nat → Prop) (steps : Nat 
     ∀ t, ∃ u, t ≤ u ∧ (steps t = 0 ∨ steps u < steps t ∨ good u ∨ (¬ due u ∧ ¬ busy u))
 ```
 
-That's [`turns.cube`](controllers/tenant/turns.cube), another 142 lines that are shared. These three are assumed:
+That's [`turns.cube`](controllers/kube/turns.cube), another 142 lines that are shared. These three are assumed:
 
 - **`turn`**: a run that is due starts some time.
 - **`ends`**: a run that goes on ends some time, or the program crashes.
@@ -97,7 +97,7 @@ That's [`turns.cube`](controllers/tenant/turns.cube), another 142 lines that are
 
 ```go
 	case Arrives(w):
-		return near(steps(c), steps(apply(c, w)), same(c, apply(c, w)))
+		return kube.Near(steps(c), steps(apply(c, w)), same(c, apply(c, w)))
 ```
 
 There can only be so many of those, because `steps` goes down each time. So at some point nothing changes any more, or it's done.
@@ -124,7 +124,7 @@ A quotient doesn't help either. "All clusters with the same number of steps" as 
 
 ## The countdown in a running program
 
-`steps` and `follows` are ordinary Go after `gocube build`, so a program can use them on what really happens. [`Watch`](pool/watch.go) replays a log:
+`steps` and `Follows` are ordinary Go after `gocube build`, so a program can use them on what really happens. [`Watch`](pool/watch.go) replays a log:
 
 ```
 event 1: there were 2 steps left, and then 3
@@ -148,9 +148,9 @@ It can't find everything. If no good run ever comes, no single event is wrong. `
 | shared: the countdown | | 227 |
 | shared: why a good run comes | | 142 |
 
-The lines after also prove more, because the ones before assumed that a good run comes.
+The lines after also prove more, because the ones before assumed that a good run comes. Since then, all but the Tenant and pool lost the rest of these lines too: [lesson 36](LESSON-36.md) has the proof from single events to "from some time on", once for all of them.
 
-- **`model.cube` got 40 to 60 lines longer**, and has 470 to 630 now. What the server does, and what the controller has to keep, has to be said for each controller. That's now the largest part.
+- **What the server does has to be said for each controller.** That's now the largest part.
 - **It isn't faster.** `tenant`, `bucket` and `rollout` take 3 to 4 seconds, `website` 6, `hosts` 20 and `roles` 45.
 - **Some correct code is refused now.** This one writes the Tenant in every run, also if the finalizer is on already. The real server sees that nothing is different and does nothing, but the model doesn't know that:
 
@@ -161,7 +161,7 @@ The lines after also prove more, because the ones before assumed that a good run
 
   Put the `Update` in `if controllerutil.AddFinalizer(...)`, and it goes through.
 - **You have to find `steps`.** With the wrong one, correct code is refused. If something can go back by itself, such as a Pod that others may delete at any time, then there's no such number, and it has to be under "the others are calm".
-- **Each package has its own copy** of `countdown.cube` and `turns.cube`, because a package can't use proofs from another one yet. A test makes sure that they are the same.
+- **`pool` has its own copy** of `countdown.cube`, because it's in another module than the controllers. A test makes sure that they are the same.
 
 ## What's assumed, and what Anvil does
 
@@ -181,7 +181,7 @@ Nearly all of it is old:
 - **For controllers**: [Welder](https://cathy-cai.page/pubs/welder26.pdf) in 2026, which builds on Anvil. Its rule `Iter-ESR` is a countdown for a controller that waits for another one, and it proves whole sets of controllers together. gocube can't do that.
 - **Replaying logs against a model**: done for [TLA+](https://arxiv.org/pdf/2404.16075), and used for [Microsoft's CCF](https://arxiv.org/html/2406.17455v1).
 
-What's different here is where the proof meets the code. In Anvil, `Reconcile` is written as a state machine that sends at most one request per step, there's a second version of it as a model, and a proof that they agree. Here `Reconcile` is ordinary Go, and its contracts use the same `kept` as the countdown.
+What's different here is where the proof meets the code. In Anvil, `Reconcile` is written as a state machine that sends at most one request per step, there's a second version of it as a model, and a proof that they agree. Here `Reconcile` is ordinary Go, and its contracts use the same `Kept` as the countdown.
 
 ## Does it work?
 

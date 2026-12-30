@@ -10,6 +10,7 @@ import (
 	"context"
 
 	"github.com/swist/gocube/controllers/api"
+	"github.com/swist/gocube/controllers/kube"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -20,16 +21,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
-
-// Only contracts use these, and Go wants every import to be used.
-var _ = apierrors.IsNotFound
-var _ = reconcile.TerminalError
-var _ api.Tenant
-var _ = builder.ControllerManagedBy
-var _ = controllerutil.AddFinalizer
-var _ predicate.Predicate
-var _ handler.EventHandler
-var _ metav1.ObjectMeta
 
 // ---- The cluster
 
@@ -229,7 +220,7 @@ pure func kept(c Cluster, e Event) bool {
 	case Nothing():
 		return true
 	case Arrives(w):
-		return near(steps(c), steps(apply(c, w)), same(c, apply(c, w))) // it brings it closer, or changes nothing
+		return kube.Near(steps(c), steps(apply(c, w)), same(c, apply(c, w))) // it brings it closer, or changes nothing
 	case Starts(more):
 		return true
 	case Ends(good, again):

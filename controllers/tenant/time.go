@@ -4,7 +4,9 @@
 package tenant
 
 // time.cube: from single events to "from some time on, it's settled". AlwaysSafe and GetsThere are the two claims.
-// What is the same for every controller is in countdown.cube. See lessons 32 and 33.
+// What is the same for every controller is in the package kube. See lessons 32 and 33.
+
+                                                 
 
 // ---- At every time
 
@@ -78,12 +80,12 @@ package tenant
 // AlwaysSafe: no Namespace is ever left behind. Nobody has to be calm for this, and no run has to be good.
 //
 // Lean:  ∀ t, safe (at t)
-                                                   
-                                    
-                                                         
-                                  
-                                                      
-                                                                                                                                               
+                                                        
+                                         
+                                                              
+                                       
+                                                           
+                                                                                                                                                    
  
 
 // ---- Getting there
@@ -94,29 +96,29 @@ package tenant
      func acts(c Cluster, e Event) bool { return !c.Space.Leaving && comes(c, e) }
 
 // CountsOn: every event follows the countdown, and whatever changes something brings it closer.
-                                                                                                                                                                                                                       
+                                                                                                                                                                                                                            
            
                 
-                                                                                                                                 
+                                                                                                                                      
                  
             
                                          
-                                                                                                                                                                                                                                     
+                                                                                                                                                                                                                                          
                 
-                                                                                                                                                          
+                                                                                                                                                               
                 
-                                                                                                                                                          
+                                                                                                                                                               
    
                    
-                                                                                                                                          
+                                                                                                                                               
                         
-                                                                                                                                                         
+                                                                                                                                                              
                  
-                                                                                                                                    
+                                                                                                                                         
              
-                                                                                                                        
+                                                                                                                             
                  
-                                                                                                                         
+                                                                                                                              
   
  
 
@@ -144,38 +146,38 @@ package tenant
  
 
 // Goes: some time after t, the Namespace isn't on its way any more.
-                                                                   
-            
-                                                 
+                                                                             
+                 
+                                                      
  
 
 // ComesOrGoes: a good run doesn't help while the Namespace is on its way, and then it's enough that the
 // Namespace goes.
-                                                                                                                                                                                                                                                                                                               
+                                                                                                                                                                                                                                                                                                                                                       
                            
-                                                                                                                     
+                                                                                                                                    
                    
-                                                                                                                                                  
+                                                                                                                                                                      
    
   
-                                                                                                                    
+                                                                                                                                   
                   
-                                                                                                                                                 
+                                                                                                                                                                     
   
  
 
 // Every is CountsOn at every time after from.
-                                                          
-                                       
-                                                        
-                                                         
-                                                            
-                                                                                
-                                                                                                                                                                                                                                                         
-                                                                                                       
-                                                                                                                                            
+                                                                    
+                                            
+                                                             
+                                                              
+                                                                      
+                                                                                               
+                                                                                                                                                                                                                                                                                                           
+                                                                                                                      
+                                                                                                                                                      
                                                   
-                     
+                          
  
 
 // GetsThere: from some time on, a Tenant has its Namespace, or it's deleted and the finalizer is off.
@@ -190,28 +192,28 @@ package tenant
 //   - ends: a run that goes on ends some time, or the program crashes.
 //   - works: failures stop some time. And as long as nothing changes, the caches catch up. See Works.
 //   - goes: a Namespace that is on its way goes in the end.
-                                                              
-                                       
-                                                        
-                                                         
-                                                            
-                                                                                
-                                                                                                                                                                               
-                                                                                                                                         
-                                                                                                                   
-                                                                    
-                                                                   
                                                                         
-                                                                                                         
-                                                                                                                                                                               
-                                                                                                                                                                                                                            
+                                            
+                                                             
+                                                              
+                                                                      
+                                                                                               
+                                                                                                                                                                                                                  
+                                                                                                                                                                  
+                                                                                                                                  
+                                                                              
+                                                                             
+                                                                             
+                                                                                                              
+                                                                                                                                                                                                                  
+                                                                                                                                                                                                                                                          
     
-                                                                                                                                                                                  
-                                                                                                                                                                                                      
+                                                                                                                                                                                                                          
+                                                                                                                                                                                                                     
            
                                                                       
-                                                                                                                                              
-                                                                                                                                                                                                                                                                                                                               
+                                                                                                                                                        
+                                                                                                                                                                                                                                                                                                                                                                                 
                                    
     
  

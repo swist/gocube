@@ -9,6 +9,7 @@ import (
 	"context"
 
 	"github.com/swist/gocube/controllers/api"
+	                                          
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -42,9 +43,9 @@ import (
         func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
                   
                      
-                                        
-                                                                             
-                                                                              
+                                            
+                                                                                                     
+                                                                                                      
  
 	var site api.Website
 	if err := r.Get(ctx, req.NamespacedName, &site); err != nil {
@@ -54,8 +55,8 @@ import (
 		return ctrl.Result{}, nil
 	}
 	for i, host := range site.Spec.Hosts { _ = i;
-                                                              
-                                                                                                                                      
+                                                                  
+                                                                                                                                          
   
 		deploy := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: site.Name + "-" + host, Namespace: site.Namespace}}
 		if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, deploy, func() error {
@@ -70,9 +71,9 @@ import (
 		return ctrl.Result{}, err
 	}
 	for i := range all.Items {
-                                                              
-                                                                                                                                                                                         
-                                                                                                                                                                       
+                                                                  
+                                                                                                                                                                                                   
+                                                                                                                                                                           
   
 		d := &all.Items[i]
 		if !metav1.IsControlledBy(d, &site) || hasHost(site, d.Name) {

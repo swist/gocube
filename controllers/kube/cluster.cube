@@ -1,0 +1,199 @@
+package kube
+
+// cluster.cube: what all controllers have in common, whatever they look after: a queue, one run after the other, and
+// requests that arrive or don't. If a proof about a controller is right and the controller isn't, then look
+// here, and in the package's own model.cube.
+//
+// A package says what is special about its controller in a Model, and then kube.GetsThere is a proof about
+// it. See lesson 36.
+
+// World is one thing that a controller looks after, and the queue of the controller. S is what there is of
+// it in the cluster: for a Website, that's the Website and its Deployment.
+pure type World[S any] struct {
+	State S
+	Due     bool // whether another run will start. That also counts a change that the watch hasn't told it about yet
+	Running bool // whether one is going on. There's never more than one for the same thing
+}
+
+// Event is all that can happen. W is a request that the controller can send.
+data Event[S, W any] {
+	Nothing()              // also a request that failed
+	Arrives(w W)           // a request of the controller
+	Starts(more bool)      // a run starts. Something else may still be in the queue
+	Ends(good, again bool) // a run ends. It was a good one if nothing failed and it read what there was
+	Restarts()             // the program crashes and starts again, and then it looks at everything
+	Others(to S)           // somebody else changes something
+}
+
+// Model is what is special about one controller. The first six say how things are, and nobody checks that. The
+// last two are proofs about them.
+pure type Model[S, W any] struct {
+	Takes   func(s S, w W) bool   // whether the server does what a request asks for
+	Changed func(s S, w W) S      // and what there is then
+	May     func(from, to S) bool // what somebody else can do
+	Heard   func(from, to S) bool // whether a change puts it in the queue
+
+	Settled func(s S) bool // what the controller is for
+	Steps   func(s S) int  // how far there is to go
+
+	// It's settled if there are no steps left, and only then.
+	Counts proof(s S) StepsFit(Settled(s), Steps(s)) == true
+	// If somebody else breaks it, then the controller hears of that.
+	Quiet proof(from, to S) StaysSettled(Settled(from), May(from, to), Heard(from, to), Settled(to)) == true
+}
+
+pure func StepsFit(settled bool, steps int) bool { return 0 <= steps && settled == (steps == 0) }
+
+pure func StaysSettled(before, may, heard, now bool) bool { return !before || !may || heard || now }
+
+// Apply is what happens if a request arrives.
+proof Apply[S comparable, W any](m Model[S, W], s S, w W) S {
+	if m.Takes(s, w) {
+		return m.Changed(s, w)
+	}
+	return s
+}
+
+proof becomes[S comparable, W any](m Model[S, W], c World[S], to S) World[S] {
+	return World[S]{State: to, Due: c.Due || m.Heard(c.State, to), Running: c.Running}
+}
+
+proof others[S comparable, W any](m Model[S, W], c World[S], to S) World[S] {
+	if m.May(c.State, to) {
+		return becomes(m, c, to)
+	}
+	return c
+}
+
+proof After[S comparable, W any](m Model[S, W], c World[S], e Event[S, W]) World[S] {
+	switch e {
+	case Nothing():
+		return c
+	case Arrives(w):
+		return becomes(m, c, Apply(m, c.State, w))
+	case Starts(more):
+		return World[S]{State: c.State, Due: more, Running: true}
+	case Ends(good, again):
+		return World[S]{State: c.State, Due: c.Due || again, Running: false}
+	case Restarts():
+		return World[S]{State: c.State, Due: true, Running: false}
+	case Others(to):
+		return others(m, c, to)
+	}
+}
+
+// ---- What a controller has to do
+
+// Wakes: it only stops if it's done, or if it will be called again.
+proof Wakes[S comparable, W any](m Model[S, W], c World[S], e Event[S, W]) bool {
+	switch e {
+	case Nothing():
+		return true
+	case Arrives(w):
+		return c.Running || StaysSettled(m.Settled(c.State), true, m.Heard(c.State, Apply(m, c.State, w)), m.Settled(Apply(m, c.State, w))) // after a crash, one may still arrive
+	case Starts(more):
+		return true
+	case Ends(good, again):
+		return again || c.Due || m.Settled(c.State)
+	case Restarts():
+		return true
+	case Others(to):
+		return true
+	}
+}
+
+// Kept is what else the controller has to do: a good run ends when it's settled, and no request goes back.
+proof Kept[S comparable, W any](m Model[S, W], c World[S], e Event[S, W]) bool {
+	switch e {
+	case Nothing():
+		return true
+	case Arrives(w):
+		return Closer(m, c.State, w)
+	case Starts(more):
+		return true
+	case Ends(good, again):
+		return !good || m.Settled(c.State)
+	case Restarts():
+		return true
+	case Others(to):
+		return true
+	}
+}
+
+// Closer: a request brings it closer, or it changes nothing.
+proof Closer[S comparable, W any](m Model[S, W], s S, w W) bool {
+	return Near(m.Steps(s), m.Steps(Apply(m, s, w)), Same(s, Apply(m, s, w)))
+}
+
+proof Same[S comparable](a, b S) bool { return a == b }
+
+// IsStart: a run starts.
+proof IsStart[S, W any](e Event[S, W]) bool {
+	switch e {
+	case Nothing():
+		return false
+	case Arrives(w):
+		return false
+	case Starts(more):
+		return true
+	case Ends(good, again):
+		return false
+	case Restarts():
+		return false
+	case Others(to):
+		return false
+	}
+}
+
+// IsStop: a run is over, one way or another.
+proof IsStop[S, W any](e Event[S, W]) bool {
+	switch e {
+	case Nothing():
+		return false
+	case Arrives(w):
+		return false
+	case Starts(more):
+		return false
+	case Ends(good, again):
+		return true
+	case Restarts():
+		return true
+	case Others(to):
+		return false
+	}
+}
+
+proof IsGood[S, W any](e Event[S, W]) bool {
+	switch e {
+	case Nothing():
+		return false
+	case Arrives(w):
+		return false
+	case Starts(more):
+		return false
+	case Ends(good, again):
+		return good
+	case Restarts():
+		return false
+	case Others(to):
+		return false
+	}
+}
+
+// IsCalm: it's nothing that somebody else does.
+proof IsCalm[S, W any](e Event[S, W]) bool {
+	switch e {
+	case Nothing():
+		return true
+	case Arrives(w):
+		return true
+	case Starts(more):
+		return true
+	case Ends(good, again):
+		return true
+	case Restarts():
+		return true
+	case Others(to):
+		return false
+	}
+}

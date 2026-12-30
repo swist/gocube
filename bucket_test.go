@@ -96,8 +96,8 @@ checked func (r *Reconciler) make(ctx context.Context, name string) error
 	preserves owns(&run)
 	requires ownerOf(name) != run.Key || allowed(run, Make())
 	ensures ownerOf(name) == run.Key || run == old(run)
-	ensures ownerOf(name) != run.Key || reached(old(run), run)
-	ensures ownerOf(name) != run.Key || did(run, Make(), err)
+	ensures ownerOf(name) != run.Key || kube.Reached(controller(), old(run), run)
+	ensures ownerOf(name) != run.Key || kube.Did(controller(), run, Make(), err)
 {
 	return r.Buckets.Create(ctx, name)
 }
@@ -112,15 +112,10 @@ func TestBucketMistakes(t *testing.T) {
 	editPackage(t, "bucket", []edit{
 		{"the finalizer may come off early", model, "return held || !c.Bucket && (c.Site.Deleting || !c.Site.Held)", "return true", "can't prove"},
 		{"the bucket may come first", model, "\tcase Make():\n\t\treturn c.Site.Held\n", "\tcase Make():\n\t\treturn true\n", "can't prove"},
-		{"a run can stop anywhere", model, "return again || c.Due || settled(c)", "return true", "can't prove"},
-		{"a good run can end anywhere", model, "return !good || settled(c)", "return true", "can't prove"},
-		{"requests come from anywhere", model, "return c.Running //", "return true //", "can't prove"},
-		{"any request will do", model, "return near(steps(c), steps(apply(c, w)), same(c, apply(c, w)))", "return true", "can't prove"},
-		{"a crash empties the queue", model, "Due: true, Running: false", "Due: false, Running: false", "can't prove"},
 		{"others may make a bucket", model, " && c.Bucket == to.Bucket\n", "\n", "can't prove"},
 		{"others may take the finalizer off", model, "return c.Site.Held == to.Site.Held && (", "return (", "can't prove"},
-		{"the cache may forget the finalizer", model, "|| s.DeletionTimestamp != nil || run.Now.Site.Held })", "|| true })", "can't prove"},
+		{"the cache may forget the finalizer", model, "|| s.DeletionTimestamp != nil || run.Now.State.Site.Held })", "|| true })", "can't prove"},
 		{"names don't say whose it is", model, "	ensures ownerOf(result) == key\n", "", "can't prove"},
-		{"Reconcile promises too much", "controller.cube", "kept(run.Now, Ends(run.Good,", "kept(run.Now, Ends(true,", "can't prove"},
+		{"Reconcile promises too much", "controller.cube", "kube.Kept(controller(), run.Now, kube.Ends(run.Good,", "kube.Kept(controller(), run.Now, kube.Ends(true,", "can't prove"},
 	})
 }

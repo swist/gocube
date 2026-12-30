@@ -171,7 +171,7 @@ func (p *parser) emit(name string, decls []*Decl, ck *Checker) []byte {
 	out.Write(p.src[:e.off(0)]) // comments above the package clause
 	at := 0                     // token
 	for _, d := range decls {
-		if strings.HasPrefix(d.Name, "struct{") {
+		if d.Std || strings.HasPrefix(d.Name, "struct{") {
 			continue // it's inside something else
 		}
 		if d.Kind != "data" && globals[d.Name].template() {
@@ -184,6 +184,11 @@ func (p *parser) emit(name string, decls []*Decl, ck *Checker) []byte {
 			fill := map[string]ref{}
 			for _, tp := range d.TParams {
 				fill[tp.Name] = ref{name: mark + tp.Name + mark}
+			}
+			for i := d.First; i < d.Last-1; i++ {
+				if con := p.toks[i+1]; p.toks[i].kind == token.CASE && p.cons[con.lit] != nil && strings.Contains(con.lit, ".") {
+					fail(con.pos, "%s is from another package, and for now only that one can take such a value apart in Go that runs. In a proof this works", con.lit)
+				}
 			}
 			e.site = e.fileOf(d.First)
 			out.WriteString(e.text(d.First, d.Last, fill))
@@ -532,6 +537,9 @@ func mangle(r ref) string {
 // of two different ones can look the same, so it may have to change the name.
 func (e *emitter) copy(name *string, g *Global, fill map[string]ref, free []string, at token.Pos) {
 	d := g.Decl
+	if d.Std {
+		fail(at, "%s is generic over something that is generic itself, so Go needs a copy of it, and for now that only works in its own package. In a proof it can be used", d.Name)
+	}
 	*name = strings.ReplaceAll(*name, mark, "")
 	key := d.Name
 	for i, tp := range d.TParams {

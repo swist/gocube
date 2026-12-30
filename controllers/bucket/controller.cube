@@ -5,6 +5,7 @@ import (
 	"context"
 
 	"github.com/swist/gocube/controllers/api"
+	"github.com/swist/gocube/controllers/kube"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -20,9 +21,9 @@ pure type Reconciler struct {
 checked func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error)
 	requires reads(r)
 	preserves owns(&run)
-	requires about(run, req.NamespacedName)
-	ensures kept(run.Now, Ends(run.Good, err != nil || result.RequeueAfter > 0))
-	ensures wakes(run.Now, Ends(run.Good, err != nil || result.RequeueAfter > 0))
+	requires run.Key == req.NamespacedName
+	ensures kube.Kept(controller(), run.Now, kube.Ends(run.Good, err != nil || result.RequeueAfter > 0))
+	ensures kube.Wakes(controller(), run.Now, kube.Ends(run.Good, err != nil || result.RequeueAfter > 0))
 {
 	var site api.Website
 	if err := r.Get(ctx, req.NamespacedName, &site); err != nil {

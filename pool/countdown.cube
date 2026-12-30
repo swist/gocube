@@ -1,7 +1,7 @@
 package pool
 
-// countdown.cube: the proof about time that all controllers share, see lesson 33. Each package that needs it
-// has a copy, because a package can't use the proofs of another one yet. Change them all together.
+// countdown.cube: the proof about time that all controllers share, see lesson 33. It's in controllers/kube and in
+// pool, because those are in two modules. Change both together.
 
 data Moment {
 	Start()
@@ -57,21 +57,21 @@ pure type Sometime[Yes func(t Moment) bool, from Moment] struct {
 
 pure func atMost(a, b int) bool { return a <= b }
 
-pure func isZero(n int) bool { return n == 0 }
+pure func IsZero(n int) bool { return n == 0 }
 
-// moves: it's at zero, or it has gone down since, or what it waits for happens now.
-pure func moves(was, now int, acted bool) bool { return was == 0 || now != was || acted }
+// Moves: it's at zero, or it has gone down since, or what it waits for happens now.
+pure func Moves(was, now int, acted bool) bool { return was == 0 || now != was || acted }
 
-// follows is the machine. n is where the countdown is, next is where it's one event later, and acted says
+// Follows is the machine. n is where the countdown is, next is where it's one event later, and acted says
 // whether this event was what it was waiting for.
-pure func follows(n int, acted bool, next int) bool {
+pure func Follows(n int, acted bool, next int) bool {
 	return 0 <= n && 0 <= next && next <= n && (n == 0 || !acted || next < n)
 }
 
 // Countdown: every event follows the machine, and whenever you look, what it waits for is still to come.
 pure type Countdown[Left func(t Moment) int, Acts func(t Moment) bool] struct {
-	Follows proof(t Moment) follows(Left(t), Acts(t), Left(Next(t))) == true
-	Fair    func(t Moment) Sometime[func(u Moment) bool { return moves(Left(t), Left(u), Acts(u)) }, t]
+	Follows proof(t Moment) Follows(Left(t), Acts(t), Left(Next(t))) == true
+	Fair    func(t Moment) Sometime[func(u Moment) bool { return Moves(Left(t), Left(u), Acts(u)) }, t]
 }
 
 proof OnlyDown[Left func(t Moment) int, Acts func(t Moment) bool](c Countdown[Left, Acts], from, wait Moment) atMost(Left(Later(wait, from)), Left(from)) == true {
@@ -130,24 +130,24 @@ pure func RoomFor(n int) Moment
 
 // LessRoom is one round: after an event that moves it, there's less to go.
 proof LessRoom(was, now, next, room int, enough atMost(was, oneMore(room)) == true, positive atMost(0, room) == true, down atMost(now, was) == true, acted bool,
-	moves moves(was, now, acted) == true, step follows(now, acted, next) == true) atMost(next, room) == true {
+	moves Moves(was, now, acted) == true, step Follows(now, acted, next) == true) atMost(next, room) == true {
 	return ByLogic(atMost(next, room), enough, positive, down, moves, step)
 }
 
 // Reaches is the induction. room is at least as long as the way that's left.
-proof Reaches[Left func(t Moment) int, Acts func(t Moment) bool](c Countdown[Left, Acts], room Moment) func(t Moment, enough atMost(Left(t), size(room)) == true) Settled[func(t Moment) any { return isZero(Left(t)) == true }] {
+proof Reaches[Left func(t Moment) int, Acts func(t Moment) bool](c Countdown[Left, Acts], room Moment) func(t Moment, enough atMost(Left(t), size(room)) == true) Settled[func(t Moment) any { return IsZero(Left(t)) == true }] {
 	switch room {
 	case Start():
-		return func(t Moment, enough atMost(Left(t), 0) == true) Settled[func(t Moment) any { return isZero(Left(t)) == true }] {
-			return Settled[func(t Moment) any { return isZero(Left(t)) == true }]{
+		return func(t Moment, enough atMost(Left(t), 0) == true) Settled[func(t Moment) any { return IsZero(Left(t)) == true }] {
+			return Settled[func(t Moment) any { return IsZero(Left(t)) == true }]{
 				From: t,
-				After: func(wait Moment) isZero(Left(Later(wait, t))) == true {
-					return ByLogic(isZero(Left(Later(wait, t))), enough, OnlyDown[Left, Acts](c, t, wait), c.Follows(Later(wait, t)))
+				After: func(wait Moment) IsZero(Left(Later(wait, t))) == true {
+					return ByLogic(IsZero(Left(Later(wait, t))), enough, OnlyDown[Left, Acts](c, t, wait), c.Follows(Later(wait, t)))
 				},
 			}
 		}
 	case Next(r):
-		return func(t Moment, enough atMost(Left(t), oneMore(size(r))) == true) Settled[func(t Moment) any { return isZero(Left(t)) == true }] {
+		return func(t Moment, enough atMost(Left(t), oneMore(size(r))) == true) Settled[func(t Moment) any { return IsZero(Left(t)) == true }] {
 			return Reaches[Left, Acts](c, r)(Next(Later(c.Fair(t).Wait, t)),
 				LessRoom(Left(t), Left(Later(c.Fair(t).Wait, t)), Left(Next(Later(c.Fair(t).Wait, t))), size(r), enough, SizeIsPositive(r),
 					OnlyDown[Left, Acts](c, t, c.Fair(t).Wait), Acts(Later(c.Fair(t).Wait, t)), c.Fair(t).Now, c.Follows(Later(c.Fair(t).Wait, t))))
@@ -157,14 +157,14 @@ proof Reaches[Left func(t Moment) int, Acts func(t Moment) bool](c Countdown[Lef
 
 // CountsDown: a countdown that somebody watches from some time on gets to zero, and stays there.
 proof CountsDown[Left func(t Moment) int, Acts func(t Moment) bool](from Moment,
-	c Countdown[func(t Moment) int { return Left(Later(t, from)) }, func(t Moment) bool { return Acts(Later(t, from)) }]) Settled[func(t Moment) any { return isZero(Left(t)) == true }] {
-	return Unshift[func(t Moment) any { return isZero(Left(t)) == true }](from,
+	c Countdown[func(t Moment) int { return Left(Later(t, from)) }, func(t Moment) bool { return Acts(Later(t, from)) }]) Settled[func(t Moment) any { return IsZero(Left(t)) == true }] {
+	return Unshift[func(t Moment) any { return IsZero(Left(t)) == true }](from,
 		Reaches[func(t Moment) int { return Left(Later(t, from)) }, func(t Moment) bool { return Acts(Later(t, from)) }](c, RoomFor(Left(from)))(Start(),
 			ByLogic(atMost(Left(from), size(RoomFor(Left(from)))))))
 }
 
 // SettledAlso: what holds at zero holds from then on.
-proof SettledAlso[Left func(t Moment) int, Ok func(t Moment) bool](zero func(t Moment, none isZero(Left(t)) == true) Ok(t) == true, s Settled[func(t Moment) any { return isZero(Left(t)) == true }]) Settled[func(t Moment) any { return Ok(t) == true }] {
+proof SettledAlso[Left func(t Moment) int, Ok func(t Moment) bool](zero func(t Moment, none IsZero(Left(t)) == true) Ok(t) == true, s Settled[func(t Moment) any { return IsZero(Left(t)) == true }]) Settled[func(t Moment) any { return Ok(t) == true }] {
 	return Settled[func(t Moment) any { return Ok(t) == true }]{
 		From:  s.From,
 		After: func(wait Moment) Ok(Later(wait, s.From)) == true { return zero(Later(wait, s.From), s.After(wait)) },
@@ -202,16 +202,16 @@ proof Always[S, E any, effect func(s S, e E) S, H History[S, E, effect], P func(
 // an event is what it waits for, and done is the claim.
 proof GetsToZero[S, E any, effect func(s S, e E) S, H History[S, E, effect], distance func(s S) int, helps func(s S, e E) bool, done func(s S) bool](
 	from Moment,
-	zero func(s S, none isZero(distance(s)) == true) done(s) == true,
-	step func(t Moment) follows(distance(H.At(Later(t, from))), helps(H.At(Later(t, from)), H.What(Later(t, from))), distance(effect(H.At(Later(t, from)), H.What(Later(t, from))))) == true,
-	fair func(t Moment) Sometime[func(u Moment) bool { return moves(distance(H.At(Later(t, from))), distance(H.At(Later(u, from))), helps(H.At(Later(u, from)), H.What(Later(u, from)))) }, t],
+	zero func(s S, none IsZero(distance(s)) == true) done(s) == true,
+	step func(t Moment) Follows(distance(H.At(Later(t, from))), helps(H.At(Later(t, from)), H.What(Later(t, from))), distance(effect(H.At(Later(t, from)), H.What(Later(t, from))))) == true,
+	fair func(t Moment) Sometime[func(u Moment) bool { return Moves(distance(H.At(Later(t, from))), distance(H.At(Later(u, from))), helps(H.At(Later(u, from)), H.What(Later(u, from)))) }, t],
 ) Settled[func(t Moment) any { return done(H.At(t)) == true }] {
 	return SettledAlso[func(t Moment) int { return distance(H.At(t)) }, func(t Moment) bool { return done(H.At(t)) }](
-		func(t Moment, none isZero(distance(H.At(t))) == true) done(H.At(t)) == true { return zero(H.At(t), none) },
+		func(t Moment, none IsZero(distance(H.At(t))) == true) done(H.At(t)) == true { return zero(H.At(t), none) },
 		CountsDown[func(t Moment) int { return distance(H.At(t)) }, func(t Moment) bool { return helps(H.At(t), H.What(t)) }](from,
 			Countdown[func(t Moment) int { return distance(H.At(Later(t, from))) }, func(t Moment) bool { return helps(H.At(Later(t, from)), H.What(Later(t, from))) }]{
-				Follows: func(t Moment) follows(distance(H.At(Later(t, from))), helps(H.At(Later(t, from)), H.What(Later(t, from))), distance(H.At(Next(Later(t, from))))) == true {
-					return Follow[S, E, effect, H, func(s S) bool { return follows(distance(H.At(Later(t, from))), helps(H.At(Later(t, from)), H.What(Later(t, from))), distance(s)) }](Later(t, from), step(t))
+				Follows: func(t Moment) Follows(distance(H.At(Later(t, from))), helps(H.At(Later(t, from)), H.What(Later(t, from))), distance(H.At(Next(Later(t, from))))) == true {
+					return Follow[S, E, effect, H, func(s S) bool { return Follows(distance(H.At(Later(t, from))), helps(H.At(Later(t, from)), H.What(Later(t, from))), distance(s)) }](Later(t, from), step(t))
 				},
 				Fair: fair,
 			}))

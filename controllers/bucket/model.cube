@@ -9,6 +9,7 @@ import (
 	"context"
 
 	"github.com/swist/gocube/controllers/api"
+	"github.com/swist/gocube/controllers/kube"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -19,14 +20,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
-// Only contracts use these, and Go wants every import to be used.
-var _ = apierrors.IsNotFound
-var _ = reconcile.TerminalError
-var _ = builder.ControllerManagedBy
-var _ = controllerutil.AddFinalizer
-var _ predicate.Predicate
-var _ metav1.ObjectMeta
-
 // ---- The world
 
 pure type Site struct {
@@ -36,18 +29,14 @@ pure type Site struct {
 	Version  string
 }
 
-pure type World struct {
+pure type State struct {
 	Site   Site
 	Bucket bool // whether there's a bucket
-
-	// The queue of the controller. Due also counts a change that the watch hasn't told it about yet.
-	Due     bool // whether another run will start
-	Running bool // whether one is going on. There's never more than one for the same Website
 }
 
 // settled is what the controller is for: a Website has a bucket, and if somebody deletes the Website,
 // then the finalizer comes off. Read this and safe first.
-pure func settled(c World) bool {
+pure func settled(c State) bool {
 	if !c.Site.There {
 		return true
 	}
@@ -58,7 +47,7 @@ pure func settled(c World) bool {
 }
 
 // safe says that no bucket is left behind: if there's one, then the finalizer is on.
-pure func safe(c World) bool { return c.Site.Held || !c.Bucket }
+pure func safe(c State) bool { return c.Site.Held || !c.Bucket }
 
 data Write {
 	Update(held bool, seen, version string, last bool) // to the Website. last: no other finalizer is on it
@@ -67,7 +56,7 @@ data Write {
 }
 
 // takes says whether a request does what it asks for.
-pure func takes(c World, w Write) bool {
+pure func takes(c State, w Write) bool {
 	switch w {
 	case Update(held, seen, version, last):
 		return c.Site.There && (seen == "" || seen == c.Site.Version) && (c.Site.Held || !held || !c.Site.Deleting)
@@ -78,89 +67,31 @@ pure func takes(c World, w Write) bool {
 	}
 }
 
-// apply is what happens if a request arrives.
-pure func apply(c World, w Write) World {
-	if takes(c, w) {
-		return changed(c, w)
-	}
-	return c
-}
-
-// The controller hears of a change to the Website, and never of one to the bucket.
-pure func changed(c World, w Write) World {
+pure func changed(c State, w Write) State {
 	switch w {
 	case Update(held, seen, version, last):
-		return World{Site: Site{There: held || !c.Site.Deleting || !last, Deleting: c.Site.Deleting, Held: held, Version: version}, Bucket: c.Bucket, Due: c.Due || version != c.Site.Version || held != c.Site.Held, Running: c.Running}
+		return State{Site: Site{There: held || !c.Site.Deleting || !last, Deleting: c.Site.Deleting, Held: held, Version: version}, Bucket: c.Bucket}
 	case Make():
-		return World{Site: c.Site, Bucket: true, Due: c.Due, Running: c.Running}
+		return State{Site: c.Site, Bucket: true}
 	case Remove():
-		return World{Site: c.Site, Bucket: false, Due: c.Due, Running: c.Running}
-	}
-}
-
-// ---- What can happen
-
-data Event {
-	Nothing()              // also a request that failed
-	Arrives(w Write)       // a request of the controller
-	Starts(more bool)      // a run starts. Something else may still be in the queue
-	Ends(good, again bool) // a run ends. It was a good one if nothing failed and it read what there was
-	Restarts()             // the program crashes and starts again, and then it looks at every Website
-	Others(to World)       // somebody else changes something
-}
-
-pure func after(c World, e Event) World {
-	switch e {
-	case Nothing():
-		return c
-	case Arrives(w):
-		return apply(c, w)
-	case Starts(more):
-		return World{Site: c.Site, Bucket: c.Bucket, Due: more, Running: true}
-	case Ends(good, again):
-		return World{Site: c.Site, Bucket: c.Bucket, Due: c.Due || again, Running: false}
-	case Restarts():
-		return World{Site: c.Site, Bucket: c.Bucket, Due: true, Running: false}
-	case Others(to):
-		return others(c, to)
+		return State{Site: c.Site, Bucket: false}
 	}
 }
 
 // may is what somebody else can do. They can make, change and delete the Website. We assume that they
 // don't touch our finalizer, and that nobody else touches the bucket.
-pure func may(c, to World) bool {
+pure func may(c, to State) bool {
 	return c.Site.Held == to.Site.Held && (!c.Site.Held || to.Site.There && (!c.Site.Deleting || to.Site.Deleting)) && c.Bucket == to.Bucket
 }
 
-pure func others(c, to World) World {
-	if may(c, to) {
-		return World{Site: to.Site, Bucket: to.Bucket, Due: true, Running: c.Running}
-	}
-	return c
-}
+// The controller hears of a change to the Website, and never of one to the bucket.
+pure func heard(from, to State) bool { return from.Site != to.Site }
 
 // ---- What the controller has to do
 
-// guards: no request leaves a bucket behind, whatever goes wrong. So the finalizer is on before there's
+// fine: no request leaves a bucket behind, whatever goes wrong. So the finalizer is on before there's
 // a bucket, and the bucket is gone before the finalizer comes off.
-pure func guards(c World, e Event) bool {
-	switch e {
-	case Nothing():
-		return true
-	case Arrives(w):
-		return guarded(c, w)
-	case Starts(more):
-		return true
-	case Ends(good, again):
-		return true
-	case Restarts():
-		return true
-	case Others(to):
-		return true
-	}
-}
-
-pure func guarded(c World, w Write) bool {
+pure func fine(c State, w Write) bool {
 	switch w {
 	case Update(held, seen, version, last):
 		return held || !c.Bucket && (c.Site.Deleting || !c.Site.Held)
@@ -172,7 +103,7 @@ pure func guarded(c World, w Write) bool {
 }
 
 // steps is how far there is to go. Each one is a request.
-pure func steps(c World) int {
+pure func steps(c State) int {
 	if settled(c) {
 		return 0
 	}
@@ -182,127 +113,52 @@ pure func steps(c World) int {
 	return 1
 }
 
-// kept: get there, and break nothing.
-pure func kept(c World, e Event) bool {
-	switch e {
-	case Nothing():
-		return true
-	case Arrives(w):
-		return near(steps(c), steps(apply(c, w)), same(c, apply(c, w))) // it brings it closer, or changes nothing
-	case Starts(more):
-		return true
-	case Ends(good, again):
-		return !good || settled(c)
-	case Restarts():
-		return true
-	case Others(to):
-		return true
+// controller is all this for kube.GetsThere, with the two proofs that it asks for.
+proof controller() kube.Model[State, Write] {
+	return kube.Model[State, Write]{
+		Takes: takes, Changed: changed, May: may, Heard: heard, Settled: settled, Steps: steps,
+		Counts: func(s State) kube.StepsFit(settled(s), steps(s)) == true { return ByLogic(kube.StepsFit(settled(s), steps(s))) },
+		Quiet: func(from, to State) kube.StaysSettled(settled(from), may(from, to), heard(from, to), settled(to)) == true {
+			return ByLogic(kube.StaysSettled(settled(from), may(from, to), heard(from, to), settled(to)))
+		},
 	}
 }
 
-// wakes: the controller only stops if it's done, or if it will be called again.
-pure func wakes(c World, e Event) bool {
-	switch e {
-	case Nothing():
-		return true
-	case Arrives(w):
-		return c.Running // no request comes from anywhere else
-	case Starts(more):
-		return true
-	case Ends(good, again):
-		return again || c.Due || settled(c)
-	case Restarts():
-		return true
-	case Others(to):
-		return true
+// guard is safe and fine for kube.AlwaysSafe.
+proof guard() kube.Guard[State, Write, controller()] {
+	return kube.Guard[State, Write, controller()]{
+		Safe: safe, Fine: fine,
+		Request: func(s State, w Write) kube.StaysSafe(safe(s), fine(s, w), takes(s, w), safe(changed(s, w))) == true {
+			switch w {
+			case Update(held, seen, version, last):
+				return ByLogic(kube.StaysSafe(safe(s), fine(s, Update(held, seen, version, last)), takes(s, Update(held, seen, version, last)), safe(changed(s, Update(held, seen, version, last)))))
+			case Make():
+				return ByLogic(kube.StaysSafe(safe(s), fine(s, Make()), takes(s, Make()), safe(changed(s, Make()))))
+			case Remove():
+				return ByLogic(kube.StaysSafe(safe(s), fine(s, Remove()), takes(s, Remove()), safe(changed(s, Remove()))))
+			}
+		},
+		Others: func(from, to State) kube.StaysSafe(safe(from), may(from, to), true, safe(to)) == true {
+			return ByLogic(kube.StaysSafe(safe(from), may(from, to), true, safe(to)))
+		},
+		Later: func(from, to State, w Write) kube.StaysSafe(fine(from, w), may(from, to), true, fine(to, w)) == true {
+			switch w {
+			case Update(held, seen, version, last):
+				return ByLogic(kube.StaysSafe(fine(from, Update(held, seen, version, last)), may(from, to), true, fine(to, Update(held, seen, version, last))))
+			case Make():
+				return ByLogic(kube.StaysSafe(fine(from, Make()), may(from, to), true, fine(to, Make())))
+			case Remove():
+				return ByLogic(kube.StaysSafe(fine(from, Remove()), may(from, to), true, fine(to, Remove())))
+			}
+		},
 	}
 }
 
-// isStart: a run starts.
-pure func isStart(e Event) bool {
-	switch e {
-	case Nothing():
-		return false
-	case Arrives(w):
-		return false
-	case Starts(more):
-		return true
-	case Ends(good, again):
-		return false
-	case Restarts():
-		return false
-	case Others(to):
-		return false
-	}
-}
-
-// isStop: a run is over, one way or another.
-pure func isStop(e Event) bool {
-	switch e {
-	case Nothing():
-		return false
-	case Arrives(w):
-		return false
-	case Starts(more):
-		return false
-	case Ends(good, again):
-		return true
-	case Restarts():
-		return true
-	case Others(to):
-		return false
-	}
-}
-
-pure func isGood(e Event) bool {
-	switch e {
-	case Nothing():
-		return false
-	case Arrives(w):
-		return false
-	case Starts(more):
-		return false
-	case Ends(good, again):
-		return good
-	case Restarts():
-		return false
-	case Others(to):
-		return false
-	}
-}
-
-pure func isCalm(e Event) bool {
-	switch e {
-	case Nothing():
-		return true
-	case Arrives(w):
-		return true
-	case Starts(more):
-		return true
-	case Ends(good, again):
-		return true
-	case Restarts():
-		return true
-	case Others(to):
-		return false
-	}
-}
-
+// allowed is what each request has to keep.
+proof allowed(r kube.Run[State, types.NamespacedName], w Write) bool { return fine(r.Now.State, w) && kube.Allowed(controller(), r, w) }
 // ---- One run
 
-// Run is what one call of Reconcile has to do with. No code can see it.
-pure type Run struct {
-	Now    World
-	Before World                // right before the last request arrived
-	Key    types.NamespacedName // the Website that this is about
-	Calm   bool                 // nobody else changes anything
-	Good   bool                 // also nothing fails, and it reads what there is
-}
-
-proof var run Run
-
-// about says that a call is for our Website.
-pure func about(r Run, key types.NamespacedName) bool { return r.Key == key }
+proof var run kube.Run[State, types.NamespacedName]
 
 const finalizer = "example.com/bucket"
 
@@ -314,15 +170,8 @@ proof viewSite(s api.Website) Site {
 }
 
 // Nobody knows these before the server answers.
-trusted proof newVersion(c World) string
-trusted proof isLast(c World) bool
-
-pure func sameRun(a, b Run) bool { return a.Key == b.Key && a.Calm == b.Calm && a.Good == b.Good }
-
-pure func same(a, b World) bool { return a.Site == b.Site && a.Bucket == b.Bucket }
-
-// goesOn is what may have happened from one call to the next.
-pure func goesOn(from, to World) bool { return may(from, to) && (to.Due || !from.Due && same(from, to)) }
+trusted proof newVersion(c State) string
+trusted proof isLast(c State) bool
 
 trusted type client.Reader interface {
 	// It reads from a cache, which may be behind. It's never behind on what this controller read before,
@@ -330,40 +179,17 @@ trusted type client.Reader interface {
 	Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error
 		requires obj != nil
 		preserves owns(obj) && owns(&run)
-		ensures sameRun(run, old(run)) && goesOn(old(run.Now), run.Now) && safe(run.Now)
-		ensures !run.Calm || same(old(run.Now), run.Now)
-		ensures !run.Good || run.Calm
+		ensures kube.GoneOn(controller(), old(run), run) && safe(run.Now.State)
 		ensures whenIs(obj, func(s *api.Website) bool { return err != nil || s.Name == key.Name && s.Namespace == key.Namespace && s.ResourceVersion != "" })
-		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return err != nil || run.Now.Due || viewSite(*s) == run.Now.Site })
-		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return err != nil || s.ResourceVersion != run.Now.Site.Version || viewSite(*s) == run.Now.Site }) // a version is never used twice
-		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return err != nil || !has(s.Finalizers, finalizer) || s.DeletionTimestamp != nil || run.Now.Site.Held })
-		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return err != nil || s.DeletionTimestamp == nil || run.Now.Site.Deleting || !run.Now.Site.Held })
-		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return err != nil || !run.Calm || (s.DeletionTimestamp != nil) == run.Now.Site.Deleting })
-		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return !apierrors.IsNotFound(err) || run.Now.Due || !run.Now.Site.There })
-		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return !run.Good || err == nil && viewSite(*s) == run.Now.Site || apierrors.IsNotFound(err) && !run.Now.Site.There })
+		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return err != nil || run.Now.Due || viewSite(*s) == run.Now.State.Site })
+		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return err != nil || s.ResourceVersion != run.Now.State.Site.Version || viewSite(*s) == run.Now.State.Site }) // a version is never used twice
+		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return err != nil || !has(s.Finalizers, finalizer) || s.DeletionTimestamp != nil || run.Now.State.Site.Held })
+		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return err != nil || s.DeletionTimestamp == nil || run.Now.State.Site.Deleting || !run.Now.State.Site.Held })
+		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return err != nil || !run.Calm || (s.DeletionTimestamp != nil) == run.Now.State.Site.Deleting })
+		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return !apierrors.IsNotFound(err) || run.Now.Due || !run.Now.State.Site.There })
+		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return !run.Good || err == nil && viewSite(*s) == run.Now.State.Site || apierrors.IsNotFound(err) && !run.Now.State.Site.There })
 	...
 }
-
-// allowed is what each request has to keep.
-pure func allowed(r Run, w Write) bool { return guards(r.Now, Arrives(w)) && (!r.Calm || kept(r.Now, Arrives(w))) }
-
-// reached says when a request arrived: others may have been faster.
-pure func reached(was, now Run) bool {
-	return sameRun(was, now) && goesOn(was.Now, now.Before) && (!now.Calm || same(was.Now, now.Before))
-}
-
-// did says what a request did. An error can also mean that only the answer got lost.
-pure func did(now Run, w Write, err error) bool {
-	if !takes(now.Before, w) {
-		return err != nil && became(now.Now, now.Before)
-	}
-	if err == nil {
-		return became(now.Now, changed(now.Before, w))
-	}
-	return !now.Good && (became(now.Now, now.Before) || became(now.Now, changed(now.Before, w)))
-}
-
-pure func became(now, c World) bool { return same(now, c) && now.Due == c.Due }
 
 // A request that isn't in this model says requires false, so no code here may send it.
 trusted type client.Writer interface {
@@ -373,12 +199,12 @@ trusted type client.Writer interface {
 		requires obj != nil
 		preserves owns(obj) && owns(&run)
 		requires whenIs(obj, func(s *api.Website) bool {
-			return !isIt(*s, run.Key) || allowed(run, Update(has(s.Finalizers, finalizer), s.ResourceVersion, newVersion(run.Now), isLast(run.Now)))
+			return !isIt(*s, run.Key) || allowed(run, Update(has(s.Finalizers, finalizer), s.ResourceVersion, newVersion(run.Now.State), isLast(run.Now.State)))
 		})
-		ensures whenIs(obj, func(s *api.Website) bool { return isIt(*s, run.Key) && reached(old(run), run) || !isIt(*s, run.Key) && run == old(run) })
+		ensures whenIs(obj, func(s *api.Website) bool { return isIt(*s, run.Key) && kube.Reached(controller(), old(run), run) || !isIt(*s, run.Key) && run == old(run) })
 		ensures whenIs(obj, func(s *api.Website) bool { return s.Name == old(s.Name) && s.Namespace == old(s.Namespace) })
 		ensures whenIs(obj, func(s *api.Website) bool {
-			return !isIt(*s, run.Key) || did(run, Update(old(has(s.Finalizers, finalizer)), old(s.ResourceVersion), newVersion(run.Before), isLast(run.Before)), err)
+			return !isIt(*s, run.Key) || kube.Did(controller(), run, Update(old(has(s.Finalizers, finalizer)), old(s.ResourceVersion), newVersion(run.Before.State), isLast(run.Before.State)), err)
 		})
 	Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error
 		requires false
@@ -431,15 +257,15 @@ pure type Buckets interface {
 		preserves owns(&run)
 		requires ownerOf(name) != run.Key || allowed(run, Make())
 		ensures ownerOf(name) == run.Key || run == old(run)
-		ensures ownerOf(name) != run.Key || reached(old(run), run)
-		ensures ownerOf(name) != run.Key || did(run, Make(), err)
+		ensures ownerOf(name) != run.Key || kube.Reached(controller(), old(run), run)
+		ensures ownerOf(name) != run.Key || kube.Did(controller(), run, Make(), err)
 	Delete(ctx context.Context, name string) error // it's fine if it isn't there
 		requires reads(self)
 		preserves owns(&run)
 		requires ownerOf(name) != run.Key || allowed(run, Remove())
 		ensures ownerOf(name) == run.Key || run == old(run)
-		ensures ownerOf(name) != run.Key || reached(old(run), run)
-		ensures ownerOf(name) != run.Key || did(run, Remove(), err)
+		ensures ownerOf(name) != run.Key || kube.Reached(controller(), old(run), run)
+		ensures ownerOf(name) != run.Key || kube.Did(controller(), run, Remove(), err)
 }
 
 // ---- What the manager listens to
@@ -460,9 +286,9 @@ trusted func (b *builder.Builder) WithEventFilter(p predicate.Predicate) *builde
 trusted type reconcile.Reconciler interface {
 	Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error)
 		preserves owns(&run)
-		requires about(run, req.NamespacedName)
-		ensures kept(run.Now, Ends(run.Good, err != nil || result.RequeueAfter > 0))
-		ensures wakes(run.Now, Ends(run.Good, err != nil || result.RequeueAfter > 0))
+		requires run.Key == req.NamespacedName
+		ensures kube.Kept(controller(), run.Now, kube.Ends(run.Good, err != nil || result.RequeueAfter > 0))
+		ensures kube.Wakes(controller(), run.Now, kube.Ends(run.Good, err != nil || result.RequeueAfter > 0))
 }
 trusted func (b *builder.Builder) Complete(r reconcile.Reconciler) error
 	requires r != nil

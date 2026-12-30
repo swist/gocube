@@ -9,6 +9,7 @@ import (
 	"context"
 
 	"github.com/swist/gocube/controllers/api"
+	                                          
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -29,9 +30,9 @@ import (
         func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
                   
                      
-                                        
-                                                                             
-                                                                              
+                                            
+                                                                                                     
+                                                                                                      
  
 	var site api.Website
 	if err := r.Get(ctx, req.NamespacedName, &site); err != nil {
