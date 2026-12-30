@@ -1,0 +1,149 @@
+package bucket
+
+// time.cube: from single events to "from some time on, it's settled". GetsThere at the end is the claim.
+// What is the same for every controller is in countdown.cube. See lessons 30 and 33.
+
+// goingOn: the controller is done, or it's at work, or it will be. This holds at every time.
+pure func goingOn(c World) bool { return c.Due || c.Running || settled(c) }
+
+// A request comes from a run, and that's still going on afterwards.
+proof RequestGoesOn(c World, w Write, running c.Running == true) goingOn(apply(c, w)) == true {
+	switch w {
+	case Update(held, seen, version, last):
+		return ByLogic(goingOn(apply(c, Update(held, seen, version, last))), running)
+	case Make():
+		return ByLogic(goingOn(apply(c, Make())), running)
+	case Remove():
+		return ByLogic(goingOn(apply(c, Remove())), running)
+	}
+}
+
+// Nobody has to be calm here.
+proof GoesOn(c World, e Event, wakes wakes(c, e) == true, on goingOn(c) == true) goingOn(after(c, e)) == true {
+	switch e {
+	case Nothing():
+		return ByLogic(goingOn(c), wakes, on)
+	case Arrives(w):
+		return RequestGoesOn(c, w, ByLogic(c.Running, wakes))
+	case Starts(more):
+		return ByLogic(goingOn(after(c, Starts(more))), wakes, on)
+	case Ends(good, again):
+		return ByLogic(goingOn(after(c, Ends(good, again))), wakes, on)
+	case Restarts():
+		return ByLogic(goingOn(after(c, Restarts())), wakes, on)
+	case Others(to):
+		return ByLogic(goingOn(after(c, Others(to))), wakes, on)
+	}
+}
+
+proof StaysSafe(c World, e Event, guard guards(c, e) == true, now safe(c) == true) safe(after(c, e)) == true {
+	switch e {
+	case Nothing():
+		return ByLogic(safe(after(c, Nothing())), guard, now)
+	case Arrives(w):
+		switch w {
+		case Update(held, seen, version, last):
+			return ByLogic(safe(after(c, Arrives(Update(held, seen, version, last)))), guard, now)
+		case Make():
+			return ByLogic(safe(after(c, Arrives(Make()))), guard, now)
+		case Remove():
+			return ByLogic(safe(after(c, Arrives(Remove()))), guard, now)
+		}
+	case Starts(more):
+		return ByLogic(safe(after(c, Starts(more))), guard, now)
+	case Ends(good, again):
+		return ByLogic(safe(after(c, Ends(good, again))), guard, now)
+	case Restarts():
+		return ByLogic(safe(after(c, Restarts())), guard, now)
+	case Others(to):
+		return ByLogic(safe(after(c, Others(to))), guard, now)
+	}
+}
+
+// StillAllowed: the contracts ask before a request is sent, and others may be faster. That changes nothing.
+proof StillAllowed(c, to World, w Write, may may(c, to) == true, allowed guards(c, Arrives(w)) == true) guards(others(c, to), Arrives(w)) == true {
+	switch w {
+	case Update(held, seen, version, last):
+		return ByLogic(guards(others(c, to), Arrives(Update(held, seen, version, last))), may, allowed)
+	case Make():
+		return ByLogic(guards(others(c, to), Arrives(Make())), may, allowed)
+	case Remove():
+		return ByLogic(guards(others(c, to), Arrives(Remove())), may, allowed)
+	}
+}
+
+// AlwaysSafe: no bucket is ever left behind. Nobody has to be calm for this, and no run has to be good.
+//
+// Lean:  ∀ t, safe (at t)
+proof AlwaysSafe[H History[World, Event, after]](
+	starts safe(H.At(Start())) == true,
+	guard func(t Moment) guards(H.At(t), H.What(t)) == true,
+	t Moment) safe(H.At(t)) == true {
+	return Always[World, Event, after, H, safe](starts,
+		func(t Moment, now safe(H.At(t)) == true) safe(after(H.At(t), H.What(t))) == true { return StaysSafe(H.At(t), H.What(t), guard(t), now) }, t)
+}
+
+// steps is how far there is to go. One good run is enough here.
+pure func steps(c World) int {
+	if settled(c) {
+		return 0
+	}
+	return 1
+}
+
+// comes: a good run ends right now, or there's nothing left to do.
+pure func comes(c World, e Event) bool { return isGood(e) || !c.Due && !c.Running }
+
+proof CountsOn(c World, e Event, does kept(c, e) == true, calm isCalm(e) == true, on goingOn(c) == true) follows(steps(c), comes(c, e), steps(after(c, e))) == true {
+	switch e {
+	case Nothing():
+		return ByLogic(follows(steps(c), comes(c, Nothing()), steps(after(c, Nothing()))), does, on)
+	case Arrives(w):
+		return ByLogic(follows(steps(c), comes(c, Arrives(w)), steps(after(c, Arrives(w)))), does, on)
+	case Starts(more):
+		return ByLogic(follows(steps(c), comes(c, Starts(more)), steps(after(c, Starts(more)))), does, on)
+	case Ends(good, again):
+		return ByLogic(follows(steps(c), comes(c, Ends(good, again)), steps(after(c, Ends(good, again)))), does, on)
+	case Restarts():
+		return ByLogic(follows(steps(c), comes(c, Restarts()), steps(after(c, Restarts()))), does, on)
+	case Others(to):
+		return ByLogic(follows(steps(c), comes(c, Others(to)), steps(after(c, Others(to)))), calm)
+	}
+}
+
+// Comes: some time after t, a good run ends, or the controller has nothing left to do.
+//
+// Lean:  ∃ wait, comes (at (t + wait)) (what (t + wait))
+pure type Comes[H History[World, Event, after], t Moment] struct {
+	Wait Moment
+	Now  comes(H.At(Later(Wait, t)), H.What(Later(Wait, t))) == true
+}
+
+// GetsThere: from some time on, the cluster matches, and it stays like that.
+//
+//   - starts: when the program starts, it looks at every Website. That's assumed.
+//   - calm: the others have stopped, and the caches have seen what they did. That's assumed.
+//   - fair: what's in the queue gets its run, and whenever you look, there's still a good one to come. That's assumed too.
+//   - wakes and does: the controller keeps its contract. That's what gocube proves about the code.
+proof GetsThere[H History[World, Event, after]](from Moment,
+	starts goingOn(H.At(Start())) == true,
+	wakes func(t Moment) wakes(H.At(t), H.What(t)) == true,
+	calm func(t Moment) isCalm(H.What(Later(t, from))) == true,
+	does func(t Moment) kept(H.At(Later(t, from)), H.What(Later(t, from))) == true,
+	fair func(t Moment) Comes[Since[World, Event, after](H, from), t],
+) Settled[func(t Moment) any { return settled(H.At(t)) == true }] {
+	return GetsToZero[World, Event, after, H, steps, comes, settled](from,
+		func(c World, none isZero(steps(c)) == true) settled(c) == true { return ByLogic(settled(c), none) },
+		func(t Moment) follows(steps(H.At(Later(t, from))), comes(H.At(Later(t, from)), H.What(Later(t, from))), steps(after(H.At(Later(t, from)), H.What(Later(t, from))))) == true {
+			return CountsOn(H.At(Later(t, from)), H.What(Later(t, from)), does(t), calm(t),
+				Always[World, Event, after, H, goingOn](starts, func(u Moment, on goingOn(H.At(u)) == true) goingOn(after(H.At(u), H.What(u))) == true {
+					return GoesOn(H.At(u), H.What(u), wakes(u), on)
+				}, Later(t, from)))
+		},
+		func(t Moment) Sometime[func(u Moment) bool { return moves(steps(H.At(Later(t, from))), steps(H.At(Later(u, from))), comes(H.At(Later(u, from)), H.What(Later(u, from)))) }, t] {
+			return Sometime[func(u Moment) bool { return moves(steps(H.At(Later(t, from))), steps(H.At(Later(u, from))), comes(H.At(Later(u, from)), H.What(Later(u, from)))) }, t]{
+				Wait: fair(t).Wait,
+				Now:  ByLogic(moves(steps(H.At(Later(t, from))), steps(H.At(Later(Later(fair(t).Wait, t), from))), comes(H.At(Later(Later(fair(t).Wait, t), from)), H.What(Later(Later(fair(t).Wait, t), from)))), fair(t).Now),
+			}
+		})
+}

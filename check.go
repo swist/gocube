@@ -94,26 +94,26 @@ type Checker struct {
 
 	// For interfaces, see interfaces.go.
 	Ifaces    map[string]*Iface
-	Roomy     map[string]bool       // channels that surely have room for all, see classicgo.go
-	Promised  map[*FuncLit]*FuncLit // see keepsOf
-	Methods   map[Stmt][]Stmt       // what goes before a statement with x.M in it
-	Lists     [][][]given           // see newList
-	Embeds    bool                  // some struct has an embedded field
-	InIfaces  []Value               // the types of what is in some interface
-	AskedFor  []Value               // the interfaces that one is asked for, as in x.(Stringer)
-	AskedAt   map[string]token.Pos  // and where
-	Fulfilled map[string]bool       // which types keep the contracts of which interfaces
-	Printed   token.Pos             // where an interface is printed
-	Compares  token.Pos             // where two interfaces are compared
-	Vars      map[string]bool       // the variables that never change, see vars.go
-	Frozen    []cell                // and what they point to
-	Ghosts    []string              // those of them that only exist in proofs, see ghosts.go
-	Hides     map[string]hiding     // the methods that an interface doesn't say use one of them
-	Quiet     map[string]token.Pos  // where such a method may be called, by its short name
-	Through   bool                  // this is in throughIface
-	Changing  []global              // the variables that do change, see globals.go
-	Everybody []share               // and those that everybody may lock
-	Decls     []*Decl               // all of them
+	Roomy     map[string]bool      // channels that surely have room for all, see classicgo.go
+	Promised  map[*FuncLit][]Expr  // see keepsOf
+	Methods   map[Stmt][]Stmt      // what goes before a statement with x.M in it
+	Lists     [][][]given          // see newList
+	Embeds    bool                 // some struct has an embedded field
+	InIfaces  []Value              // the types of what is in some interface
+	AskedFor  []Value              // the interfaces that one is asked for, as in x.(Stringer)
+	AskedAt   map[string]token.Pos // and where
+	Fulfilled map[string]bool      // which types keep the contracts of which interfaces
+	Printed   token.Pos            // where an interface is printed
+	Compares  token.Pos            // where two interfaces are compared
+	Vars      map[string]bool      // the variables that never change, see vars.go
+	Frozen    []cell               // and what they point to
+	Ghosts    []string             // those of them that only exist in proofs, see ghosts.go
+	Hides     map[string]hiding    // the methods that an interface doesn't say use one of them
+	Quiet     map[string]token.Pos // where such a method may be called, by its short name
+	Through   bool                 // this is in throughIface
+	Changing  []global             // the variables that do change, see globals.go
+	Everybody []share              // and those that everybody may lock
+	Decls     []*Decl              // all of them
 }
 
 type Ctx struct {
@@ -144,6 +144,8 @@ type Ctx struct {
 	Iota            int64           // which one it is in its group
 	Assigned        map[string]bool // variables that change somewhere: false if only a field does
 	Literal         int             // where the innermost func literal's Locals begin
+	Erased          bool            // in the body of a trusted func, which may look at what only proofs see
+	Inlined         int             // how many trusted funcs with a body this is in
 
 	Memory // see owns.go
 }
@@ -551,7 +553,7 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 			if g.checked() {
 				c.misplaced(e)
 			}
-			if g.Proof && c.Pure && !c.Spec {
+			if g.Proof && c.Pure && !c.Spec && !c.Erased {
 				fail(e.At, "%s is a proof, and proofs are erased, so a pure func can't use it", e.Name)
 			}
 			if c.Pure && g.Con != nil && g.Con.Dims > 0 {
@@ -718,9 +720,6 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 		}
 		if t, ty := c.old(e); t != nil {
 			return t, ty
-		}
-		if t := c.controlledBy(e); t != nil {
-			return t, vBool
 		}
 		if id, ok := e.Fn.(*Ident); ok && id.Name == "fmt.Sprintf" && c.Globals[id.Name] != nil && len(e.Args) > 0 {
 			var args []argument

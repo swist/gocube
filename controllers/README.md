@@ -4,6 +4,8 @@ Each program in [`patterns`](patterns) is one thing that controllers do, written
 
 [`website`](website) is a controller that is checked against a model of Kubernetes in a `.cube` file, instead of with `settles` ([lesson 30](../LESSON-30.md)). [`tenant`](tenant) does the same for one with a finalizer ([lesson 32](../LESSON-32.md)).
 
+Their proofs about time share one part, `countdown.cube` ([lesson 33](../LESSON-33.md)).
+
 This is a module of its own, so that gocube itself needs nothing from Kubernetes.
 
 ```sh

@@ -301,6 +301,7 @@ trusted type client.Reader interface {
 		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return !apierrors.IsNotFound(err) || missed(run) || !run.Now.Site.Wanted })
 		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return !run.Good || err == nil || !run.Now.Site.Wanted })
 		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return err != nil || isIt(*d, key) && d.ResourceVersion != "" })
+		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return !apierrors.IsNotFound(err) || d.Name == old(d.Name) && d.Namespace == old(d.Namespace) })
 		ensures key != run.Key || whenIs(obj, func(d *appsv1.Deployment) bool { return err != nil || run.Now.Due || isNow(*d, run.Now) || !controls(d.OwnerReferences, run.Now.Site.UID) && !ours(run.Now) })
 		ensures key != run.Key || whenIs(obj, func(d *appsv1.Deployment) bool { return !apierrors.IsNotFound(err) || run.Now.Due || !ours(run.Now) })
 		ensures key != run.Key || whenIs(obj, func(d *appsv1.Deployment) bool { return !run.Good || err == nil && isNow(*d, run.Now) || !run.Now.There && apierrors.IsNotFound(err) })
@@ -376,6 +377,42 @@ trusted func ctrl.SetControllerReference(owner, controlled metav1.Object, scheme
 	ensures err != nil || whenIs(owner, func(s *api.Website) bool {
 		return whenIs(controlled, func(d *appsv1.Deployment) bool { return controls(d.OwnerReferences, s.UID) })
 	})
+
+trusted func client.ObjectKeyFromObject(obj client.Object) client.ObjectKey
+	requires obj != nil && reads(obj)
+	ensures whenIs(obj, func(s *api.Website) bool { return result.Name == s.Name && result.Namespace == s.Namespace })
+	ensures whenIs(obj, func(d *appsv1.Deployment) bool { return isIt(*d, result) })
+
+// Whether all the rest of an object is as it was, too. Nobody here knows that.
+trusted proof asItWas(d Deploy) bool
+
+// It's Get, and then Create or Update. If f changes nothing, then it sends nothing.
+trusted func controllerutil.CreateOrUpdate(ctx context.Context, c client.Client, obj client.Object, f controllerutil.MutateFn) (controllerutil.OperationResult, error) {
+	key := client.ObjectKeyFromObject(obj)
+	if err := c.Get(ctx, key, obj); err != nil {
+		if !apierrors.IsNotFound(err) {
+			return "unchanged", err
+		}
+		if err := f(); err != nil {
+			return "unchanged", err
+		}
+		err := c.Create(ctx, obj)
+		return "created", err
+	}
+	d, ours := obj.(*appsv1.Deployment)
+	var was Deploy
+	if ours {
+		was = viewDeploy(*d, run.Now.Site.UID)
+	}
+	if err := f(); err != nil {
+		return "unchanged", err
+	}
+	if asItWas(was) && (!ours || viewDeploy(*d, run.Now.Site.UID) == was) {
+		return "unchanged", nil
+	}
+	err := c.Update(ctx, obj)
+	return "updated", err
+}
 
 trusted func metav1.IsControlledBy(obj metav1.Object, owner metav1.Object) bool
 	requires obj != nil && owner != nil && reads(obj) && reads(owner)

@@ -242,7 +242,7 @@ func (c Ctx) hoistArgs(e *Call, then func(Ctx, []Expr) Term) Term {
 	stay := map[int]Expr{}
 	for i := range es {
 		if k := i + len(args) - len(es); g != nil && !e.Spread && k >= 0 && k < len(args) {
-			if lit, _ := c.calledArg(g, args, k); lit != nil {
+			if lit, _ := c.calledArg(g, args, k); lit != nil || g != nil && g.Decl.byBody() && args[k].Expr != nil && c.litOf(args[k].Expr) != nil {
 				stay[i], es[i] = es[i], &Num{es[i].Pos(), 0}
 			} else if says := keepsOf(g.Decl, g.param(args, k)); says != nil && !isNil(es[i]) {
 				lit := c.litOf(es[i])
@@ -250,9 +250,9 @@ func (c Ctx) hoistArgs(e *Call, then func(Ctx, []Expr) Term) Term {
 					fail(es[i].Pos(), "%s says which arguments this func can rely on, so write a func right here, or the name of a checked one", shortName(g.Decl.Name))
 				}
 				if c.Promised == nil {
-					c.Promised = map[*FuncLit]*FuncLit{}
+					c.Promised = map[*FuncLit][]Expr{}
 				}
-				es[i], c.Promised[lit] = lit, says.Args[1].(*FuncLit)
+				es[i], c.Promised[lit] = lit, says.Args[1:]
 			}
 		}
 	}

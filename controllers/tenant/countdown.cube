@@ -1,0 +1,227 @@
+package tenant
+
+// countdown.cube: the proof about time that all controllers share, see lesson 33. Each package that needs it
+// has a copy, because a package can't use the proofs of another one yet. Change them all together.
+
+data Moment {
+	Start()
+	Next(before Moment)
+}
+
+pure func Later(wait, from Moment) Moment {
+	switch wait {
+	case Start():
+		return from
+	case Next(w):
+		return Next(Later(w, from))
+	}
+}
+
+// Waiting twice is waiting once, for longer.
+proof LaterTwice(a, b, from Moment) Later(a, Later(b, from)) == Later(Later(a, b), from) {
+	switch a {
+	case Start():
+		return func(along Interval) Moment { return Later(b, from) }
+	case Next(w):
+		return func(along Interval) Moment { return Next(LaterTwice(w, b, from)(along)) }
+	}
+}
+
+// Settled: from some time on, Ok holds for ever.
+//
+// Lean:  ∃ from, ∀ wait, Ok (from + wait)
+pure type Settled[Ok func(t Moment) any] struct {
+	From  Moment
+	After proof(wait Moment) Ok(Later(wait, From))
+}
+
+// Unshift: a clock that starts at from shows the same history.
+proof Unshift[Ok func(t Moment) any](from Moment, s Settled[func(t Moment) any { return Ok(Later(t, from)) }]) Settled[Ok] {
+	return Settled[Ok]{
+		From: Later(s.From, from),
+		After: func(wait Moment) Ok(Later(wait, Later(s.From, from))) {
+			return Transport(func(along Interval) any { return Ok(LaterTwice(wait, s.From, from)(along)) }, 1, 0, s.After(wait))
+		},
+	}
+}
+
+// Sometime: it happens at from or later.
+//
+// Lean:  ∃ wait, Yes (from + wait)
+pure type Sometime[Yes func(t Moment) bool, from Moment] struct {
+	Wait Moment
+	Now  Yes(Later(Wait, from)) == true
+}
+
+// ---- The machine: a number that counts down
+
+pure func atMost(a, b int) bool { return a <= b }
+
+pure func isZero(n int) bool { return n == 0 }
+
+// moves: it's at zero, or it has gone down since, or what it waits for happens now.
+pure func moves(was, now int, acted bool) bool { return was == 0 || now != was || acted }
+
+// follows is the machine. n is where the countdown is, next is where it's one event later, and acted says
+// whether this event was what it was waiting for.
+pure func follows(n int, acted bool, next int) bool {
+	return 0 <= n && 0 <= next && next <= n && (n == 0 || !acted || next < n)
+}
+
+// Countdown: every event follows the machine, and whenever you look, what it waits for is still to come.
+pure type Countdown[Left func(t Moment) int, Acts func(t Moment) bool] struct {
+	Follows proof(t Moment) follows(Left(t), Acts(t), Left(Next(t))) == true
+	Fair    func(t Moment) Sometime[func(u Moment) bool { return moves(Left(t), Left(u), Acts(u)) }, t]
+}
+
+proof OnlyDown[Left func(t Moment) int, Acts func(t Moment) bool](c Countdown[Left, Acts], from, wait Moment) atMost(Left(Later(wait, from)), Left(from)) == true {
+	switch wait {
+	case Start():
+		return ByLogic(atMost(Left(from), Left(from)))
+	case Next(w):
+		return ByLogic(atMost(Left(Next(Later(w, from))), Left(from)), c.Follows(Later(w, from)), OnlyDown[Left, Acts](c, from, w))
+	}
+}
+
+// ---- Counting with Moments
+
+// size is how long m is. It stops at the largest int.
+pure func size(m Moment) int {
+	switch m {
+	case Start():
+		return 0
+	case Next(before):
+		return oneMore(size(before))
+	}
+}
+
+pure func oneMore(n int) int {
+	if n < n+1 { // or it would wrap around
+		return n + 1
+	}
+	return n
+}
+
+proof MoreIsPositive(n int, now atMost(0, n) == true) atMost(0, oneMore(n)) == true { return ByLogic(atMost(0, oneMore(n)), now) }
+
+proof SizeIsPositive(m Moment) atMost(0, size(m)) == true {
+	switch m {
+	case Start():
+		return ByLogic(atMost(0, size(Start())))
+	case Next(before):
+		return MoreIsPositive(size(before), SizeIsPositive(before))
+	}
+}
+
+// RoomFor is a Moment that is long enough for n.
+pure func RoomFor(n int) Moment
+	ensures n <= size(result)
+{
+	m := Start()
+	for i := 0; i < n; i++
+		invariant i <= size(m)
+	{
+		m = Next(m)
+	}
+	return m
+}
+
+// ---- The theorem
+
+// LessRoom is one round: after an event that moves it, there's less to go.
+proof LessRoom(was, now, next, room int, enough atMost(was, oneMore(room)) == true, positive atMost(0, room) == true, down atMost(now, was) == true, acted bool,
+	moves moves(was, now, acted) == true, step follows(now, acted, next) == true) atMost(next, room) == true {
+	return ByLogic(atMost(next, room), enough, positive, down, moves, step)
+}
+
+// Reaches is the induction. room is at least as long as the way that's left.
+proof Reaches[Left func(t Moment) int, Acts func(t Moment) bool](c Countdown[Left, Acts], room Moment) func(t Moment, enough atMost(Left(t), size(room)) == true) Settled[func(t Moment) any { return isZero(Left(t)) == true }] {
+	switch room {
+	case Start():
+		return func(t Moment, enough atMost(Left(t), 0) == true) Settled[func(t Moment) any { return isZero(Left(t)) == true }] {
+			return Settled[func(t Moment) any { return isZero(Left(t)) == true }]{
+				From: t,
+				After: func(wait Moment) isZero(Left(Later(wait, t))) == true {
+					return ByLogic(isZero(Left(Later(wait, t))), enough, OnlyDown[Left, Acts](c, t, wait), c.Follows(Later(wait, t)))
+				},
+			}
+		}
+	case Next(r):
+		return func(t Moment, enough atMost(Left(t), oneMore(size(r))) == true) Settled[func(t Moment) any { return isZero(Left(t)) == true }] {
+			return Reaches[Left, Acts](c, r)(Next(Later(c.Fair(t).Wait, t)),
+				LessRoom(Left(t), Left(Later(c.Fair(t).Wait, t)), Left(Next(Later(c.Fair(t).Wait, t))), size(r), enough, SizeIsPositive(r),
+					OnlyDown[Left, Acts](c, t, c.Fair(t).Wait), Acts(Later(c.Fair(t).Wait, t)), c.Fair(t).Now, c.Follows(Later(c.Fair(t).Wait, t))))
+		}
+	}
+}
+
+// CountsDown: a countdown that somebody watches from some time on gets to zero, and stays there.
+proof CountsDown[Left func(t Moment) int, Acts func(t Moment) bool](from Moment,
+	c Countdown[func(t Moment) int { return Left(Later(t, from)) }, func(t Moment) bool { return Acts(Later(t, from)) }]) Settled[func(t Moment) any { return isZero(Left(t)) == true }] {
+	return Unshift[func(t Moment) any { return isZero(Left(t)) == true }](from,
+		Reaches[func(t Moment) int { return Left(Later(t, from)) }, func(t Moment) bool { return Acts(Later(t, from)) }](c, RoomFor(Left(from)))(Start(),
+			ByLogic(atMost(Left(from), size(RoomFor(Left(from)))))))
+}
+
+// SettledAlso: what holds at zero holds from then on.
+proof SettledAlso[Left func(t Moment) int, Ok func(t Moment) bool](zero func(t Moment, none isZero(Left(t)) == true) Ok(t) == true, s Settled[func(t Moment) any { return isZero(Left(t)) == true }]) Settled[func(t Moment) any { return Ok(t) == true }] {
+	return Settled[func(t Moment) any { return Ok(t) == true }]{
+		From:  s.From,
+		After: func(wait Moment) Ok(Later(wait, s.From)) == true { return zero(Later(wait, s.From), s.After(wait)) },
+	}
+}
+
+// ---- The same for a cluster, or anything else that changes one event at a time
+
+// History is all that ever happens. S is what there is, E is what can happen, and after says what an event does.
+pure type History[S, E any, after func(s S, e E) S] struct {
+	At      func(t Moment) S
+	What    func(t Moment) E
+	Follows proof(t Moment) At(Next(t)) == after(At(t), What(t))
+}
+
+// Follow: what holds after an event holds at the next time.
+proof Follow[S, E any, after func(s S, e E) S, H History[S, E, after], P func(s S) bool](t Moment, m P(after(H.At(t), H.What(t))) == true) P(H.At(Next(t))) == true {
+	return Transport(func(along Interval) any { return P(H.Follows(t)(along)) == true }, 1, 0, m)
+}
+
+// Always: what holds at the start, and what no event breaks, holds at every time.
+proof Always[S, E any, after func(s S, e E) S, H History[S, E, after], P func(s S) bool](
+	starts P(H.At(Start())) == true,
+	stays func(t Moment, now P(H.At(t)) == true) P(after(H.At(t), H.What(t))) == true,
+	t Moment) P(H.At(t)) == true {
+	switch t {
+	case Start():
+		return starts
+	case Next(before):
+		return Follow[S, E, after, H, P](before, stays(before, Always[S, E, after, H, P](starts, stays, before)))
+	}
+}
+
+// GetsToZero is the theorem that controllers use. steps says how far there is to go, and done what that has to do with
+// the claim.
+proof GetsToZero[S, E any, after func(s S, e E) S, H History[S, E, after], steps func(s S) int, acts func(s S, e E) bool, done func(s S) bool](
+	from Moment,
+	zero func(s S, none isZero(steps(s)) == true) done(s) == true,
+	step func(t Moment) follows(steps(H.At(Later(t, from))), acts(H.At(Later(t, from)), H.What(Later(t, from))), steps(after(H.At(Later(t, from)), H.What(Later(t, from))))) == true,
+	fair func(t Moment) Sometime[func(u Moment) bool { return moves(steps(H.At(Later(t, from))), steps(H.At(Later(u, from))), acts(H.At(Later(u, from)), H.What(Later(u, from)))) }, t],
+) Settled[func(t Moment) any { return done(H.At(t)) == true }] {
+	return SettledAlso[func(t Moment) int { return steps(H.At(t)) }, func(t Moment) bool { return done(H.At(t)) }](
+		func(t Moment, none isZero(steps(H.At(t))) == true) done(H.At(t)) == true { return zero(H.At(t), none) },
+		CountsDown[func(t Moment) int { return steps(H.At(t)) }, func(t Moment) bool { return acts(H.At(t), H.What(t)) }](from,
+			Countdown[func(t Moment) int { return steps(H.At(Later(t, from))) }, func(t Moment) bool { return acts(H.At(Later(t, from)), H.What(Later(t, from))) }]{
+				Follows: func(t Moment) follows(steps(H.At(Later(t, from))), acts(H.At(Later(t, from)), H.What(Later(t, from))), steps(H.At(Next(Later(t, from))))) == true {
+					return Follow[S, E, after, H, func(s S) bool { return follows(steps(H.At(Later(t, from))), acts(H.At(Later(t, from)), H.What(Later(t, from))), steps(s)) }](Later(t, from), step(t))
+				},
+				Fair: fair,
+			}))
+}
+
+// Since is the same history, with a clock that starts at from.
+proof Since[S, E any, after func(s S, e E) S](h History[S, E, after], from Moment) History[S, E, after] {
+	return History[S, E, after]{
+		At:      func(t Moment) S { return h.At(Later(t, from)) },
+		What:    func(t Moment) E { return h.What(Later(t, from)) },
+		Follows: func(t Moment) h.At(Next(Later(t, from))) == after(h.At(Later(t, from)), h.What(Later(t, from))) { return h.Follows(Later(t, from)) },
+	}
+}

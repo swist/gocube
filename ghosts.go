@@ -38,7 +38,7 @@ func (ck *Checker) ghostName(p Value) string {
 }
 
 func (c Ctx) notGhost(at token.Pos, p Value) {
-	if n := c.ghostName(p); n != "" && !c.Spec {
+	if n := c.ghostName(p); n != "" && !c.Spec && !c.Erased {
 		fail(at, "%s is a proof var, so it isn't there when the program runs. Only contracts can use it", n)
 	}
 }

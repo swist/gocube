@@ -304,6 +304,7 @@ func _(a client.Reader, b interface { Get ( ctx context . Context , key client .
                                                                                                                                                
                                                                                                                              
                                                                                                                         
+                                                                                                                                                        
                                                                                                                                                                                                        
                                                                                                                                                
                                                                                                                                                                                 
@@ -379,6 +380,42 @@ var _ func(metav1.Object, metav1.Object, *runtime.Scheme, ...controllerutil.Owne
                                                                 
                                                                                                           
    
+
+var _ func(client.Object) (client.ObjectKey) = client.ObjectKeyFromObject                                                                            
+                                  
+                                                                                                                   
+                                                                                 
+
+// Whether all the rest of an object is as it was, too. Nobody here knows that.
+                                    
+
+// It's Get, and then Create or Update. If f changes nothing, then it sends nothing.
+var _ func(context.Context, client.Client, client.Object, controllerutil.MutateFn) (controllerutil.OperationResult, error) = controllerutil.CreateOrUpdate                                                                                                                                                                         
+                                       
+                                             
+                                 
+                          
+   
+                             
+                          
+   
+                           
+                       
+  
+                                    
+               
+          
+                                        
+  
+                            
+                         
+  
+                                                                        
+                         
+  
+                          
+                      
+ 
 
 var _ func(metav1.Object, metav1.Object) (bool) = metav1.IsControlledBy                                                                                
                                                                   

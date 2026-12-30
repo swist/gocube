@@ -727,7 +727,7 @@ const someKey = "some key"
 // that came up. Then what is known about that one goes for it too.
 func pinned(level, depth int, atoms []Fact, keys []asKey, bits uint, cases *int) (bool, uint64) {
 	for _, k := range keys {
-		if x, ok := k.k.(VVar); !ok || x.Name != someKey && !slices.Contains(someIndex, x.Name) && x.Name != whereIn || !equal(level, k.ty, vInt) {
+		if x, ok := k.k.(VVar); !ok || x.Name != someKey || !equal(level, k.ty, vInt) {
 			continue
 		}
 		// It may also be compared with one that only a loop looks at.

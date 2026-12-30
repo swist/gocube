@@ -5,7 +5,10 @@ package main
 // A string is a value that never changes, and so is a part of one. The checker knows the
 // length and the bytes of a constant, and that lengths add up.
 
-import "go/token"
+import (
+	"go/token"
+	"strings"
+)
 
 // stringPrim works out len(s) and s[i], as far as they are known.
 func stringPrim(op string, args []Value) Value {
@@ -265,4 +268,69 @@ func lettersIn(vs []Value) (n int) {
 		n += len(s)
 	}
 	return n
+}
+
+// formatted is fmt.Sprintf(format, args...) for %s with strings and %d with ints, because that's how
+// many controllers make names. It's nil for the rest.
+func (c Ctx) formatted(format Value, args []argument) Value {
+	f, ok := format.(VLit)
+	text, ok2 := f.V.(string)
+	if !ok || !ok2 {
+		return nil
+	}
+	var out Value
+	add := func(v Value) {
+		if v == any(VLit{""}) {
+			return
+		}
+		if out == nil {
+			out = v
+			return
+		}
+		out = prim(opaque+"join", out, v)
+	}
+	for text != "" {
+		plain, rest, verb := strings.Cut(text, "%")
+		if plain != "" {
+			add(VLit{plain})
+		}
+		if !verb {
+			break
+		}
+		if rest == "" || len(args) == 0 {
+			return nil
+		}
+		var v, ty Value
+		if err := try(func() {
+			var t Term
+			t, ty = c.infer(args[0].Expr)
+			v = eval(c.Env, t)
+		}); err != nil {
+			return nil
+		}
+		switch t, _ := ty.(VPrim); {
+		case rest[0] == 's' && t.Op == "string":
+			add(v)
+		case rest[0] == 'd' && isNum(ty):
+			add(prim(opaque+"decimal", v))
+		default:
+			return nil
+		}
+		text, args = rest[1:], args[1:]
+	}
+	if len(args) > 0 {
+		return nil
+	}
+	return out
+}
+
+// hasLetters finds a text that can't be empty.
+func hasLetters(v Value) bool {
+	switch x := v.(type) {
+	case VLit:
+		return x.V != any("")
+	case VPrim:
+		return x.Op == opaque+"decimal" || (x.Op == "+" || x.Op == opaque+"join") && (hasLetters(x.Args[0]) || hasLetters(x.Args[1]))
+	}
+	return false
 }
