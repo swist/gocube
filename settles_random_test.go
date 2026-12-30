@@ -130,7 +130,7 @@ func someReconciler(r *rand.Rand) (text, wakes string) {
 	case 0:
 		text = strings.Replace(text, ".Owns(&appsv1.Deployment{})", "", 1)
 	case 1, 2, 3, 4:
-		wakes = "Watches"
+		wakes = "Same name"
 		text = strings.Replace(text, ".Owns(&appsv1.Deployment{})", ".Watches(&appsv1.Deployment{}, &handler.EnqueueRequestForObject{})", 1)
 	default:
 		wakes = "Owns"
@@ -167,6 +167,10 @@ func onlyWanted(site api.Website, c Cluster) bool {
 }
 func exactly(site api.Website, c Cluster) bool { return allThere(site, c) && onlyWanted(site, c) }
 `
+
+// asksAll stands for a func that finds the object from its child. The simulation doesn't run it, but
+// takes it to be right.
+const asksAll = "handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []ctrl.Request { return nil })"
 
 // someLoops writes a controller with a Deployment for each host. It may have mistakes too.
 func someLoops(r *rand.Rand) (text, wakes string) {
@@ -230,9 +234,11 @@ func someLoops(r *rand.Rand) (text, wakes string) {
 	} else {
 		body += "return ctrl.Result{}, nil\n"
 	}
-	wakes = pick("Owns", "Watches", "Watches")
+	wakes = pick("Owns", "Watches", "Same name")
 	setup := settlesSetup
 	if wakes == "Watches" {
+		setup = strings.Replace(setup, ".Owns(&appsv1.Deployment{})", ".Watches(&appsv1.Deployment{}, "+asksAll+")", 1)
+	} else if wakes == "Same name" {
 		setup = strings.Replace(setup, ".Owns(&appsv1.Deployment{})", ".Watches(&appsv1.Deployment{}, &handler.EnqueueRequestForObject{})", 1)
 	}
 	head := strings.Replace(settlesHead, "\t\"fmt\"\n", "\t\"errors\"\n\t\"fmt\"\n", 1)
@@ -302,6 +308,9 @@ func someFinalizer(r *rand.Rand) (text string, hosts bool) {
 	off := write("&site", "controllerutil.RemoveFinalizer(&site, finalizer)\n")
 	if r.IntN(5) == 0 {
 		off = "if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {\nif err := r.Get(ctx, req.NamespacedName, &site); err != nil { return client.IgnoreNotFound(err) }\ncontrollerutil.RemoveFinalizer(&site, finalizer)\nreturn r.Update(ctx, &site)\n}); err != nil { return ctrl.Result{}, err }\n"
+	}
+	if r.IntN(12) == 0 {
+		off = "controllerutil.RemoveFinalizer(&site, finalizer)\n_ = r.Update(ctx, &site)\n"
 	}
 	create, remove := "", ""
 	if hosts {

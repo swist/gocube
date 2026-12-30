@@ -191,7 +191,7 @@ Helpers in your package need nothing extra. They are looked at again where they'
 - **That what you delete is gone at once.** An object with a finalizer stays for a while.
 - **That nobody else is the controller of your objects**, so that `SetControllerReference` works.
 - **That no two of your own objects want the same child.** Names with `req.Name` in them are taken to be different. Since [lesson 28](LESSON-28.md), the namespace has to be in there too.
-- **That `Watches` calls you for the right object**, and that a predicate doesn't leave out what matters. The checker doesn't look inside these.
+- **That the func in `EnqueueRequestsFromMapFunc` finds the right object**, and that a predicate doesn't leave out what matters. The checker doesn't look inside these. It does know `EnqueueRequestForObject`, which calls you with the name and namespace of the child itself. So that only counts for a child that is called the same as its owner.
 - **`settles.go`, about 1,700 lines.** It has the rules for what the API server does, and the step from your code to `gets` and `stays`.
 
 That last one is the real difference. Both trust a model of the API server. But in Anvil, the way from there to the claim is a proof of its own, which Verus checks. For the ReplicaSet controller, that makes [about 10,000 lines](https://github.com/anvil-verifier/anvil/tree/main/src/controllers/vreplicaset_controller), and fewer than 500 of them are the reconciler. Here you write one line, and the way is Go code that I wrote and tested. [Lesson 29](LESSON-29.md) starts to change that.

@@ -25,7 +25,7 @@ pure func away(site api.Website, c Cluster) bool {
 
 const finalizesSetup = `
 checked func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error requires frozen(r) && mgr != nil {
-	return ctrl.NewControllerManagedBy(mgr).For(&api.Website{}).Watches(&appsv1.Deployment{}, &handler.EnqueueRequestForObject{}).Complete(r)
+	return ctrl.NewControllerManagedBy(mgr).For(&api.Website{}).Watches(&appsv1.Deployment{}, handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []ctrl.Request { return nil })).Complete(r)
 }
 checked func main() {}
 `
@@ -94,6 +94,12 @@ func TestFinalizes(t *testing.T) {
 			controllerutil.RemoveFinalizer(&now, finalizer)
 			return r.Update(ctx, &now)
 		})`), ""},
+		{"ignores an error of the last Update", changed(t, usual, "controllerutil.RemoveFinalizer(&site, finalizer)\n\t\treturn ctrl.Result{}, r.Update(ctx, &site)", "controllerutil.RemoveFinalizer(&site, finalizer)\n\t\t_ = r.Update(ctx, &site)\n\t\treturn ctrl.Result{}, nil"), "if this fails, nothing may call Reconcile again"},
+		{"ignores an error of the last Patch", changed(t, usual, "controllerutil.RemoveFinalizer(&site, finalizer)\n\t\treturn ctrl.Result{}, r.Update(ctx, &site)", "old := site.DeepCopy()\n\t\tcontrollerutil.RemoveFinalizer(&site, finalizer)\n\t\t_ = r.Patch(ctx, &site, client.MergeFrom(old))\n\t\treturn ctrl.Result{}, nil"), "if this fails, nothing may call Reconcile again"},
+		{"ignores a conflict", changed(t, usual, "controllerutil.RemoveFinalizer(&site, finalizer)\n\t\treturn ctrl.Result{}, r.Update(ctx, &site)", "controllerutil.RemoveFinalizer(&site, finalizer)\n\t\tif err := r.Update(ctx, &site); err != nil && !apierrors.IsConflict(err) && !apierrors.IsNotFound(err) { return ctrl.Result{}, err }\n\t\treturn ctrl.Result{}, nil"), ""},
+		{"gives up when Delete fails", changed(t, usual, del, "if err := r.Delete(ctx, child); client.IgnoreNotFound(err) != nil { return ctrl.Result{}, nil }"), "if this fails, nothing may call Reconcile again"},
+		{"tries again later", changed(t, usual, del, "if err := r.Delete(ctx, child); client.IgnoreNotFound(err) != nil { return ctrl.Result{RequeueAfter: time.Minute}, nil }"), ""},
+		{"asks for the wrong name", changed(t, usual, "handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []ctrl.Request { return nil })", "&handler.EnqueueRequestForObject{}"), "EnqueueRequestForObject calls Reconcile with the name"},
 		{"says that it's gone", changed(t, usual, "finalizes goes", "finalizes away"), "may not hold yet when this takes the finalizer off"},
 	})
 }

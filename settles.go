@@ -30,7 +30,6 @@ package main
 
 import (
 	"go/token"
-	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -64,11 +63,11 @@ type world struct {
 	did     map[int]map[string]bool // what this controller does to each kind
 	alone   bool                    // the site is of a kind that has no namespaces
 	reads   map[string]token.Pos
-	phase   phase           // see finalizes.go
-	fin     Value           // the finalizer, if the contract has a finalizes
-	clean   bool            // while deleting: it's clean already, so this run has to take the finalizer off
-	flags   map[string]bool // what a check found out that others have to look at
-	owned   map[string]bool // whoever changes one of these only wakes its owner
+	phase   phase             // see finalizes.go
+	fin     Value             // the finalizer, if the contract has a finalizes
+	clean   bool              // while deleting: it's clean already, so this run has to take the finalizer off
+	flags   map[string]bool   // what a check found out that others have to look at
+	wakes   map[string]waking // who is called when one of these changes
 }
 
 // Cluster is the part of a Ctx that is about the API server.
@@ -129,7 +128,7 @@ func (ck *Checker) settles(d *Decl, c Ctx, names []string, want Value, types []V
 	if len(d.TParams) > 0 {
 		fail(at, "a func with type parameters can't settle anything for now")
 	}
-	w := &world{decl: d, did: map[int]map[string]bool{}, flags: map[string]bool{}, reads: map[string]token.Pos{}, owned: map[string]bool{}}
+	w := &world{decl: d, did: map[int]map[string]bool{}, flags: map[string]bool{}, reads: map[string]token.Pos{}, wakes: map[string]waking{}}
 	w.match = ck.says(d.Settles, "bool")
 	if d.Decreases != nil {
 		w.less = ck.says(d.Decreases, "int")
@@ -216,6 +215,11 @@ func (ck *Checker) settles(d *Decl, c Ctx, names []string, want Value, types []V
 		for known := -1; known != w.deeds(); {
 			known = w.deeds()
 			check(true)
+		}
+		w.phase = deleting
+		for known := -1; known != w.deeds(); { // if something fails, somebody has to try again
+			known = w.deeds()
+			check(false)
 		}
 	}
 	ck.allWatched(w)
@@ -719,7 +723,9 @@ func (c Ctx) ask(w change, errType Value, then func(c Ctx, err, left Value) Term
 	if c.World.good {
 		return c.sendGood(w, errType, then)
 	}
-	c.sendAny(w)
+	if c.World.phase == alive { // careful runs look at what the others do
+		c.sendAny(w)
+	}
 	// It may have worked or not, and with an error too.
 	c.Twice = true
 	bad := c.hidden("err", errType)
@@ -1069,7 +1075,8 @@ func (c Ctx) mayFail(at token.Pos, err Value, ok ...string) Ctx {
 // else than what this run has read. If the controller sees all changes, then it's called again for
 // that. But Owns only looks at objects that have the owner, before or after the change.
 func (c Ctx) wakesFor(w change) []string {
-	some := w.field < 0 || !c.World.owned[w.ty.D.Name]
+	k := c.World.wakes[w.ty.D.Name]
+	some := w.field < 0 || k.all || k.name && w.key != nil && c.proves(c.isKey(w.key))
 	switch w.what {
 	case "Create":
 		for _, u := range c.Asked {
@@ -1081,7 +1088,7 @@ func (c Ctx) wakesFor(w change) []string {
 	case "Delete", "DeleteAllOf":
 		return staleErrors // it isn't there, and that isn't old
 	}
-	if v, t := part(w.obj, w.ty, "ObjectMeta", "ResourceVersion"); v != nil && !some {
+	if v, t := part(w.obj, w.ty, "ObjectMeta", "ResourceVersion"); v != nil && !some && k.owner {
 		for _, s := range c.Seen {
 			some = some || (equal(c.level(), v, s.version) || c.proves(sameKey(t, v, s.version))) && c.proves(c.isControlled(s.obj, w.ty))
 		}
@@ -1094,10 +1101,8 @@ func (c Ctx) wakesFor(w change) []string {
 
 // anyWakes is for a func that may have asked for anything.
 func (c Ctx) anyWakes() []string {
-	for _, owned := range c.World.owned {
-		if owned {
-			return nil
-		}
+	if c.World.missesSome() {
+		return nil
 	}
 	return staleErrors
 }
@@ -1129,7 +1134,7 @@ func (c Ctx) lost(from int, unless Value, hint string) {
 			more := ""
 			for _, k := range staleErrors {
 				if !slices.Contains(f.ok, k) && c.proves(either(goal, c.errorOf(k, f.err))) {
-					more = ". It goes on here if apierrors." + k + " holds, but Owns only wakes this controller for objects that have the owner, and this may be another one"
+					more = ". It goes on here if apierrors." + k + " holds, but Owns only wakes this controller for objects that have the owner, and EnqueueRequestForObject only the one with the same name. This may be another one"
 				}
 			}
 			fail(f.at, "if this fails, nothing may call Reconcile again. Return the error, or a RequeueAfter%s%s", more, hint)
@@ -1143,12 +1148,12 @@ func (c Ctx) arrived(at token.Pos, out []Value) {
 	if w == nil || c.Kept || w.phase == careful || c.proves(VLit{false}) {
 		return
 	}
-	if w.phase == deleting {
-		c.gone(at, out)
-		return
-	}
 	if !w.good {
 		c.lost(0, c.again(out), "")
+		return
+	}
+	if w.phase == deleting {
+		c.gone(at, out)
 		return
 	}
 	goal := c.matches(c.Site, c.Now)
@@ -1186,6 +1191,10 @@ func (c Ctx) wakesLater(at token.Pos, matches bool) {
 		if c.proves(goal) {
 			return
 		}
+		if k := w.wakes[ty.D.Name]; !k.owner {
+			fail(at, "nothing may wake this controller when somebody changes this %s. EnqueueRequestForObject calls Reconcile with the name and namespace of the %s itself, and that isn't known to be the name of a %s here. Use handler.EnqueueRequestsFromMapFunc",
+				ty.D.Name, ty.D.Name, w.site.D.Name)
+		}
 		has := prim("has", m, key, w.keyType)
 		if !c.proves(has) && c.proves(either(negate(has), c.isControlled(prim("get", m, key, w.keyType), ty))) {
 			fail(at, "nothing may wake this controller when somebody else makes this %s, because there may be none at the end of a run. Owns(&%s{}) only looks at those that have the %s as their controller. Use Watches",
@@ -1197,14 +1206,14 @@ func (c Ctx) wakesLater(at token.Pos, matches bool) {
 	if !matches && !c.proves(VLit{false}) {
 		for _, u := range c.Asked {
 			if u.field < 0 {
-				if slices.Contains(slices.Collect(maps.Values(w.owned)), true) {
-					fail(at, "this run may end without a match after a loop that writes to the cluster, and the checker can't tell whether something calls Reconcile again: Owns only looks at objects that have the %s as their controller. Use Watches", w.site.D.Name)
+				if w.missesSome() {
+					fail(at, "this run may end without a match after a loop that writes to the cluster, and the checker can't tell whether something calls Reconcile again: Owns only looks at objects that have the %s as their controller. Use Watches with handler.EnqueueRequestsFromMapFunc", w.site.D.Name)
 				}
 				continue
 			}
 			m, elem := c.table(c.Now, u.field)
-			if w.owned[elem.(VData).D.Name] {
-				check(u.at, u.field, u.key, both(prim("has", m, u.key, w.keyType), c.isControlled(prim("get", m, u.key, w.keyType), elem)))
+			if !w.wakes[elem.(VData).D.Name].all {
+				check(u.at, u.field, u.key, c.noticedAt(m, u.key, elem.(VData)))
 			}
 		}
 	}
@@ -1611,6 +1620,9 @@ func (c Ctx) request(before Ctx, at token.Pos, what string, arg Value) (*change,
 		mine := c.isKey(w.key)
 		if what == "Create" || c.proves(negate(mine)) {
 			return nil, nil // it's another one
+		}
+		if !c.proves(mine) && c.World.phase == deleting && !c.World.good {
+			return nil, nil // this is only about what fails, and the careful runs have looked at the rest
 		}
 		if !c.proves(mine) {
 			fail(at, "can't prove that this is the %s that the request is for, or that it isn't", ty.D.Name)
@@ -2059,9 +2071,66 @@ func (ck *Checker) writesCluster(n any, looked map[*Decl]bool) (found bool) {
 
 // ---- What wakes a controller
 
+// waking says whose Reconcile is called when an object of some kind changes.
+type waking struct {
+	all   bool // whoever a func of the controller says, and that is believed
+	owner bool // its owner: Owns
+	name  bool // the one with the same name and namespace: EnqueueRequestForObject
+}
+
+// missesSome reports whether there are changes that wake nobody, or somebody else.
+func (w *world) missesSome() bool {
+	for _, k := range w.wakes {
+		if !k.all {
+			return true
+		}
+	}
+	return false
+}
+
+// noticedAt says that a change of what is in m at this key wakes the controller.
+func (c Ctx) noticedAt(m, key Value, ty VData) Value {
+	t := c.World.keyType
+	return c.noticedIn(prim("has", m, key, t), prim("get", m, key, t), key, ty)
+}
+
+func (c Ctx) noticedIn(has, v, key Value, ty VData) Value {
+	k := c.World.wakes[ty.D.Name]
+	if k.all {
+		return VLit{true}
+	}
+	var out Value = VLit{false}
+	if k.owner {
+		out = both(has, c.isControlled(v, ty))
+	}
+	if k.name {
+		out = either(out, c.isKey(key))
+	}
+	return out
+}
+
+// handlerOf says what the second argument of Watches does.
+func (c Ctx) handlerOf(e Expr) waking {
+	if _, ok := e.(*Call); ok {
+		return waking{all: true}
+	}
+	if a, ok := e.(*AddressOf); ok {
+		if lit, ok := a.X.(*StructLit); ok {
+			own := waking{all: true}
+			try(func() {
+				t, _ := c.infer(lit.Type)
+				if d, ok := eval(nil, t).(VData); ok && shortName(d.D.Name) == "EnqueueRequestForObject" {
+					own = waking{name: true}
+				}
+			})
+			return own
+		}
+	}
+	return waking{name: true} // something in a variable: the least that it can be
+}
+
 // wakes looks for the builder that says when Reconcile is called.
 func (ck *Checker) wakes(w *world, at token.Pos) {
-	watched := map[string]string{}
 	in := Ctx{Checker: ck}
 	for _, d := range ck.Decls {
 		if d.Std || d.Body == nil {
@@ -2086,29 +2155,38 @@ func (ck *Checker) wakes(w *world, at token.Pos) {
 			}
 			try(func() {
 				t, _ := in.infer(lit.Type)
-				if d, ok := eval(nil, t).(VData); ok && watched[d.D.Name] != "Watches" {
-					watched[d.D.Name] = sel.Name
+				if d, ok := eval(nil, t).(VData); ok {
+					k := w.wakes[d.D.Name]
+					switch more := (waking{}); sel.Name {
+					case "For":
+						k.all = true
+					case "Owns":
+						k.owner = true
+					default:
+						if len(call.Args) > 1 {
+							more = in.handlerOf(call.Args[1])
+						}
+						k = waking{k.all || more.all, k.owner || more.owner, k.name || more.name}
+					}
+					w.wakes[d.D.Name] = k
 				}
 			})
 		})
 	}
-	if watched[w.site.D.Name] == "" {
+	if _, ok := w.wakes[w.site.D.Name]; !ok {
 		fail(at, "nothing calls this Reconcile when a %s changes. The checker looks for  For(&%s{})  in a checked func of this package, such as SetupWithManager", w.site.D.Name, w.site.D.Name)
-	}
-	for name, how := range watched {
-		w.owned[name] = how == "Owns"
 	}
 }
 
 func (ck *Checker) allWatched(w *world) {
 	for name, at := range w.reads {
-		if _, ok := w.owned[name]; !ok {
+		if _, ok := w.wakes[name]; !ok {
 			fail(at, "this reads a %s, and nothing calls Reconcile again when that changes. If it's one that the controller makes, add  Owns(&%s{})  to its builder, and otherwise  Watches(&%s{}, ...)", name, name, name)
 		}
 	}
 	for i := range w.all.D.Names {
 		name := eval(w.all.Args, w.all.D.Cons[0].Fields[i]).(VPrim).Args[1].(VData).D.Name
-		if _, ok := w.owned[name]; !ok {
+		if _, ok := w.wakes[name]; !ok {
 			fail(w.decl.Settles.Pos(), "%s is about a %s, and nothing calls Reconcile again when that changes. Add  Owns(&%s{})  to the builder", w.match.Decl.Name, name, name)
 		}
 	}

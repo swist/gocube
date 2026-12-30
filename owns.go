@@ -1708,7 +1708,7 @@ func (c Ctx) call(e *Call, g *Global, id *Ident, args []argument, need Value) (C
 	}
 	f = f.outside(id.At, g)
 	f = f.give(g.Decl.Ensures, id.Name).empty()
-	f = f.worksOutside(g, params, out, types)
+	f = f.worksOutside(id.At, g, params, out, types)
 	// If the ensures says what a result is, use that.
 	for _, fact := range f.Facts[len(c.Facts):] {
 		if eq, ok := fact.V.(VPrim); ok && fact.Is && (eq.Op == "==" || eq.Op == "same") {
