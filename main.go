@@ -62,7 +62,7 @@ func pass(name string, src []byte, taken map[string]bool, again bool) (decls []*
 			if !ok {
 				panic(r)
 			}
-			err = &posError{fset.Position(e.Pos), note + fromInstance.Replace(e.Msg)}
+			err = &posError{fset.Position(e.Pos), note + withLines(fset, fromInstance.Replace(e.Msg))}
 		}
 	}()
 	decls, p := parseFile(file, src, map[string]*Con{})

@@ -32,7 +32,10 @@ package main
 import (
 	"fmt"
 	"go/token"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -979,6 +982,24 @@ func (c Ctx) take(es []Expr, at token.Pos, what, who string, seen []cell) Ctx {
 	return c
 }
 
+// lineAt stands for the line of a contract, because what it means here can be much longer. withLines
+// puts that in.
+func lineAt(at token.Pos) string { return fmt.Sprintf("\x00%d\x00", at) }
+
+func withLines(fset *token.FileSet, msg string) string {
+	parts := strings.Split(msg, "\x00")
+	for i := 1; i < len(parts); i += 2 {
+		n, _ := strconv.Atoi(parts[i])
+		p := fset.Position(token.Pos(n))
+		parts[i] = fmt.Sprintf("\n    line  %s:%d", filepath.Base(p.Filename), p.Line)
+		src, err := os.ReadFile(p.Filename)
+		if lines := strings.Split(string(src), "\n"); err == nil && p.Line <= len(lines) {
+			parts[i] += "  " + strings.TrimSpace(lines[p.Line-1])
+		}
+	}
+	return strings.Join(parts, "")
+}
+
 // takeSome does the work for take. It also returns what the contract saw. If a
 // condition can't be proved, failed may take care of that.
 func (c Ctx) takeSome(es []Expr, at token.Pos, what, who string, seen []cell, failed func(int)) (Ctx, []cell) {
@@ -996,6 +1017,9 @@ func (c Ctx) takeSome(es []Expr, at token.Pos, what, who string, seen []cell, fa
 			if failed != nil && !in.proves(v) {
 				failed(n)
 				continue
+			}
+			if !in.proves(v) && len(c.show(v)) > 200 {
+				what += lineAt(e.Pos())
 			}
 			in.mustProve(at, what, v)
 			in = in.assume(v, true)

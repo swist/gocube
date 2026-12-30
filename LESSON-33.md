@@ -3,7 +3,7 @@
 ```sh
 gocube build ./pool
 cd controllers
-gocube build ./website ./tenant ./bucket ./roles
+gocube build ./website ./tenant ./bucket ./roles ./hosts ./rollout
 ```
 
 "It gets there in the end" is a claim about time, and so far each controller had its own proof of it. The one for the Tenant in [lesson 32](LESSON-32.md) had 365 lines about getting there: one proof for each stage, and one that each stage isn't undone.
@@ -142,14 +142,16 @@ It can't find everything. If no good run ever comes, no single event is wrong. `
 | bucket | 253 | 174 |
 | Website | 202 | 127 |
 | roles | | 180 |
+| hosts | | 127 |
+| rollout, an apply and then a status | | 125 |
 | pool, any number of steps | | 46 |
 | shared: the countdown | | 227 |
 | shared: why a good run comes | | 142 |
 
 The lines after also prove more, because the ones before assumed that a good run comes.
 
-- **`model.cube` got 40 to 60 lines longer**, and has 400 or more. What the server does, and what the controller has to keep, has to be said for each controller. That's now the largest part.
-- **It isn't faster.** `tenant` and `bucket` take 3 to 6 seconds, `website` 15, and `roles` more than a minute. The prover gave up on two correct versions of the Website's controller, until I wrote its `kept` in a shorter way.
+- **`model.cube` got 40 to 60 lines longer**, and has 470 to 630 now. What the server does, and what the controller has to keep, has to be said for each controller. That's now the largest part.
+- **It isn't faster.** `tenant`, `bucket` and `rollout` take 3 to 4 seconds, `website` 6, `hosts` 20 and `roles` 45.
 - **Some correct code is refused now.** This one writes the Tenant in every run, also if the finalizer is on already. The real server sees that nothing is different and does nothing, but the model doesn't know that:
 
   ```go
@@ -166,7 +168,7 @@ The lines after also prove more, because the ones before assumed that a good run
 - **`turn`, `ends` and `works`**, as above. Anvil also assumes that failures stop and that everybody gets a turn. But it doesn't assume `ends`. Its model has each step of a run, so it proves that a run comes to an end. gocube checks that the loops in `Reconcile` end, but not that a request always gets an answer.
 - **The caches catch up.** Anvil's controllers don't have that problem, because they ask the server and not a cache.
 - **The others are calm**: after some time, nobody else changes the objects.
-- **For `roles`, that the other child is done changing.** Each proof is about one of the two children, and `works` is only about that one. The other child's changes are limited in the same way, but that both together come to rest isn't checked.
+- **For `roles` and `hosts`, that the other children are done changing.** Each proof is about one of them, and `works` is only about that one. The changes to the others are limited in the same way, but that all of them together come to rest isn't checked.
 - **`pool` still assumes `fair`**, because its small server has no queue.
 
 ## Who had this idea before
@@ -183,4 +185,4 @@ What's different here is where the proof meets the code. In Anvil, `Reconcile` i
 
 ## Does it work?
 
-`pool` or the countdown itself is broken in 19 places, such as a countdown that may stand still for ever, a `steps` that is always zero, or a controller that only adds machines. `turns.cube` is broken in 10, such as changes that needn't bring it closer. All 29 are refused. The tests that break the four controllers and their models pass as well, with new ones for `steps` and the new rule.
+`pool` or the countdown itself is broken in 19 places, such as a countdown that may stand still for ever, a `steps` that is always zero, or a controller that only adds machines. `turns.cube` is broken in 10, such as changes that needn't bring it closer. All 29 are refused. The tests that break the controllers and their models pass as well, with new ones for `steps` and the new rule.

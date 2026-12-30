@@ -10,24 +10,25 @@ gocube build ./website
 | File | What's in it |
 |---|---|
 | [`controller.cube`](controllers/website/controller.cube) | the controller |
-| [`model.cube`](controllers/website/model.cube) | what we believe about Kubernetes and the manager, about 400 lines |
+| [`model.cube`](controllers/website/model.cube) | what we believe about Kubernetes and the manager, about 500 lines |
 | [`time.cube`](controllers/website/time.cube) | the proof that it gets there and stays there, and that it's always called again if it isn't there yet |
 
-`settles` isn't used, and the checker has no rule about Kubernetes for any of this.
+gocube has no rule about Kubernetes for any of this.
 
 ## What you write in the controller
 
-Four lines, between the signature and the body of `Reconcile`. The body is Go as you know it.
+Five lines, between the signature and the body of `Reconcile`. The body is Go as you know it.
 
 ```go
 checked func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error)
 	requires reads(r)
 	preserves owns(&run)
-	ensures run.Key != req.NamespacedName || kept(run.Now, Ends(run.Good, err != nil || result.RequeueAfter > 0))
-	ensures run.Key != req.NamespacedName || wakes(run.Now, Ends(run.Good, err != nil || result.RequeueAfter > 0))
+	requires about(run, req.NamespacedName)
+	ensures kept(run.Now, Ends(run.Good, err != nil || result.RequeueAfter > 0))
+	ensures wakes(run.Now, Ends(run.Good, err != nil || result.RequeueAfter > 0))
 ```
 
-If the run was about our Website, then the last two lines say:
+`about` says that this run is for the Website that the proof is about. The last two lines say:
 
 - **`kept`**: if nothing failed and it read what there really is, then the cluster matches at the end.
 - **`wakes`**: however the run went, the cluster matches at the end, or `Reconcile` will be called again.
@@ -122,31 +123,34 @@ can't prove what builder.Builder.Complete requires
 
 In lesson 29 you had to compare the contracts with the theorem yourself. Now both call the same funcs: `kept` and `wakes` are what the controller has to do, and `takes` and `changed` are what the server does. If you change one of them, the code and the proof about time are both checked again.
 
-Two things are still up to the reader: that each contract for a request really asks for `kept`, and that `Reconcile` has both of its `ensures`. If you delete one of these lines, nothing complains.
+If you forget one of the contracts of `Reconcile`, that's noticed as well. The manager only takes a `Reconciler`, and the model says what one has to promise:
 
-## Compared with `settles`
+```go
+trusted type reconcile.Reconciler interface {
+	Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error)
+		preserves owns(&run)
+		requires about(run, req.NamespacedName)
+		ensures kept(run.Now, Ends(run.Good, err != nil || result.RequeueAfter > 0))
+		ensures wakes(run.Now, Ends(run.Good, err != nil || result.RequeueAfter > 0))
+}
+```
 
-I wrote 20 versions of this `Reconcile` and gave each to both. They agree on 18:
+Leave out `wakes` in the controller, and `Complete(r)` is refused:
 
-| Version | Model | `settles` |
-|---|---|---|
-| the one in the file, and three other correct ones | yes | yes |
-| 14 wrong ones, such as only scaling up, forgetting the image, ignoring an error, or leaving out the owner | no | no |
-| creates it if `Get` fails for any reason, and returns the error of `Create` | **yes** | no |
-| tries `Create`, then `Get` and `Update`, and comes back in a second if that fails | **yes** | no |
+```
+controller.cube:82:12: *Reconciler can't be used as reconcile.Reconciler, because its method Reconcile doesn't do without the right to change memory, as in reconcile.Reconciler.Reconcile: can't prove what is ensured here
+```
 
-The last two are correct, so here the model is the better one. If `Get` fails and the Deployment is there, then `Create` says so, and that error causes another try.
-
-`settles` is still the one to use for your own controllers. It knows about `List`, several children, statuses and finalizers, and you don't have to write a model.
+One thing is still up to the reader: that each contract for a request in `model.cube` really asks for `kept`. If you delete one of those lines, nothing complains.
 
 ## What it doesn't do
 
 - **It covers one Website with one Deployment**, and of these only the replicas and the image. Labels or ports could be wrong and it wouldn't say so.
-- **It leaves out** `List`, statuses, server-side apply and several children. [Lesson 32](LESSON-32.md) has finalizers. `Patch` and `DeleteAllOf` are refused, and so is a change to the Website itself.
-- **It assumes that a good run comes** if the controller is called again and again. A request that always fails, such as an image name that a webhook refuses, isn't something that a proof can help with.
+- **It leaves out** `List`, statuses, server-side apply and several children. Lessons [27](LESSON-27.md) and [28](LESSON-28.md) have those, each in a model of its own. `Patch` and `DeleteAllOf` are refused, and so is a change to the Website itself.
+- **It assumes that failures stop.** [Lesson 33](LESSON-33.md) says exactly what is assumed. A request that always fails, such as an image name that a webhook refuses, isn't something that a proof can help with.
 - **The match only stays if the others have stopped**, and the caches have seen what they did. Being called again doesn't need that.
 - **It only knows `For` and `Owns` without options.** A handler of your own with `Watches` doesn't count, and `WithEventFilter` and `TerminalError` are refused.
-- **It takes a while.** The package needs about 6 seconds, and some of the other versions up to 30. With more objects in the model, the checker may give up on correct code.
+- **It takes a while.** The package needs about 6 seconds, and some of the others up to 45.
 - **It knows Websites and Deployments.** After a `Create` or `Update` of any other type, such as a ConfigMap, nothing is known about the cluster any more. So correct code that writes one of those last is refused.
 - **The model stays in the Go that comes out.** Its types and `pure func`s are ordinary Go, so `model.go` has them, and nothing calls them. The contracts and proofs are erased.
 

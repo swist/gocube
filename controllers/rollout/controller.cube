@@ -1,4 +1,4 @@
-// Package rollout is a controller that uses server-side apply, and that keeps a status. See lesson 34.
+// Package rollout is a controller that uses server-side apply, and that keeps a status. See lesson 27.
 package rollout
 
 import (

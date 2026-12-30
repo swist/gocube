@@ -1,4 +1,4 @@
-// Package bucket is a controller for something that isn't in the cluster, with a finalizer. See lesson 32.
+// Package bucket is a controller for something that isn't in the cluster, with a finalizer. See lesson 28.
 package bucket
 
 import (
