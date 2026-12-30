@@ -240,9 +240,9 @@ func TestProverSound(t *testing.T) {
 	for range 3000 {
 		var facts []Fact
 		for range 2 + r.IntN(4) {
-			facts = append(facts, Fact{cond(), r.IntN(2) == 0, 0})
+			facts = append(facts, Fact{cond(), r.IntN(2) == 0})
 		}
-		possible, cases := false, 5000
+		possible := false
 		for n := range int64(512) {
 			env := []int64{n&7 - 4, n>>3&7 - 4, n>>6&7 - 4}
 			all := true
@@ -251,7 +251,7 @@ func TestProverSound(t *testing.T) {
 			}
 			possible = possible || all
 		}
-		switch got := refute(3, facts, nil, 3, &cases); {
+		switch got := contradict(3, facts, 3); {
 		case got && possible:
 			t.Fatalf("refuted facts that can all hold: %v", facts)
 		case got:

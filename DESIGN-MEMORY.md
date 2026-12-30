@@ -193,6 +193,15 @@ How checked code deals with memory that changes. Lessons 10 to 17 work today. **
 - **An event may do nothing, as often as it likes.** So nobody has to say how many events do nothing. In exchange, what the countdown waits for has to come again and again, and that's assumed.
 - **It only has to come while the number stays the same.** So a stage can wait for something else than a run, such as a Namespace that goes.
 
+## Choices made for Z3
+
+- **Z3 answers yes or no, and the rest stays here.** gocube still decides what has to be proved, and paths, transport and the like never get to Z3. It only sees conditions: numbers, equalities and cases.
+- **An int is a whole number that wraps, and not 64 bits.** Z3 can also compute with bits, but then a single `x < y && y < z` is a circuit. In return, `x & y` still only has a few rules.
+- **Z3 gets no `every`.** It could, and would then guess for which index it needs one. That often ends without an answer, and a proof that works today may fail after a small change elsewhere. So `smt.go` puts in each index and each key that comes up. What is left is a kind of question that Z3 can always answer, if it gets the time.
+- **It's a program of its own, and gocube has no dependencies.** The other way is to link its C library, which needs a C compiler. A question takes less than a millisecond, or about 20 for the largest ones about controllers.
+- **The limit is on steps, not on time.** So a proof that works on one computer works on another one, with the same version of Z3.
+- **Nothing rechecks a yes.** Z3 can write down why, and in Lean, the steps of `omega` and `grind` are checked. That would be the way to have less to trust.
+
 ## Later
 
 **The rest of the Kubernetes rules as a file.** That needs a way to use the contract of a checked func in a proof, and one model for all types of objects. Lesson 29 has a table.
@@ -218,4 +227,4 @@ How checked code deals with memory that changes. Lessons 10 to 17 work today. **
 - **[Goose](https://tchajed.github.io/sys-verif-fa25/notes/ownership.html)** (MIT) translates Go to a language inside a proof assistant, where you prove things by hand in Iris. A struct splits into its fields there, which is what mutexes need here. It also treats a slice's spare capacity as separate memory, because `append` may write to it.
 - **[Iris](https://6826.csail.mit.edu/2020/lec/l16-iris.md)** is the logic under Goose. A lock there gives you what it guards, and wants it back when you unlock. As there, ownership here is a separate kind of statement, and ordinary facts are the special case that can be copied.
 
-The main difference is what the memory layer sits on. There it is a program logic of its own, checked by an SMT solver or built inside a proof assistant. Here it is a thin layer over a cubical checker, and it isn't proved sound.
+The main difference is what the memory layer sits on. There it is a program logic of its own, checked by an SMT solver (Gobra uses Z3 too) or built inside a proof assistant. Here it is a thin layer over a cubical checker, and it isn't proved sound.

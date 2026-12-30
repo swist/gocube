@@ -54,6 +54,10 @@ func pass(name string, src []byte, taken map[string]bool, again bool) (decls []*
 	note := ""
 	defer func() {
 		if r := recover(); r != nil {
+			if e, ok := r.(*noZ3); ok {
+				err = e
+				return
+			}
 			e, ok := r.(*Error)
 			if !ok {
 				panic(r)

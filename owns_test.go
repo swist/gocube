@@ -330,11 +330,10 @@ func TestSums(t *testing.T) {
 			x, fx := term()
 			y, fy := term()
 			op := []string{"==", "==", "<"}[r.IntN(3)]
-			facts = append(facts, Fact{prim(op, x, y), r.IntN(2) == 0, 0})
+			facts = append(facts, Fact{prim(op, x, y), r.IntN(2) == 0})
 			sides, ops = append(sides, [2]func([]int64) int64{fx, fy}), append(ops, op)
 		}
-		cases := 5000
-		if !refute(3, facts, nil, 3, &cases) {
+		if !contradict(3, facts, 3) {
 			continue
 		}
 		refuted++
