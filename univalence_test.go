@@ -67,10 +67,15 @@ proof AcrossFlip(k Interval) Flip()(k) { return Across[bool, bool, bool, bool](f
 proof Boxed(k Interval) Flip()(k) { return CloseBox(Flip()(k), 0, 1, Moving(k), When(k == 0, func(j Interval) bool { return true }), When(k == 1, func(j Interval) bool { return false })) }
 proof BoxedNoWalls(k Interval) Flip()(k) { return CloseBox(Flip()(k), 0, 1, Moving(k)) }
 proof PairMoved(k Interval) Pair[Flip()(k), int] { return Transport(func(i Interval) any { return Pair[Flip()(i), int] }, 0, k, Both(true, 3)) }
+pure type Two[A, B any] struct { First A; Second B }
+proof StructMoved(k Interval, x Two[bool, int]) Two[Flip()(k), int] { return Transport(func(i Interval) any { return Two[Flip()(i), int] }, 0, k, x) }
+proof StructMovedBack(k Interval, x Two[bool, int]) Two[Flip()(k), int] { return Transport(func(i Interval) any { return Two[Flip()(i), int] }, 1, k, x) }
+proof SliceMoved(k Interval, xs []bool) []Flip()(k) { return Transport(func(i Interval) any { return []Flip()(i) }, 0, k, xs) }
+proof SliceMovedBack(k Interval, xs []Two[bool, int]) []Two[Flip()(k), int] { return Transport(func(i Interval) any { return []Two[Flip()(i), int] }, 1, k, xs) }
 `
 	ck := newChecker()
 	checkAll(t, ck, src)
-	for _, name := range []string{"Moving", "MovingBack", "FromAnywhere", "FromAnywhereBack", "UpTower", "AcrossFlip", "Boxed", "BoxedNoWalls", "PairMoved"} {
+	for _, name := range []string{"Moving", "MovingBack", "FromAnywhere", "FromAnywhereBack", "UpTower", "AcrossFlip", "Boxed", "BoxedNoWalls", "PairMoved", "StructMoved", "StructMovedBack", "SliceMoved", "SliceMovedBack"} {
 		f := ck.Globals[name].Val
 		for _, end := range []Value{none, all} {
 			z := unknownDim()

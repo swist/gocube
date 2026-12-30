@@ -23,7 +23,7 @@ proof Stay[A any](x A) Path(A, x, x) { return func(i Interval) A { return x } }
 `
 
 func TestLessons(t *testing.T) {
-	for _, name := range []string{"lesson1.cube", "lesson2.cube", "lesson3.cube", "lesson4.cube", "lesson5.cube", "lesson6.cube", "lesson9.cube", "lesson10.cube", "lesson11.cube", "lesson12.cube", "lesson15.cube", "lesson16.cube", "lesson17.cube", "lesson18.cube", "lesson19.cube", "lesson20.cube", "lesson21.cube", "lesson29.cube", "lesson29-hosts.cube"} {
+	for _, name := range []string{"lesson1.cube", "lesson2.cube", "lesson3.cube", "lesson4.cube", "lesson5.cube", "lesson6.cube", "lesson9.cube", "lesson10.cube", "lesson11.cube", "lesson12.cube", "lesson15.cube", "lesson16.cube", "lesson17.cube", "lesson18.cube", "lesson19.cube", "lesson20.cube", "lesson21.cube", "lesson29.cube", "lesson29-hosts.cube", "lesson33.cube"} {
 		t.Run(name, func(t *testing.T) { testLesson(t, name) })
 	}
 }
@@ -37,7 +37,7 @@ func testLesson(t *testing.T, name string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(strings.TrimSuffix(string(out), onlyWide), "\n") != strings.Count(string(src), "\n") {
+	if strings.Count(strings.TrimSuffix(strings.TrimSuffix(string(out), onlyWide), buildFunc), "\n") != strings.Count(string(src), "\n") {
 		t.Error("erasure moved lines")
 	}
 	fset := token.NewFileSet()
@@ -112,7 +112,7 @@ func TestReject(t *testing.T) {
 		{"coe value at the wrong end", `proof P[A, B any](p Path(any, A, B), b B) B { return Transport(func(i Interval) any { return p(i) }, 0, 1, b) }`, "type mismatch"},
 		{"coe is not the identity on an unknown type", `proof P[A any](a A) Path(A, Transport(func(i Interval) any { return A }, 0, 1, a), a) { return Stay[A](a) }`, "type mismatch"},
 		{"two paths of types may transport differently", `proof P[A, B any](p, q Path(any, A, B), a A) Path(B, Transport(func(i Interval) any { return p(i) }, 0, 1, a), Transport(func(i Interval) any { return q(i) }, 0, 1, a)) { return Stay[B](Transport(func(i Interval) any { return p(i) }, 0, 1, a)) }`, "type mismatch"},
-		{"coe in pure", `pure func P[A any](a A) A { return Transport(A, 0, 1, a) }`, "only in a proof"},
+		{"coe in pure", `pure func P[A any](a A) A { return Transport(func(i Interval) any { return A }, 0, 1, a) }`, "A can be any type"},
 		{"coe line must be types", `proof P[A any](a A) A { return Transport(func(i Interval) A { return a }, 0, 1, a) }`, "mismatch"},
 		{"the loop isn't standing still", bag + `proof P() Path(Path(Circle, Base(), Base()), Loop(), Stay[Circle](Base())) { return func(k, i Interval) Circle { return Base() } }`, "wrong place"},
 		{"swap ignored", bag + `pure func F(b Bag) int { switch b { case Empty(): return 0; case Add(x, r): return x; case Swap(x, y, r)(i): return y } }`, "doesn't respect Swap"},

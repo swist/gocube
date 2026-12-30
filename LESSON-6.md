@@ -128,7 +128,7 @@ The checker computes these:
 
 ## What Go sees
 
-None of the paths. `Not`, `ToLight`, `FromLight` and `Next` stay as ordinary functions, and everything marked `proof` is erased. `Toggle` is a `proof` as well, so Go can't call it. For now you write the Go version yourself.
+None of the paths. `Not`, `ToLight`, `FromLight` and `Next` stay as ordinary functions, and everything marked `proof` is erased. `Toggle` is a `proof` as well, so Go can't call it. [Lesson 33](LESSON-33.md) puts `Transport` in a `pure func` instead, and then Go gets a function that runs the conversion.
 
 ## How the checker does it
 

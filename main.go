@@ -83,6 +83,7 @@ func pass(name string, src []byte, taken map[string]bool, again bool) (decls []*
 	if len(ck.Missing) > 0 {
 		return decls, nil, fillIn(file, src, ck.Missing), nil
 	}
+	ck.convertSpans(p)
 	out = p.emit(name, decls, ck)
 	if ck.Build && taken["Build"] {
 		return decls, nil, nil, fmt.Errorf("%s: Build is redefined in another file, but the checker relies on its usual meaning", name)
