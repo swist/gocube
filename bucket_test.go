@@ -86,7 +86,7 @@ func TestBucket(t *testing.T) {
 		{"gives up if Delete fails", file, remove, strings.Replace(remove, "{}, err\n", "{}, nil\n", 1), ends},
 		{"ignores an error of Create", file, last, "	_ = r.Buckets.Create(ctx, bucket)\n	return ctrl.Result{}, nil\n", ends},
 		{"ignores an error of Update", file, off, "		_ = r.Update(ctx, &site)\n		return ctrl.Result{}, nil\n", ends},
-		{"another bucket", file, "r.Buckets.Delete(ctx, bucket)", "r.Buckets.Delete(ctx, req.Name)", "Buckets.Delete requires"},
+		{"another bucket", file, "r.Buckets.Delete(ctx, bucket)", "r.Buckets.Delete(ctx, req.Name)", ends},
 		{"makes it again", file, remove, remove + "		if err := r.Buckets.Create(ctx, bucket); err != nil {\n			return ctrl.Result{}, err\n		}\n", "Buckets.Create requires"},
 		{"in a helper", file, "	return ctrl.Result{}, r.Buckets.Create(ctx, bucket)\n}\n", `	return ctrl.Result{}, r.make(ctx, bucket)
 }

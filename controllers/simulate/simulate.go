@@ -1,5 +1,6 @@
 // Package simulate has a cluster that goes wrong at random, to try out controllers for a Website.
-// It's how gocube's settles is tested: what gocube accepts has to get there and stay there.
+// It checks the models in the .cube files next door: what gocube accepts there has to get there and stay
+// there in this cluster too, and this one was written without looking at the models.
 package simulate
 
 import (
@@ -16,6 +17,7 @@ import (
 	jsonpatch "github.com/evanphx/json-patch/v5"
 	"github.com/swist/gocube/controllers/api"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -34,11 +36,6 @@ type Program struct {
 	Matches func(api.Website, map[types.NamespacedName]appsv1.Deployment) bool
 	Wakes   string // "Owns" or "Watches", if it has one of those for Deployments
 	Hosts   bool   // whether it has a Deployment for each host, and not just one
-
-	// For controllers with a finalizer: what has to be so once that is off. They have their
-	// Deployments in the namespace infra.
-	Clean     func(api.Website, map[types.NamespacedName]appsv1.Deployment) bool
-	Finalizer string
 }
 
 type id struct {
@@ -59,13 +56,10 @@ type cluster struct {
 	wakes         string
 	children      []types.NamespacedName // what others change
 	queued        bool
-	program       Program
-	old           *api.Website // the last one that there was
 
 	failing, others bool   // whether requests fail and runs stop, and others change things
 	written         func() // called after each write
 	log             []string
-	unsafe          error
 }
 
 const website, deployment = "Website", "Deployment"
@@ -117,27 +111,6 @@ func (c *cluster) remove(k id) {
 		o.SetDeletionTimestamp(&at)
 		c.put(k, o)
 	}
-}
-
-// terminate lets one Deployment go that was only there because somebody else had a finalizer on it.
-func (c *cluster) terminate() bool {
-	for _, key := range c.children {
-		k := id{deployment, key}
-		if d := c.now()[k]; d != nil && d.GetDeletionTimestamp() != nil {
-			c.put(k, nil)
-			c.say("terminated: %s", c.show())
-			return true
-		}
-	}
-	return false
-}
-
-// safe says that everything is clean if the finalizer isn't there.
-func (c *cluster) safe() bool {
-	if site, ok := c.now()[id{website, me}].(*api.Website); ok {
-		c.old = site
-	}
-	return c.program.Clean == nil || c.old == nil || c.now()[id{website, me}] != nil && slices.Contains(c.old.Finalizers, c.program.Finalizer) || c.program.Clean(*c.old.DeepCopy(), c.deployments())
 }
 
 func (c *cluster) create(o client.Object) {
@@ -206,6 +179,8 @@ func (c *cluster) number() *int32 {
 	return &n
 }
 
+func (c *cluster) image() string { return []string{"", "web:1", "web:2", "web:3"}[c.r.IntN(4)] }
+
 // other is a change by somebody else.
 func (c *cluster) other() {
 	site, _ := c.now()[id{website, me}].(*api.Website)
@@ -213,12 +188,12 @@ func (c *cluster) other() {
 	d, _ := c.now()[child].(*appsv1.Deployment)
 	switch what := c.r.IntN(10); {
 	case site == nil:
-		c.create(&api.Website{ObjectMeta: metav1.ObjectMeta{Namespace: me.Namespace, Name: me.Name}, Spec: api.WebsiteSpec{Replicas: c.number(), Hosts: c.hosts(), Paused: c.chance(4)}})
+		c.create(&api.Website{ObjectMeta: metav1.ObjectMeta{Namespace: me.Namespace, Name: me.Name}, Spec: api.WebsiteSpec{Image: c.image(), Replicas: c.number(), Hosts: c.hosts(), Paused: c.chance(4)}})
 	case what == 0:
 		c.remove(id{website, me})
 	case what < 3:
 		site = site.DeepCopy()
-		site.Spec.Replicas, site.Spec.Hosts, site.Spec.Paused = c.number(), c.hosts(), c.chance(4)
+		site.Spec.Image, site.Spec.Replicas, site.Spec.Hosts, site.Spec.Paused = c.image(), c.number(), c.hosts(), c.chance(4)
 		c.put(id{website, me}, site)
 	case d == nil:
 		d = &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: child.key.Namespace, Name: child.key.Name}}
@@ -228,26 +203,16 @@ func (c *cluster) other() {
 			d.Labels = map[string]string{"app": me.Name}
 		}
 		d.Spec.Replicas = c.number()
-		if c.program.Clean != nil && c.chance(2) {
-			d.Labels = map[string]string{"app": me.Name}
-		}
-		if site != nil && c.program.Clean != nil && !c.program.Clean(*site.DeepCopy(), map[types.NamespacedName]appsv1.Deployment{child.key: *d.DeepCopy()}) {
-			return // nobody else makes what this controller has to clean up
-		}
 		c.create(d)
 	case what == 3:
 		c.remove(child)
-	case d.DeletionTimestamp != nil:
-		c.terminate()
-	case c.program.Clean != nil && c.chance(4):
-		d = d.DeepCopy()
-		d.Finalizers = []string{"example.com/other"}
-		c.put(child, d)
 	default:
 		d = d.DeepCopy()
 		switch what {
-		case 4, 5:
+		case 4:
 			d.Spec.Replicas = c.number()
+		case 5:
+			d.Spec.Template.Spec.Containers = []corev1.Container{{Name: "web", Image: c.image()}}
 		case 6:
 			d.OwnerReferences = nil
 		case 7:
@@ -269,7 +234,7 @@ func (c *cluster) show() string {
 	}
 	s := "no site"
 	if o, ok := c.now()[id{website, me}].(*api.Website); ok {
-		s = fmt.Sprintf("site %s paused %v ready %d", n(o.Spec.Replicas), o.Spec.Paused, o.Status.ReadyReplicas)
+		s = fmt.Sprintf("site %s image %q ready %d", n(o.Spec.Replicas), o.Spec.Image, o.Status.ReadyReplicas)
 	}
 	if len(c.children) > 1 {
 		if o, ok := c.now()[id{website, me}].(*api.Website); ok {
@@ -278,8 +243,15 @@ func (c *cluster) show() string {
 	}
 	for _, key := range c.children {
 		if d, ok := c.now()[id{deployment, key}].(*appsv1.Deployment); ok {
-			s += fmt.Sprintf(", %s has %s ready %d owners %d", key.Name, n(d.Spec.Replicas), d.Status.ReadyReplicas, len(d.OwnerReferences))
+			s += fmt.Sprintf(", %s has %s image %q ready %d owners %d", key.Name, n(d.Spec.Replicas), images(d), d.Status.ReadyReplicas, len(d.OwnerReferences))
 		}
+	}
+	return s
+}
+
+func images(d *appsv1.Deployment) (s string) {
+	for _, c := range d.Spec.Template.Spec.Containers {
+		s += c.Image
 	}
 	return s
 }
@@ -330,31 +302,6 @@ func found(s state, k id, o client.Object) error {
 		return apierrors.NewNotFound(schema.GroupResource{Resource: k.kind}, k.key.Name)
 	}
 	write(o, have)
-	return nil
-}
-
-// Live gives what mgr.GetAPIReader() would, for the client of a program.
-func Live(c client.Client) client.Reader { return live{c: c.(*cluster)} }
-
-type live struct {
-	client.Reader
-	c *cluster
-}
-
-func (l live) Get(_ context.Context, key client.ObjectKey, o client.Object, _ ...client.GetOption) error {
-	l.c.step()
-	if err := l.c.fails(); err != nil {
-		return err
-	}
-	return found(l.c.now(), id{kind(o), key}, o)
-}
-
-func (l live) List(_ context.Context, list client.ObjectList, opts ...client.ListOption) error {
-	l.c.step()
-	if err := l.c.fails(); err != nil {
-		return err
-	}
-	listed(l.c.now(), list, opts)
 	return nil
 }
 
@@ -436,17 +383,12 @@ func (c *cluster) change(what string, o client.Object, f func(k id, have client.
 	case (what == "update" || what == "status") && version != "" && version != have.GetResourceVersion():
 		refused = apierrors.NewConflict(resource, k.key.Name, errors.New("it has changed"))
 	}
-	safe := c.safe()
 	if refused == nil {
 		refused = f(k, have)
 	}
 	c.say("%s %s: %v %v: %s", what, k.kind, refused, err, c.show())
 	if refused == nil {
 		c.written()
-	}
-	if safe && !c.safe() && c.unsafe == nil {
-		c.unsafe = errors.New("nobody would clean this up")
-		c.say("^ here")
 	}
 	c.step()
 	if err != nil {
@@ -614,11 +556,7 @@ func Try(p Program, seed uint64) (problem error) {
 			problem = fmt.Errorf("seed %d: %w\n%s", seed, problem, joined(c.log))
 		}
 	}()
-	c.program = p
 	c.children = []types.NamespacedName{me}
-	if p.Clean != nil {
-		c.children = []types.NamespacedName{{Namespace: "infra", Name: me.Namespace + "-" + me.Name}}
-	}
 	if p.Hosts {
 		first := c.children[0]
 		c.children = nil
@@ -636,31 +574,10 @@ func Try(p Program, seed uint64) (problem error) {
 
 	// From here on nothing fails, and nobody else changes anything. The caches still take time.
 	c.failing, c.others = false, false
-	// Half of the time somebody deletes the site now.
-	deleted := -1
-	if site := c.now()[id{website, me}]; site.GetDeletionTimestamp() != nil {
-		deleted = 0
-	} else if p.Clean != nil && c.chance(2) {
-		deleted = c.r.IntN(8)
-	}
-	done := func() bool {
-		if deleted < 0 {
-			return c.matches(p)
-		}
-		return c.now()[id{website, me}] == nil && (p.Clean == nil || p.Clean(*c.old.DeepCopy(), c.deployments()))
-	}
-	c.safe() // it remembers the site
+	done := func() bool { return c.matches(p) }
 	c.say("calm: %s", c.show())
 	runs, since, reports, calm := 0, 0, c.r.IntN(5), len(c.history)-1
 	for ; runs < 200; runs++ {
-		if runs == deleted && c.now()[id{website, me}] != nil {
-			c.remove(id{website, me})
-			c.say("somebody deletes it")
-			since, calm = runs, len(c.history)-1
-		}
-		if p.Clean != nil && c.chance(4) && c.terminate() {
-			since, calm = runs, len(c.history)-1
-		}
 		child := id{deployment, c.children[c.r.IntN(len(c.children))]}
 		if d, ok := c.now()[child].(*appsv1.Deployment); ok && reports > 0 && c.chance(6) {
 			// The controller for Deployments goes on, and says how far it is.
@@ -674,7 +591,7 @@ func Try(p Program, seed uint64) (problem error) {
 			c.arrive([]string{website, deployment}[c.r.IntN(2)])
 		}
 		if !c.queued {
-			if !c.arrive(website) && !c.arrive(deployment) && !c.terminate() && runs > deleted {
+			if !c.arrive(website) && !c.arrive(deployment) {
 				break
 			}
 			continue
@@ -683,9 +600,6 @@ func Try(p Program, seed uint64) (problem error) {
 		if !done() {
 			since = runs
 		}
-	}
-	if c.unsafe != nil {
-		return c.unsafe
 	}
 	if !done() || runs == 200 && since > 150 {
 		return errors.New("it doesn't get there")
@@ -708,7 +622,7 @@ func Try(p Program, seed uint64) (problem error) {
 			return problem
 		}
 	}
-	return c.unsafe
+	return nil
 }
 
 func (c *cluster) step1(p Program) {

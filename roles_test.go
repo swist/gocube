@@ -34,17 +34,17 @@ func TestRoles(t *testing.T) {
 	})
 }
 
-// TestRolesSetup is about what calls Reconcile. The Reconcile in it does nothing, because the real one
-// takes a minute to check.
+// TestRolesSetup is about what calls Reconcile. The Reconcile in it only says that it does all
+// that it has to, because the real one takes a minute to check.
 func TestRolesSetup(t *testing.T) {
 	files := filesOf(t, "roles")
 	src := files["controller.cube"]
-	start, end := strings.Index(src, "	ensures run.Key"), strings.Index(src, "// website says")
-	src = src[:start] + "{\n	return ctrl.Result{}, nil\n}\n\n" + src[end:]
+	start, end := strings.Index(src, "	var site api.Website\n	if err := r.Get"), strings.Index(src, "// website says")
+	src = src[:start] + "	later()\n	return ctrl.Result{}, nil\n}\n\ntrusted func later()\n	ensures false\n\n" + src[end:]
 	for _, line := range []string{"	apierrors \"k8s.io/apimachinery/pkg/api/errors\"\n", "	metav1 \"k8s.io/apimachinery/pkg/apis/meta/v1\"\n", "	\"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil\"\n"} {
 		src = strings.Replace(src, line, "", 1)
 	}
-	files["controller.cube"] = src
+	files["controller.cube"], files["later.go"] = src, "package roles\n\nfunc later() {}\n"
 	const (
 		file = "controller.cube"
 		role = "		Watches(&rbacv1.ClusterRole{}, handler.EnqueueRequestsFromMapFunc(website)).\n"
