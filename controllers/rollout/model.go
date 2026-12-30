@@ -124,7 +124,7 @@ type Write struct { tag int; c0 *struct{ f0 bool; f1 string }; c1 *struct{ f0 in
 	return next
 }
 
-// heard says whether the controller hears of a change by somebody else: if it's to the Website, or to
+// heard says whether a change puts the Website in the queue: if it's to the Website, or to
 // a Deployment that has it as its owner, before or after.
      func heard(c, to State) bool {
 	return c.Site != to.Site || (ours(c) || ours(to)) && !same(c, to)
@@ -145,7 +145,7 @@ type Write struct { tag int; c0 *struct{ f0 bool; f1 string }; c1 *struct{ f0 in
 	return 2
 }
 
-// Others can do anything here.
+// anything: others can do whatever they want.
      func anything(from, to State) bool { return true }
 
 // controller is all this for kube.GetsThere, with the two proofs that it asks for.

@@ -4,7 +4,7 @@
 package tenant
 
 // time.cube: from single events to "from some time on, it's settled". AlwaysSafe and GetsThere are the two claims.
-// What is the same for every controller is in countdown.cube. See lessons 32 and 33.
+// What is the same for every controller is in the package kube. See lessons 32 and 33.
 
                                                  
 

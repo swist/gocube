@@ -106,8 +106,7 @@ type Write struct { tag int; c0 *struct{ f0 Deploy; f1 string }; c1 *struct{ f0 
 	default: panic("unreachable") }
 }
 
-// A change to a Deployment puts its owner in the queue, before the change and after it. If a request changes
-// nothing, then the version stays, and nobody hears of it.
+// changed is what there is after that. If a request changes nothing, then the version stays.
      func changed(c State, w Write) State {
 	switch cube := w ; cube.tag {
 	case 0                  : d := cube.c0.f0; _ = d; version := cube.c0.f1; _ = version;
@@ -119,7 +118,7 @@ type Write struct { tag int; c0 *struct{ f0 Deploy; f1 string }; c1 *struct{ f0 
 	default: panic("unreachable") }
 }
 
-// heard says whether the controller hears of a change by somebody else: if it's to the Website, or to
+// heard says whether a change puts the Website in the queue: if it's to the Website, or to
 // a Deployment that has it as its owner, before or after.
      func heard(c, to State) bool {
 	return c.Site != to.Site || (ours(c) || ours(to)) && !same(c, to)
@@ -137,7 +136,7 @@ type Write struct { tag int; c0 *struct{ f0 Deploy; f1 string }; c1 *struct{ f0 
 	return 1
 }
 
-// Others can do anything here.
+// anything: others can do whatever they want.
      func anything(from, to State) bool { return true }
 
 // controller is all this for kube.GetsThere, with the two proofs that it asks for.

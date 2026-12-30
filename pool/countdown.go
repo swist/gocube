@@ -3,8 +3,8 @@
 //line countdown.cube:1:1
 package pool
 
-// countdown.cube: the proof about time that all controllers share, see lesson 33. Each package that needs it
-// has a copy, because a package can't use the proofs of another one yet. Change them all together.
+// countdown.cube: the proof about time that all controllers share, see lesson 33. It's in controllers/kube and in
+// pool, because those are in two modules. Change both together.
 
 type Moment struct { tag int; c1 *struct{ f0 Moment } }; func Start() Moment { return Moment{tag: 0} }; func Next(x0 Moment) Moment { return Moment{tag: 1, c1: &struct{ f0 Moment }{x0}} }             
         

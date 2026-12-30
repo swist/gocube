@@ -7,7 +7,7 @@ gocube build ./kube ./website ./bucket ./roles ./hosts ./rollout ./tenant
 
 Each controller so far came with its own copy of everything: how the queue works, what a run is, and the proof that it gets there in the end. Two thirds of that was the same in all of them, 6,370 lines for six controllers.
 
-Now there's one package for it, [`kube`](controllers/kube), and the controllers import it like any other Go package. All of it is 3,316 lines.
+Now there's one package for it, [`kube`](controllers/kube), and the controllers import it like any other Go package. All of it is 3,313 lines.
 
 ## Using what another package has proved
 
@@ -117,14 +117,14 @@ If `heard` forgets the owner, then `Quiet` can't be proved. Nothing about time h
 
 | | Model and proof about time before | Now |
 |---|---|---|
-| website | 637 | 328 |
+| website | 637 | 327 |
 | bucket | 645 | 297 |
 | roles | 813 | 464 |
-| hosts | 684 | 363 |
+| hosts | 684 | 362 |
 | rollout | 629 | 316 |
 | tenant | 748 | 741 |
 | copied into each | 369 | 0 |
-| shared, once | | 807 |
+| shared, once | | 806 |
 
 It takes as long as before, between 2 and 50 seconds.
 
@@ -144,7 +144,7 @@ if controllerutil.AddFinalizer(&site, finalizer) {
 
 **A package from another module.** gocube only looks in the module that it's in. So [`pool`](pool) still has a copy of the countdown, because it isn't in the same module as the controllers.
 
-**A `switch` on another package's data in Go that runs.** In proofs it works, with `case kube.Next(before):`. In a `pure func`, the Go that comes out would need a field that starts with a small letter, and doesn't compile.
+**A `switch` on another package's data in Go that runs.** In proofs it works, with `case kube.Next(before):`. In a `pure func` it's refused, because the Go that comes out would need a field that only its own package can see. A func with an `F[_]` parameter from another package only works in proofs too.
 
 **In VS Code**, a change to the other package counts once it's saved.
 
@@ -154,10 +154,10 @@ if controllerutil.AddFinalizer(&site, finalizer) {
 - **`kube/cluster.cube` is believed for all of them now**: what a queue does, and that a crash puts everything in it. A mistake there is a mistake in five proofs. But there's only one place to look.
 - **The first six fields of the `Model` are believed.** The laws only say that they fit together. If `Takes` says that the server accepts everything, nobody complains.
 - **What another package trusts, you trust too.** If two packages say something about the same func, then a package that uses both is refused.
-- **The checker**: about 330 new lines, for putting packages together.
+- **The checker**: about 400 new lines, for putting packages together.
 
 ## Does it work?
 
-- 23 small packages use the proofs, types and funcs of another one, rightly or wrongly. Another seven are wrong together: two packages that import each other, a wrong proof that nobody has checked, or two that trust different things about the same func.
+- 24 small packages use the proofs, types and funcs of another one, rightly or wrongly. Another seven are wrong together: two packages that import each other, a wrong proof that nobody has checked, or two that trust different things about the same func.
 - `kube` is broken in 16 places, such as a crash that empties the queue, a law that says nothing, or requests that come from anywhere. All 16 are refused.
 - The controllers are accepted as before, and the other tests that break them and their models are refused as before. The simulated cluster of [lesson 26](LESSON-26.md) agrees with the same ones.
