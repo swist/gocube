@@ -76,8 +76,10 @@ func TestBucket(t *testing.T) {
 		}
 	}
 `
-		last = "	return ctrl.Result{}, r.Buckets.Create(ctx, bucket)\n"
-		off  = "		return ctrl.Result{}, r.Update(ctx, &site)\n"
+		last    = "	return ctrl.Result{}, r.Buckets.Create(ctx, bucket)\n"
+		off     = "		return ctrl.Result{}, r.Update(ctx, &site)\n"
+		takeOff = "		controllerutil.RemoveFinalizer(&site, finalizer)\n"
+		patch   = "		return ctrl.Result{}, r.Patch(ctx, &site, client.MergeFrom(before))\n"
 	)
 	editPackage(t, "bucket", []edit{
 		{"makes it first", file, add + last, "	if err := r.Buckets.Create(ctx, bucket); err != nil {\n		return ctrl.Result{}, err\n	}\n" + add + "	return ctrl.Result{}, nil\n", "  requires ownerOf(name) != run.Key || allowed(run, Make())"},
@@ -102,6 +104,18 @@ checked func (r *Reconciler) make(ctx context.Context, name string) error
 	return r.Buckets.Create(ctx, name)
 }
 `, ""},
+		{"one step in each run", file, add, "	if controllerutil.AddFinalizer(&site, finalizer) {\n		return ctrl.Result{}, r.Update(ctx, &site)\n	}\n", ""},
+		{"one step, and the error is ignored", file, add, "	if controllerutil.AddFinalizer(&site, finalizer) {\n		_ = r.Update(ctx, &site)\n		return ctrl.Result{}, nil\n	}\n", ends},
+		{"stops after deleting it", file, remove, remove + "		if site.Name != \"\" {\n			return ctrl.Result{}, nil\n		}\n", ends},
+		{"comes back after deleting it", file, remove, remove + "		if site.Name != \"\" {\n			return ctrl.Result{RequeueAfter: 1000}, nil\n		}\n", ends},
+		{"an Update in every run", file, add, "	controllerutil.AddFinalizer(&site, finalizer)\n	if err := r.Update(ctx, &site); err != nil {\n		return ctrl.Result{}, err\n	}\n", ""},
+		{"a label in every run", file, add, "	controllerutil.AddFinalizer(&site, finalizer)\n	site.Labels = map[string]string{\"a\": \"b\"}\n	if err := r.Update(ctx, &site); err != nil {\n		return ctrl.Result{}, err\n	}\n", "client.Writer.Update requires"},
+		{"a patch adds it", file, add, "	before := site.DeepCopy()\n	if controllerutil.AddFinalizer(&site, finalizer) {\n		return ctrl.Result{}, r.Patch(ctx, &site, client.MergeFrom(before))\n	}\n", ""},
+		{"a patch in every run", file, add, "	before := site.DeepCopy()\n	controllerutil.AddFinalizer(&site, finalizer)\n	if err := r.Patch(ctx, &site, client.MergeFrom(before)); err != nil {\n		return ctrl.Result{}, err\n	}\n", ""},
+		{"a patch takes it off", file, takeOff + off, "		before := site.DeepCopy()\n" + takeOff + patch, ""},
+		{"a patch with a lock", file, takeOff + off, "		before := site.DeepCopy()\n" + takeOff + strings.Replace(patch, "client.MergeFrom(before)", "client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})", 1), ""},
+		{"copied too late", file, takeOff + off, takeOff + "		before := site.DeepCopy()\n" + patch, ends},
+		{"a patch before it's deleted", file, remove + takeOff + off, "		before := site.DeepCopy()\n" + takeOff + strings.Replace(patch, "return ctrl.Result{}, r.Patch(ctx, &site, client.MergeFrom(before))", "if err := r.Patch(ctx, &site, client.MergeFrom(before)); err != nil {\n			return ctrl.Result{}, err\n		}\n		return ctrl.Result{}, r.Buckets.Delete(ctx, bucket)", 1), "client.Writer.Patch requires"},
 		{"doesn't look at Websites", file, "For(&api.Website{}).", "", "Complete requires"},
 	})
 }
@@ -110,11 +124,11 @@ checked func (r *Reconciler) make(ctx context.Context, name string) error
 func TestBucketMistakes(t *testing.T) {
 	const model = "model.cube"
 	editPackage(t, "bucket", []edit{
-		{"the finalizer may come off early", model, "return held || !c.Bucket && (c.Site.Deleting || !c.Site.Held)", "return true", "can't prove"},
-		{"the bucket may come first", model, "\tcase Make():\n\t\treturn c.Site.Held\n", "\tcase Make():\n\t\treturn true\n", "can't prove"},
+		{"the finalizer may come off early", model, "return kube.TooOld(c.Site, seen) || held || !c.Bucket && (c.Site.Deleting || !c.Site.Mine)", "return true", "can't prove"},
+		{"the bucket may come first", model, "\tcase Make():\n\t\treturn c.Site.Mine\n", "\tcase Make():\n\t\treturn true\n", "can't prove"},
 		{"others may make a bucket", model, " && c.Bucket == to.Bucket\n", "\n", "can't prove"},
-		{"others may take the finalizer off", model, "return c.Site.Held == to.Site.Held && (", "return (", "can't prove"},
-		{"the cache may forget the finalizer", model, "|| s.DeletionTimestamp != nil || run.Now.State.Site.Held })", "|| true })", "can't prove"},
+		{"others may take the finalizer off", model, "return c.Site.Mine == to.Site.Mine && c.Site.Version", "return c.Site.Version", "can't prove"},
+		{"the cache may forget the finalizer", model, "|| s.DeletionTimestamp != nil || run.Now.State.Site.Mine })", "|| true })", "can't prove"},
 		{"names don't say whose it is", model, "	ensures ownerOf(result) == key\n", "", "can't prove"},
 		{"Reconcile promises too much", "controller.cube", "kube.Kept(controller(), run.Now, kube.Ends(run.Good,", "kube.Kept(controller(), run.Now, kube.Ends(true,", "can't prove"},
 	})

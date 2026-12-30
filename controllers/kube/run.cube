@@ -15,7 +15,7 @@ proof SameRun[S any, K comparable](a, b Run[S, K]) bool { return a.Key == b.Key 
 
 // mayBe is what others may have done from one call to the next. In a calm run, that's nothing.
 proof mayBe[S comparable, W any](m Model[S, W], calm bool, from, to World[S]) bool {
-	return m.May(from.State, to.State) && (to.Due || !from.Due && !m.Heard(from.State, to.State)) && (!calm || from.State == to.State)
+	return m.May(from.State, to.State) && to.Helped == from.Helped && (to.Due || !from.Due && !m.Heard(from.State, to.State)) && (!calm || from.State == to.State)
 }
 
 // GoneOn: now is the same run as was, a bit later, and it hasn't sent a request in between.
@@ -39,7 +39,7 @@ proof Did[S comparable, W any, K any](m Model[S, W], now Run[S, K], w W, err err
 	return !now.Good && (became(now.Now, now.Before) || became(now.Now, After(m, now.Before, Arrives(w))))
 }
 
-proof became[S comparable](now, c World[S]) bool { return now.State == c.State && now.Due == c.Due }
+proof became[S comparable](now, c World[S]) bool { return now.State == c.State && now.Due == c.Due && now.Helped == c.Helped }
 
 // Allowed is what each request has to keep, unless somebody else is at work too.
 proof Allowed[S comparable, W any, K any](m Model[S, W], r Run[S, K], w W) bool { return !r.Calm || Closer(m, r.Now.State, w) }

@@ -16,6 +16,7 @@ package kube
 	State S
 	Due     bool // whether another run will start. That also counts a change that the watch hasn't told it about yet
 	Running bool // whether one is going on. There's never more than one for the same thing
+	Helped  bool // whether a request has brought it closer since that run started
 }
 
 // Event is all that can happen. W is a request that the controller can send.
@@ -45,7 +46,8 @@ type Event[S, W any] struct { tag int; c1 *struct{ f0 W }; c2 *struct{ f0 bool }
                                                                                                          
  
 
-     func StepsFit(settled bool, steps int) bool { return 0 <= steps && settled == (steps == 0) }
+// A million is only there so that adding to it can't overflow.
+     func StepsFit(settled bool, steps int) bool { return 0 <= steps && steps <= 1000000 && settled == (steps == 0) }
 
      func StaysSettled(before, may, heard, now bool) bool { return !before || !may || heard || now }
 
@@ -58,7 +60,12 @@ type Event[S, W any] struct { tag int; c1 *struct{ f0 W }; c2 *struct{ f0 bool }
  
 
                                                                               
-                                                                                   
+                                                                                                     
+ 
+
+// arrived: a request that is closer to the end than before helps the run that is going on.
+                                                                              
+                                                                                                                                       
  
 
                                                                              
@@ -75,11 +82,11 @@ type Event[S, W any] struct { tag int; c1 *struct{ f0 W }; c2 *struct{ f0 bool }
                  
                                             
                    
-                                                           
+                                                                          
                         
-                                                                      
+                                                                                     
                  
-                                                            
+                                                                           
                  
                          
   
@@ -105,7 +112,8 @@ type Event[S, W any] struct { tag int; c1 *struct{ f0 W }; c2 *struct{ f0 bool }
   
  
 
-// Kept is what else the controller has to do: a good run ends when it's settled, and no request goes back.
+// Kept is what else the controller has to do. When a good run ends, it's settled, or the run has brought it
+// closer and leaves the rest to the next one. And no request goes back.
                                                                                 
            
                 
@@ -115,7 +123,7 @@ type Event[S, W any] struct { tag int; c1 *struct{ f0 W }; c2 *struct{ f0 bool }
                    
              
                         
-                                    
+                                                
                  
              
                  

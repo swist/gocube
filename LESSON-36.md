@@ -138,7 +138,7 @@ if controllerutil.AddFinalizer(&site, finalizer) {
 }
 ```
 
-`kube.Kept` wants a good run to end settled, so this is refused. Do both in one run, as `bucket` does. `tenant` really has to work in steps, because it waits until a Namespace is gone. So it only uses the part about counting down, and still has its own proof for the rest.
+`kube.Kept` wanted a good run to end settled, so this was refused. Since [lesson 40](LESSON-40.md) it goes through. `tenant` really has to work in steps, because it waits until a Namespace is gone. So it only uses the part about counting down, and still has its own proof for the rest.
 
 **What a request does to an object isn't shared.** `website`, `hosts` and `rollout` all say what happens to the owner and the image of a Deployment, each for the fields that it needs. That's most of the lines that are left. To share it, there would have to be a way to say "for each field of `T`".
 

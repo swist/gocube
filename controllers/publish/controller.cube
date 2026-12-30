@@ -1,0 +1,73 @@
+// Package publish is a controller with two finalizers of its own, which does one thing in each run. See lesson 40.
+package publish
+
+import (
+	"context"
+
+	"github.com/swist/gocube/controllers/api"
+	"github.com/swist/gocube/controllers/kube"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+)
+
+// Reconciler keeps a bucket and a DNS record for each Website.
+pure type Reconciler struct {
+	client.Client
+	Buckets Buckets
+	Records Records
+} requires Client != nil && frozen(Buckets) && frozen(Records)
+
+// Reconcile makes both. If somebody deletes the Website, it deletes them first.
+checked func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error)
+	requires reads(r)
+	preserves owns(&run)
+	requires run.Key == req.NamespacedName
+	ensures kube.Kept(controller(), run.Now, kube.Ends(run.Good, err != nil || result.RequeueAfter > 0))
+	ensures kube.Wakes(controller(), run.Now, kube.Ends(run.Good, err != nil || result.RequeueAfter > 0))
+{
+	var site api.Website
+	if err := r.Get(ctx, req.NamespacedName, &site); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	name := nameOf(req.NamespacedName)
+
+	if !site.DeletionTimestamp.IsZero() {
+		if controllerutil.ContainsFinalizer(&site, recordFinalizer) {
+			if err := r.Records.Delete(ctx, name); err != nil {
+				return ctrl.Result{}, err
+			}
+			before := site.DeepCopy()
+			controllerutil.RemoveFinalizer(&site, recordFinalizer)
+			return ctrl.Result{}, r.Patch(ctx, &site, client.MergeFrom(before))
+		}
+		if controllerutil.ContainsFinalizer(&site, bucketFinalizer) {
+			if err := r.Buckets.Delete(ctx, name); err != nil {
+				return ctrl.Result{}, err
+			}
+			before := site.DeepCopy()
+			controllerutil.RemoveFinalizer(&site, bucketFinalizer)
+			return ctrl.Result{}, r.Patch(ctx, &site, client.MergeFrom(before))
+		}
+		return ctrl.Result{}, nil
+	}
+
+	before := site.DeepCopy()
+	bucketAdded := controllerutil.AddFinalizer(&site, bucketFinalizer)
+	recordAdded := controllerutil.AddFinalizer(&site, recordFinalizer)
+	if bucketAdded || recordAdded {
+		return ctrl.Result{}, r.Patch(ctx, &site, client.MergeFrom(before))
+	}
+	if err := r.Buckets.Create(ctx, name); err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{}, r.Records.Create(ctx, name)
+}
+
+// SetupWithManager tells the manager when to call Reconcile.
+checked func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error
+	requires frozen(r) && mgr != nil
+	preserves owns(&run)
+{
+	return ctrl.NewControllerManagedBy(mgr).For(&api.Website{}).Complete(r)
+}

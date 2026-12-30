@@ -1,0 +1,151 @@
+# Lesson 40: More ways to write a controller
+
+```sh
+cd controllers
+gocube build ./kube ./bucket ./publish ./grants
+```
+
+gocube refused a few common ways to write a controller, though nothing is wrong with them. These go through now:
+
+| What | Where |
+|---|---|
+| one step in each run: add the finalizer, return, and go on when the update starts the next run | [`bucket`](controllers/bucket) and all others with a finalizer |
+| an `Update` in every run, also if nothing is different | `bucket` |
+| `Patch` with `client.MergeFrom`, for finalizers | `bucket`, [`publish`](controllers/publish) |
+| two finalizers of your own | `publish` |
+| children found by their labels, with `List` and `DeleteAllOf` | [`grants`](controllers/grants) |
+
+All of it is in `.cube` files. The checker only got one new line, about who may describe `DeepCopy`.
+
+## One step in each run
+
+```go
+if controllerutil.AddFinalizer(&site, finalizer) {
+	return ctrl.Result{}, r.Update(ctx, &site) // the rest is for the next run
+}
+```
+
+The rule was: if nothing fails in a run, then it's settled at the end. This run ends without a bucket, so it was refused.
+
+The rule only has to make sure that it gets there. Now it's: at the end it's settled, **or this run has brought it closer**. `World` has a new field for that:
+
+```go
+Helped bool // whether a request has brought it closer since that run started
+```
+
+A run that does nothing, though there's something left to do, is still refused. So is one that asks for another run and never does more:
+
+```go
+return ctrl.Result{RequeueAfter: time.Second}, nil // refused: the next run could do the same
+```
+
+### Why it still ends
+
+The proof counts down, and something has to get smaller each time. `steps` alone isn't enough now. It goes down in the middle of a run, and when that run ends, nothing is left that could go down. But the proof needs that end to count.
+
+So the number is a pair: first `steps`, and then whether the run has helped and still has to end. In Lean you'd write the pair, and compare it like words in a dictionary:
+
+```lean
+termination_by (steps, if helped then 1 else 0)
+```
+
+- A request helps: `(2, 0)` becomes `(1, 1)`. The first number went down.
+- That run ends: `(1, 1)` becomes `(1, 0)`. The second one did.
+- `(0, 0)` is settled.
+
+gocube has no pairs for this, so [`theorem.cube`](controllers/kube/theorem.cube) makes one number out of them: `2*steps + 1` if the run has helped, and `2*steps` if not. When I tried that, it was refused at first, and rightly: `2*steps` can overflow. So `Counts` now also says that there are at most a million steps.
+
+| gocube | Meaning | Closest in Lean | Closest in TypeScript |
+|---|---|---|---|
+| `leftOf(steps, helped)` | the pair as one number | `Prod.Lex`, the order on pairs | none |
+| `Helped` in `World` | something that only the proof knows | a `ghost` field, as in Verus | none |
+
+## A patch can take off somebody else's finalizer
+
+This one I didn't look for. `publish` has a bucket and a DNS record, with a finalizer for each. Here are two ways to add them one after the other:
+
+```go
+if controllerutil.AddFinalizer(&site, bucketFinalizer) || controllerutil.AddFinalizer(&site, recordFinalizer) {
+	return ctrl.Result{}, r.Update(ctx, &site)
+}
+```
+
+```go
+before := site.DeepCopy()
+if controllerutil.AddFinalizer(&site, bucketFinalizer) || controllerutil.AddFinalizer(&site, recordFinalizer) {
+	return ctrl.Result{}, r.Patch(ctx, &site, client.MergeFrom(before))
+}
+```
+
+The first is accepted, and the second is refused. A merge patch can't say "add this one". It replaces the whole list:
+
+1. The first run adds `bucket`, and the second adds `record`. The third makes the bucket and the record.
+2. The controller restarts. Its new cache is filled by an API server that is behind, and still shows the Website without finalizers.
+3. That run sends the list `[bucket]`. The server takes it, because the patch doesn't say which version it's for. Now `record` is off.
+4. If somebody deletes the Website now, the DNS record stays forever.
+
+It's rare. Without a restart, a cache doesn't go back to something older than what it has shown already. But a leak like this is hard to find later, and it's easy to avoid.
+
+An `Update` has the old version in it, so the server refuses that one. A patch does the same if you ask for it, and then gocube accepts it:
+
+```go
+client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
+```
+
+Adding both in one patch is fine too. That's what `publish` does.
+
+## Old versions
+
+For this, the proof has to know that a request with an old version is refused, and will be from then on. So [`object.cube`](controllers/kube/object.cube) says that versions only go up:
+
+```go
+trusted proof timeOf(version string) int // a later one is always larger
+```
+
+Your code still can't compare two versions. Only proofs can use `timeOf`.
+
+The same file says that a write that changes nothing does nothing. That's why an `Update` in every run is fine now. If your code changes something else on the way, it's refused, because then there may always be something new:
+
+```go
+controllerutil.AddFinalizer(&site, finalizer)
+site.Labels = map[string]string{"seen": "yes"}
+r.Update(ctx, &site) // refused
+```
+
+Setting the same label twice does nothing either, but the model of `bucket` doesn't know that. It only sees that something else may be different.
+
+## Labels
+
+`grants` makes a ClusterRole for each host. When the Website is deleted, one request deletes all of them:
+
+```go
+r.DeleteAllOf(ctx, &rbacv1.ClusterRole{}, client.MatchingLabels(labelsFor(req.NamespacedName)))
+```
+
+These are refused:
+
+- **Only one of the two labels.** Then it also deletes the ClusterRoles of a Website with the same name in another namespace.
+- **`List` and then `Delete` before the finalizer comes off.** The list comes from the cache, and a ClusterRole that was made a moment ago may not be in it. It would stay behind. `DeleteAllOf` asks the server, which knows all of them.
+- **A ClusterRole without the labels.** Nothing would find it again.
+
+For hosts that aren't wanted any more, `List` and `Delete` is fine. If the list was too old, the controller hears of the new ClusterRole, and there's another run.
+
+## What isn't proved, and what is trusted
+
+- **`object.cube` is believed**: when the server takes an Update or a merge patch, and that nothing happens if nothing is different. If a write only changes the order of the finalizers, then it says that nothing happens, which isn't quite true.
+- **Others leave your labels alone**, and don't make ClusterRoles with your names. If somebody takes the labels off, then `grants` leaves that one behind.
+- **The finalizers of others.** A merge patch without a lock can take those off as well. gocube only looks at yours.
+
+Still refused, though correct:
+
+- **One child in each run.** The proof is about one child. If a run deletes another one and returns, then nothing has moved for this one.
+- **Both finalizers off in one run, with two patches without a lock.** The first patch could reach a new Website with the same name. With a lock on the first one, it goes through.
+- **Predicates**, such as `GenerationChangedPredicate`, and an `Update` in every run in `roles` and `tenant`. Their models don't use `object.cube` yet.
+
+It's slower: `publish` takes 50 seconds, because of all the ways in which two finalizers can be on or off. `grants` takes 25, and `bucket` 5.
+
+## Does it work?
+
+- `bucket` has 12 new variants, and `publish` and `grants` have 20 together. 10 of these 32 are fine and go through. The others are wrong, or the ones from above, and are refused.
+- `kube` is broken in four new places, such as a run that counts as helpful when it starts. All of them are refused.
+- The simulated cluster from [lesson 26](LESSON-26.md) doesn't have these controllers, so nobody has checked the new models from outside.

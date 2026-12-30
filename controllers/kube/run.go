@@ -18,7 +18,7 @@ package kube
 
 // mayBe is what others may have done from one call to the next. In a calm run, that's nothing.
                                                                                     
-                                                                                                                                   
+                                                                                                                                                               
  
 
 // GoneOn: now is the same run as was, a bit later, and it hasn't sent a request in between.
@@ -42,7 +42,7 @@ package kube
                                                                                                        
  
 
-                                                                                                    
+                                                                                                                              
 
 // Allowed is what each request has to keep, unless somebody else is at work too.
                                                                                                                                

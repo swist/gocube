@@ -2,7 +2,7 @@
 
 Each program in [`patterns`](patterns) is one thing that controllers do, written with controller-runtime 0.25 and client-go 0.37. `gocube check` accepts all of them, which means that they don't panic, race, or hang, and that their loops end. [Lesson 25](../LESSON-25.md) explains how, and what it doesn't prove. `43-still-true` only deletes pods that are still finished when the request arrives ([lesson 31](../LESSON-31.md)).
 
-Six controllers also have a proof that the cluster gets to where it should be, and stays there ([lesson 26](../LESSON-26.md)). gocube has no rules about Kubernetes. What each proof believes is in the `model.cube` next to it, and in [`kube/cluster.cube`](kube/cluster.cube):
+Eight controllers also have a proof that the cluster gets to where it should be, and stays there ([lesson 26](../LESSON-26.md)). gocube has no rules about Kubernetes. What each proof believes is in the `model.cube` next to it, and in [`kube/cluster.cube`](kube/cluster.cube):
 
 | Controller | What it does | Lesson |
 |---|---|---|
@@ -11,10 +11,12 @@ Six controllers also have a proof that the cluster gets to where it should be, a
 | [`rollout`](rollout) | server-side apply, and a status | [27](../LESSON-27.md) |
 | [`bucket`](bucket) | something outside of the cluster, with a finalizer | [28](../LESSON-28.md) |
 | [`roles`](roles) | two children without an owner, found by their labels | [28](../LESSON-28.md) |
+| [`publish`](publish) | two things outside of the cluster, with a finalizer for each | [40](../LESSON-40.md) |
+| [`grants`](grants) | children found by their labels, deleted with `DeleteAllOf` | [40](../LESSON-40.md) |
 | [`tenant`](tenant) | waits until its Namespace is really gone | [32](../LESSON-32.md) |
 
 ```sh
-gocube build ./website ./hosts ./rollout ./bucket ./roles ./tenant
+gocube build ./website ./hosts ./rollout ./bucket ./roles ./tenant ./publish ./grants
 ```
 
 What they have in common is in [`kube`](kube): the queue, the runs, and the proof that they get there ([lesson 36](../LESSON-36.md)). To write one of your own, see [how to prove a controller correct, and live](PROVING.md).

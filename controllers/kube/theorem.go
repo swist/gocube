@@ -33,7 +33,19 @@ package kube
 
                                                                                
 
-                                                                                          
+// left is the countdown. Each step counts twice, and a run that has helped still has to end: that's one more.
+// So it goes down when a request helps, and again when that run ends.
+                                                                                                            
+
+     func leftOf(steps int, helped bool) int {
+	if steps <= 0 {
+		return 0
+	}
+	if helped {
+		return 2*steps + 1
+	}
+	return 2 * steps
+}
 
 // comes: a good run ends right now, or there's nothing left to do.
                                                                                                     

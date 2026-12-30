@@ -286,6 +286,7 @@ func prepare(files *token.FileSet, file *token.File, decls []*Decl, p *parser, s
 				return to
 			}
 			got, q := fromGo(files, dirOf(file), names, ask, mentioned, called)
+			got = slices.DeleteFunc(got, func(d *Decl) bool { return mine[d.Name] }) // DeepCopy, if a model says more about it
 			load()
 			lib = append(lib, got...)
 			more = len(got) > 0
