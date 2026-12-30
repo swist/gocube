@@ -179,9 +179,16 @@ How checked code deals with memory that changes. Lessons 10 to 17 work today. **
 - **A proof can make a pair, but a pair is never an ordinary type.** So nothing that holds one can be there when the program runs.
 - **`ByLogic` only proves bools.** Two proofs that a bool is true are always equal, so nobody can depend on how the prover found one.
 
+[Lesson 30](LESSON-30.md) does it for an ordinary controller.
+
+- **`proof var` is memory.** Then all the rules for who may change what are there already, and a goroutine can't use it at the same time as somebody else.
+- **An interface may hide that a method uses one**, if only code outside of the package calls that method through it. The manager needs that. Otherwise the caller would believe that nothing has changed.
+- **`whenIs` is only for contracts**, and it says nothing if the type isn't known. Code has a type switch for that.
+- **The package's own contracts replace those in `std`.** So the model needs no support from the checker, and two packages can have different ones.
+
 ## Later
 
-**The rest of the Kubernetes rules as a file.** That needs values for proofs only, which belong to a client, and a way to use the contract of a checked func in a proof. Lesson 29 has a table.
+**The rest of the Kubernetes rules as a file.** That needs a way to use the contract of a checked func in a proof, one model for all types of objects, and what wakes the controller. Lesson 29 has a table.
 
 **Counting what's left in the cluster.** A controller that scales up and down by the length of a list needs the number of objects with some property.
 

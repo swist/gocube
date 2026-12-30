@@ -1,0 +1,141 @@
+package website
+
+// time.cube: from single events to "from some time on, it matches". Everything here is a proof, and
+// nothing in it is about Kubernetes but the words. It's the same as in lesson 29.
+
+data Time {
+	Start()
+	Next(before Time)
+}
+
+pure func Later(wait, from Time) Time {
+	switch wait {
+	case Start():
+		return from
+	case Next(w):
+		return Next(Later(w, from))
+	}
+}
+
+// Settled: from some time on, Ok holds for ever.
+//
+// Lean:  ∃ from, ∀ wait, Ok (from + wait)
+pure type Settled[Ok func(t Time) any] struct {
+	From  Time
+	After proof(wait Time) Ok(Later(wait, From))
+}
+
+proof StaysFrom[Ok func(t Time) any](
+	stays func(t Time, before Ok(t)) Ok(Next(t)),
+	from Time, now Ok(from), wait Time) Ok(Later(wait, from)) {
+	switch wait {
+	case Start():
+		return now
+	case Next(w):
+		return stays(Later(w, from), StaysFrom[Ok](stays, from, now, w))
+	}
+}
+
+// Settles is the theorem of lesson 26.
+proof Settles[Good, Ok func(t Time) any](
+	gets func(t Time, good Good(t)) Ok(Next(t)),
+	stays func(t Time, before Ok(t)) Ok(Next(t)),
+	t Time, good Good(t)) Settled[Ok] {
+	return Settled[Ok]{
+		From:  Next(t),
+		After: func(wait Time) Ok(Later(wait, Next(t))) {
+			return StaysFrom[Ok](stays, Next(t), gets(t, good), wait)
+		},
+	}
+}
+
+// Waiting twice is waiting once, for longer.
+proof LaterTwice(a, b, from Time) Later(a, Later(b, from)) == Later(Later(a, b), from) {
+	switch a {
+	case Start():
+		return func(along Interval) Time { return Later(b, from) }
+	case Next(w):
+		return func(along Interval) Time { return Next(LaterTwice(w, b, from)(along)) }
+	}
+}
+
+// History is all that ever happens to one Website.
+pure type History struct {
+	At      func(t Time) Server
+	What    func(t Time) Event
+	Follows proof(t Time) At(Next(t)) == after(At(t), What(t))
+}
+
+proof GoodRunMatches(s Server, e Event, held kept(s, e) == true, good isGood(e) == true) matches(after(s, e)) == true {
+	switch e {
+	case Nothing():
+		return ByLogic(matches(s), good)
+	case Arrives(w):
+		return ByLogic(matches(apply(s, w)), good)
+	case Finishes():
+		return ByLogic(matches(s), held)
+	case Others(s2):
+		return ByLogic(matches(s2), good)
+	}
+}
+
+proof NothingBreaksIt(s Server, e Event, held kept(s, e) == true, calm isCalm(e) == true, now matches(s) == true) matches(after(s, e)) == true {
+	switch e {
+	case Nothing():
+		return now
+	case Arrives(w):
+		return ByLogic(matches(apply(s, w)), held, now)
+	case Finishes():
+		return now
+	case Others(s2):
+		return ByLogic(matches(s2), calm)
+	}
+}
+
+
+// Follow: what holds after an event holds at the next time.
+proof Follow[H History](t Time, m matches(after(H.At(t), H.What(t))) == true) matches(H.At(Next(t))) == true {
+	return Transport(func(along Interval) any { return matches(H.Follows(t)(along)) == true }, 1, 0, m)
+}
+
+// Unshift: a clock that starts at from shows the same history.
+proof Unshift[H History](from Time, s Settled[func(t Time) any { return matches(H.At(Later(t, from))) == true }]) Settled[func(t Time) any { return matches(H.At(t)) == true }] {
+	return Settled[func(t Time) any { return matches(H.At(t)) == true }]{
+		From: Later(s.From, from),
+		After: func(wait Time) matches(H.At(Later(wait, Later(s.From, from)))) == true {
+			return Transport(func(along Interval) any { return matches(H.At(LaterTwice(wait, s.From, from)(along))) == true }, 1, 0, s.After(wait))
+		},
+	}
+}
+
+// GoodRunAfter: some good run ends after from.
+//
+// Lean:  ∃ wait, isGood (what (from + wait))
+pure type GoodRunAfter[H History, from Time] struct {
+	Wait Time
+	Good isGood(H.What(Later(Wait, from))) == true
+}
+
+// GetsThere: from some time on, the cluster matches, and it stays like that.
+//
+//   - calm: the others have stopped, and the caches have seen what they did. That's assumed.
+//   - good: some run after that is a good one. That's assumed too.
+//   - does: the controller keeps its contract. That's what gocube proves about the code.
+proof GetsThere[H History, from Time](
+	calm func(wait Time) isCalm(H.What(Later(wait, from))) == true,
+	good GoodRunAfter[H, from],
+	does func(wait Time) kept(H.At(Later(wait, from)), H.What(Later(wait, from))) == true,
+) Settled[func(t Time) any { return matches(H.At(t)) == true }] {
+	return Unshift[H](from, Settles[
+		func(t Time) any { return isGood(H.What(Later(t, from))) == true },
+		func(t Time) any { return matches(H.At(Later(t, from))) == true },
+	](
+		func(t Time, g isGood(H.What(Later(t, from))) == true) matches(H.At(Next(Later(t, from)))) == true {
+			return Follow[H](Later(t, from), GoodRunMatches(H.At(Later(t, from)), H.What(Later(t, from)), does(t), g))
+		},
+		func(t Time, now matches(H.At(Later(t, from))) == true) matches(H.At(Next(Later(t, from)))) == true {
+			return Follow[H](Later(t, from), NothingBreaksIt(H.At(Later(t, from)), H.What(Later(t, from)), does(t), calm(t), now))
+		},
+		good.Wait, good.Good))
+}
+

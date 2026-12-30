@@ -125,8 +125,8 @@ can't prove what API.Send requires
 ## What it doesn't do
 
 - **It's a small cluster.** The objects have a number of replicas and a version. There are no owners, labels, statuses or finalizers.
-- **The code uses `API` and not the real client.** The contracts of `client.Client` say nothing about what is on the server.
-- **`does` isn't tied to the code yet.** The checker proves the contracts of `Send` and `Reconcile`, and you have to see for yourself that they say the same as `kept`. If you change one and forget the other, nothing complains.
+- **The code uses `API` and not the real client.** [Lesson 30](LESSON-30.md) does it with the real one.
+- **`does` isn't tied to the code yet.** The checker proves the contracts of `Send` and `Reconcile`, and you have to see for yourself that they say the same as `kept`. If you change one and forget the other, nothing complains. In lesson 30 they use the same words.
 - **That there will be a good run is assumed.** `settles` at least checks that something wakes the controller.
 - **The hosts have no proof about time.** `GetsThere` is written for the server with one object.
 
@@ -143,12 +143,12 @@ can't prove what API.Send requires
 | what the server does | works in small | one model for all types of objects. The checker has no way to say "for each field of `T`", and a merge patch needs that |
 | what a cache may show | works in small | nothing that I know of |
 | that others change nothing | works in small, and could say more: a rule for what they *may* do, such as making Pods at any time, but none for a claim that is being deleted | nothing that I know of |
-| the state of the cluster during a run | a field of `API` | a value that belongs to the real client and is there for proofs only |
-| that the contracts are what the theorem needs | by eye | a rule that turns the contract of a checked func into a `proof` |
+| the state of the cluster during a run | works with the real client, see [lesson 30](LESSON-30.md) | nothing |
+| that the contracts are what the theorem needs | both use `kept` and `after`, see lesson 30 | a rule that turns the contract of a checked func into a `proof`. Until then you have to see for yourself that no contract was left out |
 | what loops keep | you write it | nothing, but it's more to write |
 | what wakes the controller | not there | it reads your builder, so it may be best where it is |
 
-Two of these, the proof-only value and the contract as a proof, would be new in the checker. Both are about Go in general and not about Kubernetes, so they'd be small, and useful for other things.
+The contract as a proof would be new in the checker. It's about Go in general and not about Kubernetes.
 
 ## Does it work?
 
