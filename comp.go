@@ -304,6 +304,38 @@ func (c Ctx) arith(e *Call) (Term, Value) {
 	return TPrim{Op: "arith", Args: []Term{a, b}}, VPath{vInt, av, bv}
 }
 
+// logic checks ByLogic(goal, h1, h2, ...), a path from the bool goal to true. Each h is a path from
+// a bool to true or false, and the goal has to follow from those and from what is known here. This is
+// where the prover for contracts meets the paths. Lean's grind [h1, h2] is the same idea.
+//
+// It's fine to say nothing of h1 and h2 in the result, because any two proofs of this are equal: true
+// and false are separate islands.
+func (c Ctx) logic(e *Call) (Term, Value) {
+	if len(e.Args) == 0 {
+		fail(e.Pos(), "ByLogic needs what to prove, and then what it follows from")
+	}
+	goal := c.check(e.Args[0], vBool)
+	known := c
+	for _, h := range e.Args[1:] {
+		_, ty := c.infer(h)
+		p, ok := ty.(VPath)
+		if ok {
+			ok = equal(c.level(), p.Type, vBool)
+		}
+		if !ok {
+			fail(h.Pos(), "ByLogic needs a proof that something is true, such as (x < y) == true, but this has type %s", c.show(ty))
+		}
+		is, lit := p.R.(VLit)
+		if !lit {
+			fail(h.Pos(), "this is about %s, and it has to end with == true or == false", c.show(ty))
+		}
+		known = known.assume(c.refine(p.L, c.Refined...), is.V == true)
+	}
+	v := eval(c.Env, goal)
+	known.mustProve(e.Pos(), "this by logic", v)
+	return TPrim{Op: "logic", Args: []Term{goal}}, VPath{vBool, v, VLit{true}}
+}
+
 // linear is a sum of unknown ints, each some number of times. Overflow is fine:
 // if a sum is zero modulo 2^64, it is modulo 2^32 too.
 type linear struct {

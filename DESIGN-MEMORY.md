@@ -170,7 +170,26 @@ How checked code deals with memory that changes. Lessons 10 to 17 work today. **
 - **Several runs need no number.** It's enough that a run makes one thing right, and that no write breaks one. `decreases` is still there for the rest.
 - **Things outside of the cluster are facts that don't change**, and the checker forgets them after a func that makes one. A state for them, as for the cluster, would be more exact, but then somebody has to describe it.
 
+## Choices made for the cluster as a file
+
+[Lesson 29](LESSON-29.md) has a small cluster in a `.cube` file, and the argument about time as a proof.
+
+- **Histories, but still no temporal logic.** `eventually` and `always` are a pair and a func, so the checker needs no words for them.
+- **Events are whole requests and whole good runs.** Anvil's steps are smaller, and it proves that a good run comes to an end. Here the contract of `Reconcile` says what's true when it ends, and that it does end some time is assumed.
+- **A proof can make a pair, but a pair is never an ordinary type.** So nothing that holds one can be there when the program runs.
+- **`ByLogic` only proves bools.** Two proofs that a bool is true are always equal, so nobody can depend on how the prover found one.
+
+[Lesson 30](LESSON-30.md) does it for an ordinary controller.
+
+- **`proof var` is memory.** Then all the rules for who may change what are there already, and a goroutine can't use it at the same time as somebody else.
+- **An interface may hide that a method uses one**, if only code outside of the package calls that method through it. The manager needs that. Otherwise the caller would believe that nothing has changed.
+- **`whenIs` is only for contracts**, and it says nothing if the type isn't known. Code has a type switch for that.
+- **The package's own contracts replace those in `std`.** So the model needs no support from the checker, and two packages can have different ones.
+- **The queue is one bool**, which also counts changes that the watch hasn't delivered yet. So the model needs no list of events, and an old read is fine if the controller will hear of it.
+
 ## Later
+
+**The rest of the Kubernetes rules as a file.** That needs a way to use the contract of a checked func in a proof, and one model for all types of objects. Lesson 29 has a table.
 
 **Counting what's left in the cluster.** A controller that scales up and down by the length of a list needs the number of objects with some property.
 

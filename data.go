@@ -330,6 +330,9 @@ func (c Ctx) dataSwitch(s *Switch, next func(Ctx) Term) Term {
 			in.Rec = rec
 		}
 		in.Want = motive(value)
+		if scrut >= 0 {
+			in = in.isNow(scrut, value)
+		}
 		body := in.stmts(k.Body.List, func(c2 Ctx) Term { return next(c2.leave(c)) })
 		for range count {
 			body = TLam{"x", body}
@@ -344,6 +347,33 @@ func (c Ctx) dataSwitch(s *Switch, next func(Ctx) Term) Term {
 		}
 	}
 	return TElim{D: data.D, Motive: TLam{"x", m}, Cases: cases, X: x}
+}
+
+// isNow is for a case of a switch on a variable. In there, what is known about the variable is known
+// about this value too, because no other value gets here.
+func (c Ctx) isNow(level int, v Value) Ctx {
+	r := refined{level, v}
+	c.Refined = append(c.Refined[:len(c.Refined):len(c.Refined)], r)
+	for _, f := range c.Facts {
+		if now := c.refine(f.V, r); !equal(c.level(), now, f.V) {
+			c = c.assume(now, f.Is)
+		}
+	}
+	return c
+}
+
+type refined struct {
+	level int
+	val   Value
+}
+
+func (c Ctx) refine(v Value, rs ...refined) Value {
+	for _, r := range rs {
+		env := slices.Clone(c.Env)
+		env[r.level] = r.val
+		v = eval(env, quote(c.level(), v))
+	}
+	return v
 }
 
 // recurse checks a call of the function that is being defined.

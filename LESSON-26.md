@@ -194,7 +194,7 @@ Helpers in your package need nothing extra. They are looked at again where they'
 - **That `Watches` calls you for the right object**, and that a predicate doesn't leave out what matters. The checker doesn't look inside these.
 - **`settles.go`, about 1,700 lines.** It has the rules for what the API server does, and the step from your code to `gets` and `stays`.
 
-That last one is the real difference. Both trust a model of the API server. But in Anvil, the way from there to the claim is a proof of its own, which Verus checks. For the ReplicaSet controller, that makes [about 10,000 lines](https://github.com/anvil-verifier/anvil/tree/main/src/controllers/vreplicaset_controller), and fewer than 500 of them are the reconciler. Here you write one line, and the way is Go code that I wrote and tested.
+That last one is the real difference. Both trust a model of the API server. But in Anvil, the way from there to the claim is a proof of its own, which Verus checks. For the ReplicaSet controller, that makes [about 10,000 lines](https://github.com/anvil-verifier/anvil/tree/main/src/controllers/vreplicaset_controller), and fewer than 500 of them are the reconciler. Here you write one line, and the way is Go code that I wrote and tested. [Lesson 29](LESSON-29.md) starts to change that.
 
 ## Does it work?
 

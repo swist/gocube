@@ -1,0 +1,202 @@
+package website
+
+// time.cube: from single events to "from some time on, it matches". Everything here is a proof, and
+// nothing in it is about Kubernetes but the words. GetsThere at the end is the claim. Lesson 30 has the way there.
+
+data Time {
+	Start()
+	Next(before Time)
+}
+
+pure func Later(wait, from Time) Time {
+	switch wait {
+	case Start():
+		return from
+	case Next(w):
+		return Next(Later(w, from))
+	}
+}
+
+// Settled: from some time on, Ok holds for ever.
+//
+// Lean:  ∃ from, ∀ wait, Ok (from + wait)
+pure type Settled[Ok func(t Time) any] struct {
+	From  Time
+	After proof(wait Time) Ok(Later(wait, From))
+}
+
+proof StaysFrom[Ok func(t Time) any](
+	stays func(t Time, before Ok(t)) Ok(Next(t)),
+	from Time, now Ok(from), wait Time) Ok(Later(wait, from)) {
+	switch wait {
+	case Start():
+		return now
+	case Next(w):
+		return stays(Later(w, from), StaysFrom[Ok](stays, from, now, w))
+	}
+}
+
+// Settles is the theorem of lesson 26.
+proof Settles[Good, Ok func(t Time) any](
+	gets func(t Time, good Good(t)) Ok(Next(t)),
+	stays func(t Time, before Ok(t)) Ok(Next(t)),
+	t Time, good Good(t)) Settled[Ok] {
+	return Settled[Ok]{
+		From:  Next(t),
+		After: func(wait Time) Ok(Later(wait, Next(t))) {
+			return StaysFrom[Ok](stays, Next(t), gets(t, good), wait)
+		},
+	}
+}
+
+// Waiting twice is waiting once, for longer.
+proof LaterTwice(a, b, from Time) Later(a, Later(b, from)) == Later(Later(a, b), from) {
+	switch a {
+	case Start():
+		return func(along Interval) Time { return Later(b, from) }
+	case Next(w):
+		return func(along Interval) Time { return Next(LaterTwice(w, b, from)(along)) }
+	}
+}
+
+// History is all that ever happens to one Website.
+pure type History struct {
+	At      func(t Time) Cluster
+	What    func(t Time) Event
+	Follows proof(t Time) At(Next(t)) == after(At(t), What(t))
+}
+
+// comes: a good run ends right now, or there's nothing left to do.
+pure func comes(c Cluster, e Event) bool { return isGood(e) || !c.Due && !c.Running }
+
+// goingOn: the controller is done, or it's at work, or it will be. This holds at every time.
+pure func goingOn(c Cluster) bool { return c.Due || c.Running || settled(c) }
+
+proof ThenItMatches(c Cluster, e Event, held kept(c, e) == true, calm isCalm(e) == true, on goingOn(c) == true, now comes(c, e) == true) settled(after(c, e)) == true {
+	switch e {
+	case Nothing():
+		return ByLogic(settled(c), held, calm, on, now)
+	case Arrives(w):
+		return ByLogic(settled(after(c, Arrives(w))), held, calm, on, now)
+	case Starts(more):
+		return ByLogic(settled(after(c, Starts(more))), held, calm, on, now)
+	case Ends(good, again):
+		return ByLogic(settled(after(c, Ends(good, again))), held, calm, on, now)
+	case Restarts():
+		return ByLogic(settled(after(c, Restarts())), held, calm, on, now)
+	case Others(to):
+		return ByLogic(settled(after(c, Others(to))), held, calm, on, now)
+	}
+}
+
+proof NothingBreaksIt(c Cluster, e Event, held kept(c, e) == true, calm isCalm(e) == true, now settled(c) == true) settled(after(c, e)) == true {
+	switch e {
+	case Nothing():
+		return ByLogic(settled(c), held, calm, now)
+	case Arrives(w):
+		return ByLogic(settled(after(c, Arrives(w))), held, calm, now)
+	case Starts(more):
+		return ByLogic(settled(after(c, Starts(more))), held, calm, now)
+	case Ends(good, again):
+		return ByLogic(settled(after(c, Ends(good, again))), held, calm, now)
+	case Restarts():
+		return ByLogic(settled(after(c, Restarts())), held, calm, now)
+	case Others(to):
+		return ByLogic(settled(after(c, Others(to))), held, calm, now)
+	}
+}
+
+// If a request changes a Deployment that is ours, or makes it ours, then another run is due.
+proof RequestGoesOn(c Cluster, w Write, on goingOn(c) == true) goingOn(apply(c, w)) == true {
+	switch w {
+	case Create(d, version):
+		return ByLogic(goingOn(apply(c, Create(d, version))), on)
+	case Update(d, seen, version):
+		return ByLogic(goingOn(apply(c, Update(d, seen, version))), on)
+	case Delete():
+		return ByLogic(goingOn(apply(c, Delete())), on)
+	}
+}
+
+// Nobody has to be calm here.
+proof GoesOn(c Cluster, e Event, wakes wakes(c, e) == true, on goingOn(c) == true) goingOn(after(c, e)) == true {
+	switch e {
+	case Nothing():
+		return ByLogic(goingOn(c), wakes, on)
+	case Arrives(w):
+		return RequestGoesOn(c, w, on)
+	case Starts(more):
+		return ByLogic(goingOn(after(c, Starts(more))), wakes, on)
+	case Ends(good, again):
+		return ByLogic(goingOn(after(c, Ends(good, again))), wakes, on)
+	case Restarts():
+		return ByLogic(goingOn(after(c, Restarts())), wakes, on)
+	case Others(to):
+		return ByLogic(goingOn(after(c, Others(to))), wakes, on)
+	}
+}
+
+// Follow: what holds after an event holds at the next time.
+proof Follow[H History, P func(c Cluster) bool](t Time, m P(after(H.At(t), H.What(t))) == true) P(H.At(Next(t))) == true {
+	return Transport(func(along Interval) any { return P(H.Follows(t)(along)) == true }, 1, 0, m)
+}
+
+// AlwaysGoingOn: at every time the cluster matches, or a run is going on, or one is due.
+//
+// Lean:  ∀ t, goingOn (at t)
+proof AlwaysGoingOn[H History](
+	starts goingOn(H.At(Start())) == true,
+	wakes func(t Time) wakes(H.At(t), H.What(t)) == true,
+	t Time) goingOn(H.At(t)) == true {
+	switch t {
+	case Start():
+		return starts
+	case Next(before):
+		return Follow[H, goingOn](before, GoesOn(H.At(before), H.What(before), wakes(before), AlwaysGoingOn[H](starts, wakes, before)))
+	}
+}
+
+// Unshift: a clock that starts at from shows the same history.
+proof Unshift[H History](from Time, s Settled[func(t Time) any { return settled(H.At(Later(t, from))) == true }]) Settled[func(t Time) any { return settled(H.At(t)) == true }] {
+	return Settled[func(t Time) any { return settled(H.At(t)) == true }]{
+		From: Later(s.From, from),
+		After: func(wait Time) settled(H.At(Later(wait, Later(s.From, from)))) == true {
+			return Transport(func(along Interval) any { return settled(H.At(LaterTwice(wait, s.From, from)(along))) == true }, 1, 0, s.After(wait))
+		},
+	}
+}
+
+// ComesAfter: some time after from, a good run ends, or the controller has nothing left to do.
+//
+// Lean:  ∃ wait, comes (at (from + wait)) (what (from + wait))
+pure type ComesAfter[H History, from Time] struct {
+	Wait  Time
+	Comes comes(H.At(Later(Wait, from)), H.What(Later(Wait, from))) == true
+}
+
+// GetsThere: from some time on, the cluster matches, and it stays like that.
+//
+//   - starts: when the program starts, it looks at every Website. That's assumed.
+//   - calm: the others have stopped, and the caches have seen what they did. That's assumed.
+//   - fair: what's in the queue gets its run, and if that goes on for long enough, then one of these
+//     is a good one. That's assumed too.
+//   - wakes and does: the controller keeps its contract. That's what gocube proves about the code.
+proof GetsThere[H History, from Time](
+	starts goingOn(H.At(Start())) == true,
+	wakes func(t Time) wakes(H.At(t), H.What(t)) == true,
+	calm func(wait Time) isCalm(H.What(Later(wait, from))) == true,
+	does func(wait Time) kept(H.At(Later(wait, from)), H.What(Later(wait, from))) == true,
+	fair ComesAfter[H, from],
+) Settled[func(t Time) any { return settled(H.At(t)) == true }] {
+	return Unshift[H](from, Settles[
+		func(t Time) any { return comes(H.At(Later(t, from)), H.What(Later(t, from))) == true },
+		func(t Time) any { return settled(H.At(Later(t, from))) == true },
+	](
+		func(t Time, now comes(H.At(Later(t, from)), H.What(Later(t, from))) == true) settled(H.At(Next(Later(t, from)))) == true {
+			return Follow[H, settled](Later(t, from), ThenItMatches(H.At(Later(t, from)), H.What(Later(t, from)), does(t), calm(t), AlwaysGoingOn[H](starts, wakes, Later(t, from)), now))
+		},
+		func(t Time, now settled(H.At(Later(t, from))) == true) settled(H.At(Next(Later(t, from)))) == true {
+			return Follow[H, settled](Later(t, from), NothingBreaksIt(H.At(Later(t, from)), H.What(Later(t, from)), does(t), calm(t), now))
+		},
+		fair.Wait, fair.Comes))
+}

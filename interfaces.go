@@ -1001,6 +1001,8 @@ func (ck *Checker) throughIface(at token.Pos, got, want Value, text string, m *G
 	if len(d.Results) == 0 {
 		d.Body.List = []Stmt{&Do{Call: call}}
 	}
+	ck.hiddenBy(at, got, text, m)
+	ck.Through = true
 	err := try(func() {
 		c := ck.newCtx(d)
 		c.Facts = ck.Axioms
@@ -1020,6 +1022,7 @@ func (ck *Checker) throughIface(at token.Pos, got, want Value, text string, m *G
 		}
 		want := eval(c.Env, c.resultType(d))
 		d.Before = func(c Ctx) Ctx {
+			c = c.ownGhosts(m.Decl)
 			if isPointer(got) {
 				if ck.isFree(iface) {
 					return c.foundIn(c.Env[0], got.(VPrim).Args[0], nil)
@@ -1033,6 +1036,7 @@ func (ck *Checker) throughIface(at token.Pos, got, want Value, text string, m *G
 		fuel = 100000
 		ck.bodyOf(d, c, resultNames(d), want, results(want))
 	})
+	ck.Through = false
 	if err != nil {
 		if strings.HasPrefix(err.Msg, "type mismatch") {
 			fail(at, "%s.%s has other parameters or results than %s.%s", text, short, iface, short)
@@ -1176,6 +1180,7 @@ func (ck *Checker) crossChecks() {
 			}
 		}
 	}
+	ck.noneHidden()
 }
 
 // ifacePrim computes with values in interfaces.

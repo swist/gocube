@@ -479,6 +479,8 @@ var builtinDoc = map[string]string{
 	"CloseBox":           "**CloseBox(A, from, to, cap, When(...), ...)**: the missing side of a box, given the cap and the walls standing on it.\n\nIn papers: `hcom` or `hcomp`.",
 	"When":               "**When(along == 0, func(up Interval) A { ... })**: a wall of a `CloseBox`, there where the condition holds.",
 	"PathFromConversion": "**PathFromConversion(A, B, there, back, thereAndBack, backAndThere)**: a path between two types that convert without loss. `Transport` along it runs the conversion.\n\nIn papers: `ua`, univalence.",
+	"whenIs":             "**whenIs(x, func(p *T) bool { return P })**: if there's a `*T` in the interface `x`, then `P` is true of it.",
+	"ByLogic":            "**ByLogic(goal, h1, h2)**: a path from the bool `goal` to `true`, if it follows from the others. Each of those is a path to `true` or `false`.\n\nIn Lean: `grind [h1, h2]`.",
 	"ByArithmetic":       "**ByArithmetic(a, b)**: a path between two ints that `+` and `-` make equal.\n\nIn Lean: `ring`.",
 	"Build":              "**Build[A](n, f)**: the slice of `f(0)` up to `f(n-1)`.",
 	"proof":              "**proof**: checked, then erased. Go never sees it.",

@@ -1,0 +1,79 @@
+//go:build ignore
+
+package main
+
+// The server of lesson 29, with one object for each host instead of a single one. This only has the
+// part about the code: it shows that the prover can cope with a model that has a map and a loop.
+
+pure type Deploy struct {
+	Replicas int
+	Version  int
+	Mine     bool
+}
+
+pure type Server struct {
+	Replicas int
+	Hosts    []string
+	Objects  map[string]Deploy
+}
+
+// matches: every host has an object that's ours, with the right number of replicas.
+proof matches(s Server) bool {
+	return every(s.Hosts, func(i int, h string) bool { return s.Objects[h].Mine && s.Objects[h].Replicas == s.Replicas })
+}
+
+pure type API struct {
+	Now  Server
+	Good bool
+}
+
+// An object that isn't there has version 0.
+trusted func (a *API) Get(name string) (seen Deploy, err error)
+	preserves owns(a)
+	ensures a.Now == old(a.Now) && a.Good == old(a.Good)
+	ensures err != nil || seen.Version != a.Now.Objects[name].Version || seen == a.Now.Objects[name]
+	ensures !a.Good || err == nil && seen == a.Now.Objects[name]
+
+// Put changes the object with this name if version is still the current one, and no other object. It
+// has to be right for any host, so it can't break a match.
+trusted func (a *API) Put(name string, version, replicas int) (err error)
+	preserves owns(a)
+	requires replicas == a.Now.Replicas
+	ensures a.Good == old(a.Good) && a.Now.Replicas == old(a.Now.Replicas) && a.Now.Hosts == old(a.Now.Hosts)
+	ensures every(a.Now.Objects, func(k string, d Deploy) bool { return k == name || d == old(a.Now.Objects)[k] })
+	ensures every(old(a.Now.Objects), func(k string, d Deploy) bool { return k == name || d == a.Now.Objects[k] })
+	ensures a.Now.Objects[name] == old(a.Now.Objects)[name] || a.Now.Objects[name].Mine && a.Now.Objects[name].Replicas == replicas
+	ensures !a.Good || err == nil && (old(a.Now.Objects)[name].Version != version || a.Now.Objects[name].Mine && a.Now.Objects[name].Replicas == replicas)
+
+checked func Reconcile(a *API, hosts []string, replicas int) error
+	preserves owns(a)
+	requires hosts == a.Now.Hosts && replicas == a.Now.Replicas
+	ensures a.Good == old(a.Good)
+	ensures !a.Good || matches(a.Now)
+{
+	for i, h := range hosts
+		invariant a.Good == old(a.Good) && a.Now.Hosts == hosts && a.Now.Replicas == replicas
+		invariant !a.Good || every(hosts, func(j int, g string) bool { return i <= j || a.Now.Objects[g].Mine && a.Now.Objects[g].Replicas == replicas })
+	{
+		seen, err := a.Get(h)
+		if err != nil {
+			return err
+		}
+		if seen.Mine && seen.Replicas == replicas {
+			continue
+		}
+		if err := a.Put(h, seen.Version, replicas); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (a *API) Get(name string) (Deploy, error) { return a.Now.Objects[name], nil }
+
+func (a *API) Put(name string, version, replicas int) error {
+	a.Now.Objects[name] = Deploy{replicas, version + 1, true}
+	return nil
+}
+
+func main() {}

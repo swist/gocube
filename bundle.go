@@ -189,15 +189,42 @@ func (c Ctx) value(d *Decl) (typ, val Term) {
 	if !c.isBundle(want) {
 		fail(d.Result.Pos(), "this must be a pure struct type, such as Functor[List]")
 	}
+	return typ, c.record(d.At, want, d.Fields)
+}
+
+// bundleLit checks Settled[Ok]{From: t, After: ...} inside of a proof. In Lean that's ⟨t, ...⟩, a
+// proof of ∃ t, ... . It holds types or proofs, so it can't be there when the program runs.
+func (c Ctx) bundleLit(e *StructLit, want Value) Term {
+	name := want.(VPrim).Op[len("type "):]
+	if c.Pure {
+		fail(e.Pos(), "%s exists only at compile time, so only a proof can make one here. Outside of a func, pure var works too", name)
+	}
+	if len(e.Names) != len(e.Values) {
+		fail(e.Pos(), "give the names of the fields, as in %s{%s: ...}", name, c.Bundles[name].Decl.Fields[0].Name)
+	}
+	var fields []Field
+	for i, id := range e.Names {
+		for _, f := range fields {
+			if f.Name == id.Name {
+				fail(id.At, "%s is there twice", id.Name)
+			}
+		}
+		fields = append(fields, Field{At: id.At, Name: id.Name, X: e.Values[i]})
+	}
+	return c.record(e.Pos(), want, fields)
+}
+
+// record checks each field against its type, which may mention the fields before it.
+func (c Ctx) record(at token.Pos, want Value, fields []Field) Term {
 	b := c.Bundles[want.(VPrim).Op[len("type "):]]
 	env := append(Env(nil), want.(VPrim).Args...)
 	rec := TRecord{}
 	for i, w := range b.Decl.Fields {
 		ty := eval(env, b.Types[i])
 		var f *Field
-		for j := range d.Fields {
-			if d.Fields[j].Name == w.Name {
-				f = &d.Fields[j]
+		for j := range fields {
+			if fields[j].Name == w.Name {
+				f = &fields[j]
 			}
 		}
 		if f == nil {
@@ -205,16 +232,16 @@ func (c Ctx) value(d *Decl) (typ, val Term) {
 			if w.Proof {
 				what = "proof"
 			}
-			fail(d.At, "%s has no %s %s\n    want  %s", d.Name, what, w.Name, c.show(ty))
+			fail(at, "%s has no %s %s\n    want  %s", b.Decl.Name, what, w.Name, c.show(ty))
 		}
 		f.Proof = w.Proof
 		in := c
-		in.Pure = !w.Proof
+		in.Pure = c.Pure && !w.Proof
 		t := in.check(f.X, ty)
 		rec.Names, rec.Vals = append(rec.Names, w.Name), append(rec.Vals, t)
 		env = append(env, eval(c.Env, t))
 	}
-	for _, f := range d.Fields {
+	for _, f := range fields {
 		known := false
 		for _, w := range b.Decl.Fields {
 			known = known || w.Name == f.Name
@@ -223,7 +250,7 @@ func (c Ctx) value(d *Decl) (typ, val Term) {
 			fail(f.At, "%s has no field %s", b.Decl.Name, f.Name)
 		}
 	}
-	return typ, rec
+	return rec
 }
 
 func (c Ctx) isBundle(v Value) bool {
