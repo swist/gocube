@@ -1,0 +1,313 @@
+//go:build ignore
+
+package main
+
+import "fmt"
+
+// ---- 1. The last step, for anything that happens over time
+
+data Time {
+	Start()
+	Next(before Time)
+}
+
+pure func Later(wait, from Time) Time {
+	switch wait {
+	case Start():
+		return from
+	case Next(w):
+		return Next(Later(w, from))
+	}
+}
+
+// Settled: from some time on, Ok holds for ever.
+//
+// Lean:  ∃ from, ∀ wait, Ok (from + wait)
+pure type Settled[Ok func(t Time) any] struct {
+	From  Time
+	After proof(wait Time) Ok(Later(wait, From))
+}
+
+proof StaysFrom[Ok func(t Time) any](
+	stays func(t Time, before Ok(t)) Ok(Next(t)),
+	from Time, now Ok(from), wait Time) Ok(Later(wait, from)) {
+	switch wait {
+	case Start():
+		return now
+	case Next(w):
+		return stays(Later(w, from), StaysFrom[Ok](stays, from, now, w))
+	}
+}
+
+// Settles is the theorem of lesson 26.
+proof Settles[Good, Ok func(t Time) any](
+	gets func(t Time, good Good(t)) Ok(Next(t)),
+	stays func(t Time, before Ok(t)) Ok(Next(t)),
+	t Time, good Good(t)) Settled[Ok] {
+	return Settled[Ok]{
+		From:  Next(t),
+		After: func(wait Time) Ok(Later(wait, Next(t))) {
+			return StaysFrom[Ok](stays, Next(t), gets(t, good), wait)
+		},
+	}
+}
+
+// ---- 2. The server
+
+// Server is one object that should have some number of replicas, and what the server has for it.
+pure type Server struct {
+	Wanted   int
+	There    bool
+	Replicas int
+	Version  int
+}
+
+pure func matches(s Server) bool { return s.There && s.Replicas == s.Wanted }
+
+data Write {
+	Create(replicas int)
+	Update(version, replicas int)
+	Delete()
+}
+
+// apply is what the server does with a request.
+pure func apply(s Server, w Write) Server
+	ensures result.Wanted == s.Wanted
+{
+	switch w {
+	case Create(n):
+		if s.There {
+			return s // the name is taken
+		}
+		return Server{Wanted: s.Wanted, There: true, Replicas: n, Version: s.Version + 1}
+	case Update(v, n):
+		if !s.There || s.Version != v {
+			return s // somebody was faster
+		}
+		return Server{Wanted: s.Wanted, There: true, Replicas: n, Version: s.Version + 1}
+	case Delete():
+		return Server{Wanted: s.Wanted, There: false, Replicas: 0, Version: s.Version + 1}
+	}
+}
+
+// careful: this request doesn't break a match.
+pure func careful(s Server, w Write) bool { return !matches(s) || matches(apply(s, w)) }
+
+// ---- 3. Everything that can happen
+
+data Event {
+	Nothing()        // also a crash, or a request that failed
+	Arrives(w Write) // a request of the controller
+	Finishes()       // the end of a good run: nothing failed, and it read what there was
+	Others(s Server) // somebody else changes something
+}
+
+pure func after(s Server, e Event) Server {
+	switch e {
+	case Nothing():
+		return s
+	case Arrives(w):
+		return apply(s, w)
+	case Finishes():
+		return s
+	case Others(s2):
+		return s2
+	}
+}
+
+// kept: the controller did what its contract says, see Reconcile.
+pure func kept(s Server, e Event) bool {
+	switch e {
+	case Nothing():
+		return true
+	case Arrives(w):
+		return careful(s, w)
+	case Finishes():
+		return matches(s)
+	case Others(s2):
+		return true
+	}
+}
+
+pure func isGood(e Event) bool {
+	switch e {
+	case Nothing():
+		return false
+	case Arrives(w):
+		return false
+	case Finishes():
+		return true
+	case Others(s2):
+		return false
+	}
+}
+
+pure func isCalm(e Event) bool {
+	switch e {
+	case Nothing():
+		return true
+	case Arrives(w):
+		return true
+	case Finishes():
+		return true
+	case Others(s2):
+		return false
+	}
+}
+
+// History is all that ever happens.
+pure type History struct {
+	At      func(t Time) Server
+	What    func(t Time) Event
+	Follows proof(t Time) At(Next(t)) == after(At(t), What(t))
+}
+
+// ---- 4. It gets there, and stays there
+
+proof GoodRunMatches(s Server, e Event, held kept(s, e) == true, good isGood(e) == true) matches(after(s, e)) == true {
+	switch e {
+	case Nothing():
+		return ByLogic(matches(s), good)
+	case Arrives(w):
+		return ByLogic(matches(apply(s, w)), good)
+	case Finishes():
+		return ByLogic(matches(s), held)
+	case Others(s2):
+		return ByLogic(matches(s2), good)
+	}
+}
+
+proof NothingBreaksIt(s Server, e Event, held kept(s, e) == true, calm isCalm(e) == true, now matches(s) == true) matches(after(s, e)) == true {
+	switch e {
+	case Nothing():
+		return now
+	case Arrives(w):
+		return ByLogic(matches(apply(s, w)), held, now)
+	case Finishes():
+		return now
+	case Others(s2):
+		return ByLogic(matches(s2), calm)
+	}
+}
+
+// Waiting twice is waiting once, for longer.
+proof LaterTwice(a, b, from Time) Later(a, Later(b, from)) == Later(Later(a, b), from) {
+	switch a {
+	case Start():
+		return func(along Interval) Time { return Later(b, from) }
+	case Next(w):
+		return func(along Interval) Time { return Next(LaterTwice(w, b, from)(along)) }
+	}
+}
+
+// Follow: what holds after an event holds at the next time.
+proof Follow[H History](t Time, m matches(after(H.At(t), H.What(t))) == true) matches(H.At(Next(t))) == true {
+	return Transport(func(along Interval) any { return matches(H.Follows(t)(along)) == true }, 1, 0, m)
+}
+
+// Unshift: a clock that starts at from shows the same history.
+proof Unshift[H History](from Time, s Settled[func(t Time) any { return matches(H.At(Later(t, from))) == true }]) Settled[func(t Time) any { return matches(H.At(t)) == true }] {
+	return Settled[func(t Time) any { return matches(H.At(t)) == true }]{
+		From: Later(s.From, from),
+		After: func(wait Time) matches(H.At(Later(wait, Later(s.From, from)))) == true {
+			return Transport(func(along Interval) any { return matches(H.At(LaterTwice(wait, s.From, from)(along))) == true }, 1, 0, s.After(wait))
+		},
+	}
+}
+
+// GoodRunAfter: some good run ends after from.
+//
+// Lean:  ∃ wait, isGood (what (from + wait))
+pure type GoodRunAfter[H History, from Time] struct {
+	Wait Time
+	Good isGood(H.What(Later(Wait, from))) == true
+}
+
+// GetsThere: from some time on, the cluster matches, and it stays like that.
+//
+//   - calm: the others have stopped, and the caches have seen what they did. That's assumed.
+//   - good: some run after that is a good one. That's assumed too.
+//   - does: the controller keeps its contract. That's what gocube proves about the code.
+proof GetsThere[H History, from Time](
+	calm func(wait Time) isCalm(H.What(Later(wait, from))) == true,
+	good GoodRunAfter[H, from],
+	does func(wait Time) kept(H.At(Later(wait, from)), H.What(Later(wait, from))) == true,
+) Settled[func(t Time) any { return matches(H.At(t)) == true }] {
+	return Unshift[H](from, Settles[
+		func(t Time) any { return isGood(H.What(Later(t, from))) == true },
+		func(t Time) any { return matches(H.At(Later(t, from))) == true },
+	](
+		func(t Time, g isGood(H.What(Later(t, from))) == true) matches(H.At(Next(Later(t, from)))) == true {
+			return Follow[H](Later(t, from), GoodRunMatches(H.At(Later(t, from)), H.What(Later(t, from)), does(t), g))
+		},
+		func(t Time, now matches(H.At(Later(t, from))) == true) matches(H.At(Next(Later(t, from)))) == true {
+			return Follow[H](Later(t, from), NothingBreaksIt(H.At(Later(t, from)), H.What(Later(t, from)), does(t), calm(t), now))
+		},
+		good.Wait, good.Good))
+}
+
+// ---- 5. The code
+
+// API is the server as one run sees it.
+pure type API struct {
+	Now  Server
+	Good bool // this run is a good one: nothing fails, and it reads what there is
+}
+
+// older: what a cache may show once the others have stopped. It can still be behind on what the
+// controller itself did, but the same version is always the same object.
+pure func older(seen, now Server) bool {
+	return seen.Wanted == now.Wanted &&
+		(!seen.There || !now.There || seen.Version != now.Version || seen.Replicas == now.Replicas)
+}
+
+trusted func (a *API) Get() (seen Server, err error)
+	preserves owns(a)
+	ensures a.Now == old(a.Now) && a.Good == old(a.Good)
+	ensures err != nil || older(seen, a.Now)
+	ensures !a.Good || err == nil && seen == a.Now
+
+// Send asks whoever calls it to be careful. That's the Arrives case of kept.
+trusted func (a *API) Send(w Write) (err error)
+	preserves owns(a)
+	requires careful(a.Now, w)
+	ensures a.Good == old(a.Good)
+	ensures a.Now == old(a.Now) || a.Now == apply(old(a.Now), w)
+	ensures !a.Good || err == nil && a.Now == apply(old(a.Now), w)
+
+// Reconcile ends in a match if the run was good. That's the Finishes case of kept.
+checked func Reconcile(a *API) error
+	preserves owns(a)
+	ensures a.Good == old(a.Good)
+	ensures !a.Good || matches(a.Now)
+{
+	seen, err := a.Get()
+	if err != nil {
+		return err
+	}
+	if !seen.There {
+		return a.Send(Create(seen.Wanted))
+	}
+	if seen.Replicas == seen.Wanted {
+		return nil
+	}
+	return a.Send(Update(seen.Version, seen.Wanted))
+}
+
+// server is a real one to run it with. The checker doesn't look at this part.
+var server Server
+
+func (a *API) Get() (Server, error) { return server, nil }
+
+func (a *API) Send(w Write) error {
+	server = apply(server, w)
+	return nil
+}
+
+func main() {
+	server = Server{Wanted: 3}
+	for range 3 {
+		fmt.Println(Reconcile(&API{}), server)
+		server.Wanted++
+	}
+}

@@ -50,7 +50,7 @@ type Global struct {
 
 // builtin names can be shadowed by a parameter, but not by a declaration.
 var builtin = map[string]bool{
-	"any": true, "Interval": true, "Path": true, "Transport": true, "CloseBox": true, "When": true, "PathFromConversion": true, "ByArithmetic": true,
+	"any": true, "Interval": true, "Path": true, "Transport": true, "CloseBox": true, "When": true, "PathFromConversion": true, "ByArithmetic": true, "ByLogic": true,
 	"int": true, "bool": true, "string": true, "byte": true, "error": true, "append": true, "copy": true, "cap": true, "make": true, "panic": true,
 	"true": true, "false": true, "nil": true, "len": true, "Build": true, "delete": true, "close": true,
 	"uint": true, "int8": true, "int16": true, "int32": true, "uint8": true, "uint16": true, "uint32": true, "int64": true, "uint64": true,
@@ -133,6 +133,7 @@ type Ctx struct {
 	Want            Value // the type to return
 	Rec             *Rec  // set where recursive calls are allowed
 	Self            *Self
+	Refined         []refined // in a case of a switch: which value the variable has, see data.go
 	Break, Continue func(Ctx) Term
 	Labels          []label
 	InConst         bool            // working out a constant
@@ -539,7 +540,7 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 			c.leaks(e, c.Env[i], c.Locals[i].Type)
 			return TVar{len(c.Locals) - 1 - i}, c.Locals[i].Type
 		}
-		if c.Pure && (e.Name == "any" || e.Name == "Interval" || e.Name == "Path" || e.Name == "Transport" || e.Name == "CloseBox" || e.Name == "ByArithmetic" || e.Name == "PathFromConversion") {
+		if c.Pure && (e.Name == "any" || e.Name == "Interval" || e.Name == "Path" || e.Name == "Transport" || e.Name == "CloseBox" || e.Name == "ByArithmetic" || e.Name == "ByLogic" || e.Name == "PathFromConversion") {
 			fail(e.At, "%s can't be used like this in a pure func, only in a proof", e.Name)
 		}
 		if g := c.Globals[e.Name]; g != nil {
@@ -761,6 +762,8 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 				return c.comp(e)
 			case "ByArithmetic":
 				return c.arith(e)
+			case "ByLogic":
+				return c.logic(e)
 			case "PathFromConversion":
 				return c.conversion(e)
 			}
@@ -780,7 +783,7 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 		var head Expr = e
 		for call, ok := head.(*Call); ok; call, ok = head.(*Call) {
 			if id, ok := call.Fn.(*Ident); ok && call != e && c.lookup(id.Name) < 0 &&
-				(id.Name == "Path" || id.Name == "Transport" || id.Name == "CloseBox" || id.Name == "ByArithmetic" || id.Name == "PathFromConversion" || id.Name == "len") {
+				(id.Name == "Path" || id.Name == "Transport" || id.Name == "CloseBox" || id.Name == "ByArithmetic" || id.Name == "ByLogic" || id.Name == "PathFromConversion" || id.Name == "len") {
 				break // these are complete on their own
 			}
 			if id, ok := call.Fn.(*Ident); ok && call != e && c.Spec && !call.Bracket && c.lookup(id.Name) < 0 && c.Globals[id.Name] == nil &&
