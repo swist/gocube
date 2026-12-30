@@ -12,6 +12,24 @@ import (
 // unseen has what the cluster doesn't show: its only Website is called web, so that a fixed name is right.
 var unseen = map[string]bool{"CreateOrUpdate for another name": true}
 
+// hostLoops are other ways to write controllers/hosts. model says whether gocube accepts it, see TestOneChild, TestOneUpdate
+// and TestMergePatch.
+var hostLoops = []struct {
+	name  string
+	edit  func(src string) string
+	model bool
+}{
+	{"hosts, one Update", oneUpdate, true},
+	{"hosts, one Update without a look", func(src string) string { return strings.Replace(oneUpdate(src), oneSkip, "", 1) }, false},
+	{"hosts, one Update that ignores the error", func(src string) string {
+		return strings.Replace(oneUpdate(src), oneSend, "		_ = r.Update(ctx, deploy)\n		return ctrl.Result{}, nil\n", 1)
+	}, false},
+	{"hosts, one Delete", func(src string) string {
+		return strings.Replace(src, "client.IgnoreNotFound(err) != nil {\n			return ctrl.Result{}, err\n		}\n", "client.IgnoreNotFound(err) != nil {\n			return ctrl.Result{}, err\n		}\n		break\n", 1)
+	}, true},
+	{"hosts, CreateOrPatch", func(src string) string { return strings.Replace(src, "CreateOrUpdate(", "CreateOrPatch(", 1) }, true},
+}
+
 // TestSimulate runs the controllers from the .go files in a cluster where requests fail, caches are late,
 // controllers stop at any point and others change things, until some time (controllers/simulate). It's
 // written in Go, and doesn't know the models: so it's a check of the models themselves. What gocube accepts
@@ -59,6 +77,21 @@ func TestSimulate(t *testing.T) {
 		uses += fmt.Sprintf("\t\"github.com/swist/gocube/controllers/%s/p%d\"\n", filepath.Base(dir), i)
 		list += fmt.Sprintf("\ttry(%q, simulate.Program{Wakes: \"Owns\", Matches: website1, New: func(c client.Client, s *runtime.Scheme) reconcile { return (&p%d.Reconciler{Client: c, Scheme: s}).Reconcile }})\n", c.name, i)
 	}
+	hosts, err := os.ReadFile("controllers/hosts/controller.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, c := range hostLoops {
+		pkg := fmt.Sprint("h", i)
+		if err := os.MkdirAll(filepath.Join(dir, pkg), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, pkg, "controller.go"), []byte(strings.Replace(c.edit(string(hosts)), "package hosts", "package "+pkg, 1)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		uses += fmt.Sprintf("\t\"github.com/swist/gocube/controllers/%s/%s\"\n", filepath.Base(dir), pkg)
+		list += fmt.Sprintf("\ttry(%q, simulate.Program{Wakes: \"Owns\", Hosts: true, Matches: hosts1, New: func(c client.Client, s *runtime.Scheme) reconcile { return (&%s.Reconciler{Client: c, Scheme: s}).Reconcile }})\n", c.name, pkg)
+	}
 	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte(strings.NewReplacer("// USES\n", uses, "// LIST\n", list).Replace(simulateMain)), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -73,6 +106,9 @@ func TestSimulate(t *testing.T) {
 		if c.body != "" {
 			good[c.name] = c.model
 		}
+	}
+	for _, c := range hostLoops {
+		good[c.name] = c.model
 	}
 	seen := 0
 	for _, part := range strings.Split(string(out), "\n== ")[1:] {

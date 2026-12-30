@@ -198,7 +198,37 @@ The proof is about one child, whichever you like. If a run deletes another child
 
 The models say it like this: in a good run, nothing is left to do for the others. So a good run never gets to a `Delete` of another child from the list. A run that does still has to show that there will be another one.
 
-It's only like that for `Create` and `Delete`. An `Update` could go on forever, so stopping after the `Update` of one child is still refused.
+An `Update` is different, because it could go on forever. If the first child gets an `Update` in every run, then the second never has its turn. So for that one, `hosts` asks for a bit more: the child was wrong before, and is right after.
+
+```go
+cs := deploy.Spec.Template.Spec.Containers
+if !missing && metav1.IsControlledBy(deploy, &site) && len(cs) == 1 && cs[0].Image == site.Spec.Image {
+	continue // leave this out, and it's refused
+}
+...
+return ctrl.Result{}, r.Update(ctx, deploy)
+```
+
+How does the proof know what was there before, when `deploy` has been changed already? By its version. A version never changes, so there's a func from versions to what they look like. Nobody can compute it, but `Get` says what it is for the version that it has read, and `Update` can ask for it:
+
+```go
+trusted proof viewAt(name, version string, owner types.UID) Deploy
+```
+
+| gocube | Meaning | Closest in Lean | Closest in TypeScript |
+|---|---|---|---|
+| `viewAt(name, version, owner)` | what this version looks like | `opaque viewAt : String → String → UID → Deploy` | `declare function viewAt(...): Deploy` |
+
+This one looks fine and is refused, for a good reason:
+
+```go
+op, err := controllerutil.CreateOrUpdate(ctx, r.Client, deploy, func() error { ... })
+if err != nil || op != controllerutil.OperationResultNone {
+	return ctrl.Result{}, err
+}
+```
+
+If the func sets `Containers` to a new list, then the defaults that the server has filled in are missing there. So the object is always different, and `CreateOrUpdate` sends an `Update` in every run. The server puts the defaults back, and the first child is never done.
 
 ## What isn't proved, and what is trusted
 
@@ -213,10 +243,11 @@ Still refused, though correct:
 - **Both finalizers off in one run, with two patches without a lock.** The first patch could reach a new Website with the same name. With a lock on the first one, it goes through.
 - **Predicates in `roles`, `rollout` and `tenant`**, and in `roles` and `tenant` also an `Update` of the parent in every run. Their models don't use `object.cube` yet.
 
-It's slower: `publish` takes 50 seconds, because of all the ways in which two finalizers can be on or off. `grants` takes 25, and `bucket` 5. With the patches in their models, `hosts` went from 15 to 35, and `website` from 4 to 11.
+It's slower: `publish` takes 50 seconds, because of all the ways in which two finalizers can be on or off. `grants` takes 25, and `bucket` 5. With patches and one `Update` per run in its model, `hosts` went from 15 to 55, and with patches `website` went from 4 to 11.
 
 ## Does it work?
 
+- The simulated cluster also ran five more loops for `hosts`: one `Update` in each run, one `Delete`, and `CreateOrPatch` got there. An `Update` without a look, and one that ignores the error, didn't. That's also a check of the argument about the other children, though not a proof.
 - `bucket` has 12 new variants, and `publish` and `grants` have 20 together. Another ten have the predicate. Twelve stop after one child. 20 of these 54 are fine and go through. The others are wrong, or the ones from above, and are refused.
 - `kube` is broken in four new places, such as a run that counts as helpful when it starts. All of them are refused.
 - The simulated cluster from [lesson 26](LESSON-26.md) ran five controllers with merge patches and `CreateOrPatch`, with failures and old caches. The two that gocube accepts got there. The three that it refuses didn't.

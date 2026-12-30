@@ -118,7 +118,7 @@ The first is induction over time: `safe` holds at the start, and no event breaks
 
 ## Correct code that is refused
 
-- **One `Update` of a child in each run**, and then return. For `Create` and `Delete` that's fine.
+- **`CreateOrUpdate` for one child in each run**, and then return. For `Create` and `Delete` that's fine. For `Update` it's fine in `hosts`, if you check first that something is wrong. [Lesson 40](../LESSON-40.md) says why.
 - **Your own way to change a label or an annotation in every run**, also if it's the same each time. Check first whether it's different.
 - **Predicates** other than `GenerationChangedPredicate`. That one is fine in `website` and `hosts`. In `bucket`, `publish` and `grants`, set `onlyGeneration` in the model.
 - **Requests that the model has nothing about.** Often another controller here has them.

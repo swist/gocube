@@ -40,7 +40,8 @@ import (
 // Deploy is the part of a Deployment that matters here.
      type Deploy struct {
 	Owned bool   // whether the Website is its controller
-	Image string // "" if there isn't exactly one container
+	One   bool   // whether it has exactly one container
+	Image string // "" if it doesn't
 }
 
                                                
@@ -55,7 +56,7 @@ import (
                                                                         
 
                                                                
-                                                                            
+                                                                                                                            
  
 
      func imageOf(d appsv1.Deployment) string {
@@ -81,10 +82,12 @@ import (
 		return true
 	}
 	if c.Site.Host {
-		return ours(c) && c.Deploy.Image == c.Site.Image
+		return c.There && right(c.Deploy, c.Site)
 	}
 	return !ours(c)
 }
+
+     func right(d Deploy, site Site) bool { return d.Owned && d.One && d.Image == site.Image }
 
      func ours(c State) bool { return c.There && c.Deploy.Owned }
 
@@ -128,7 +131,8 @@ type Write struct { tag int; c0 *struct{ f0 Deploy; f1 string }; c1 *struct{ f0 
      func merged(now, from, d Deploy, moreOwners, moreContainers bool) Deploy {
 	return Deploy{
 		Owned: kube.Pick[bool](moreOwners || from.Owned != d.Owned, d.Owned, now.Owned),
-		Image: kube.Pick[string](moreContainers || from.Image != d.Image, d.Image, now.Image),
+		One:   kube.Pick[bool](moreContainers || from.One != d.One || from.Image != d.Image, d.One, now.One),
+		Image: kube.Pick[string](moreContainers || from.One != d.One || from.Image != d.Image, d.Image, now.Image),
 	}
 }
 
@@ -148,7 +152,7 @@ type Write struct { tag int; c0 *struct{ f0 Deploy; f1 string }; c1 *struct{ f0 
 	if settled(c) || !c.There || !c.Site.Host {
 		return one(!settled(c))
 	}
-	return one(!c.Deploy.Owned) + one(c.Deploy.Image != c.Site.Image)
+	return one(!c.Deploy.Owned) + one(!c.Deploy.One || c.Deploy.Image != c.Site.Image)
 }
 
      func one(yes bool) int { return kube.Pick[int](yes, 1, 0) }
@@ -217,6 +221,24 @@ var _ func(client.Object) (client.Patch) = client.MergeFrom
 // will hear of that. In a good run, there is one.
                                                    
 
+// hostIn says that another name is that of a host too. viewAt is what a version of a Deployment looks like. A version never
+// changes, so an Update that the server took was made from what there was.
+                                                   
+                                                                  
+
+// stirred is the same run after a request about another child. heard: that starts another run.
+                                                                            
+                               
+                                                                                                                       
+                                                           
+  
+ 
+
+// helpsOther: it puts the Deployment of another host right that was wrong before.
+                                                                                                  
+                                                                                                            
+ 
+
 func _(a client.Reader, b interface { Get ( ctx context . Context , key client . ObjectKey , obj client . Object , opts ... client . GetOption ) error ; List ( ctx context . Context , list client . ObjectList , opts ... client . ListOption ) error ; } ) { b = a }                                       
                                                                                                       
                                             
@@ -228,7 +250,9 @@ func _(a client.Reader, b interface { Get ( ctx context . Context , key client .
                                                                                                                                                                       
                                                                                                                                                                
                                                                                                                                         
+                                                                                                                                                                                                                
                                                                                                                         
+                                                                                                                                                                                                                                 
                                                                                                                                                         
                                                                                                                                                                                                                                
                                                                                                                                                            
@@ -280,7 +304,8 @@ func _(a client.Writer, b interface { Create ( ctx context . Context , obj clien
                                                         
                                                                                                                                                  
     
-                                                                                                                 
+                                                                                                                                                                                                                                                 
+                                                                                                                                                                                                                  
                                                                                                                                             
                                                        
                                                                                                                                                                  
@@ -293,7 +318,12 @@ func _(a client.Writer, b interface { Create ( ctx context . Context , obj clien
                                                         
                                                                                                                                                                     
     
-                                                                                                                 
+                                                       
+                                                                                                                                                                                                                                                                                                                                               
+    
+                                                       
+                                                                                                                                                                                                                                                                                   
+    
                                                                                                                                             
                                                        
                                                                                                                                                                                          
@@ -336,7 +366,7 @@ var _ func(metav1.Object, metav1.Object, *runtime.Scheme, ...controllerutil.Owne
                            
                                 
                                                              
-                                                                                                                                                   
+                                                                                                                                                                                                                                                    
    
                                                                 
                                                                                                           
