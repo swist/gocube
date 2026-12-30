@@ -3,7 +3,7 @@ package website
 // model.cube: what this package believes about Kubernetes. If a proof about the controller is right and
 // the controller isn't, then look here.
 //
-// It's about one Website and its Deployment, from the time on when nobody else changes them any more.
+// It's about one Website and its Deployment, and about when the controller looks at them.
 
 import (
 	"context"
@@ -15,39 +15,60 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
-var _ = apierrors.IsNotFound // only contracts use it, and Go wants every import to be used
+// Only contracts use these, and Go wants every import to be used.
+var _ = apierrors.IsNotFound
+var _ = reconcile.TerminalError
+var _ = builder.ControllerManagedBy
+var _ predicate.Predicate
 
 // ---- What the proof sees of an object
 
 // Site is the part of a Website that matters here.
 pure type Site struct {
+	Wanted   bool // whether it's there, and nobody has deleted it
+	UID      types.UID
 	Replicas int32
 	Image    string
 }
 
 // Deploy is the part of a Deployment that matters here.
 pure type Deploy struct {
+	Owned    bool // whether the Website is its controller
 	Scaled   bool // whether it says how many replicas
 	Replicas int32
 	Image    string // "" if there isn't exactly one container
 }
 
 pure func viewSite(s api.Website) Site {
-	if s.Spec.Replicas == nil {
-		return Site{Replicas: 1, Image: s.Spec.Image}
-	}
-	return Site{Replicas: *s.Spec.Replicas, Image: s.Spec.Image}
+	return Site{Wanted: s.DeletionTimestamp == nil, UID: s.UID, Replicas: wanted(s), Image: s.Spec.Image}
 }
 
-pure func viewDeploy(d appsv1.Deployment) Deploy {
-	if d.Spec.Replicas == nil {
-		return Deploy{Scaled: false, Replicas: 0, Image: imageOf(d)}
+pure func wanted(s api.Website) int32 {
+	if s.Spec.Replicas == nil {
+		return 1
 	}
-	return Deploy{Scaled: true, Replicas: *d.Spec.Replicas, Image: imageOf(d)}
+	return *s.Spec.Replicas
+}
+
+// controls says that one of refs is for the controller, and has this UID.
+trusted proof controls(refs []metav1.OwnerReference, uid types.UID) bool
+
+proof viewDeploy(d appsv1.Deployment, owner types.UID) Deploy {
+	return Deploy{Owned: controls(d.OwnerReferences, owner), Scaled: d.Spec.Replicas != nil, Replicas: replicasOf(d), Image: imageOf(d)}
+}
+
+pure func replicasOf(d appsv1.Deployment) int32 {
+	if d.Spec.Replicas == nil {
+		return 0
+	}
+	return *d.Spec.Replicas
 }
 
 pure func imageOf(d appsv1.Deployment) string {
@@ -57,19 +78,29 @@ pure func imageOf(d appsv1.Deployment) string {
 	return d.Spec.Template.Spec.Containers[0].Image
 }
 
-// ---- The server
+// ---- The cluster
 
-pure type Server struct {
+pure type Cluster struct {
 	Site    Site
 	There   bool // whether there's a Deployment
 	Deploy  Deploy
 	Version string
+
+	// The queue of the controller. Due also counts a change that the watch hasn't told it about yet.
+	Due     bool // whether another run will start
+	Running bool // whether one is going on. There's never more than one for the same Website
 }
 
 // matches is what the controller is for. Read this one first.
-pure func matches(s Server) bool {
-	return s.There && s.Deploy.Scaled && s.Deploy.Replicas == s.Site.Replicas && s.Deploy.Image == s.Site.Image
+pure func matches(c Cluster) bool {
+	return !c.Site.Wanted ||
+		c.There && c.Deploy.Scaled && c.Deploy.Replicas == c.Site.Replicas && c.Deploy.Image == c.Site.Image
 }
+
+// settled is a match that the controller hears about if somebody breaks it.
+pure func settled(c Cluster) bool { return matches(c) && (!c.Site.Wanted || c.Deploy.Owned) }
+
+pure func ours(c Cluster) bool { return c.There && c.Deploy.Owned }
 
 data Write {
 	Create(d Deploy, version string)
@@ -77,56 +108,108 @@ data Write {
 	Delete()
 }
 
-// apply is what the server does with a request.
-pure func apply(s Server, w Write) Server {
+// takes says whether the server does what a request asks for.
+pure func takes(c Cluster, w Write) bool {
 	switch w {
 	case Create(d, version):
-		if s.There {
-			return s // the name is taken
-		}
-		return Server{Site: s.Site, There: true, Deploy: d, Version: version}
+		return !c.There // or the name is taken
 	case Update(d, seen, version):
-		if !s.There || seen != "" && seen != s.Version {
-			return s // somebody was faster
-		}
-		return Server{Site: s.Site, There: true, Deploy: d, Version: version}
+		return c.There && (seen == "" || seen == c.Version) // or somebody was faster
 	case Delete():
-		return Server{Site: s.Site, There: false, Deploy: s.Deploy, Version: s.Version}
+		return c.There
+	}
+}
+
+// apply is what happens if a request arrives.
+pure func apply(c Cluster, w Write) Cluster {
+	if takes(c, w) {
+		return changed(c, w)
+	}
+	return c
+}
+
+// A change to a Deployment puts its owner in the queue, before the change and after it.
+pure func changed(c Cluster, w Write) Cluster {
+	switch w {
+	case Create(d, version):
+		return Cluster{Site: c.Site, There: true, Deploy: d, Version: version, Due: c.Due || d.Owned, Running: c.Running}
+	case Update(d, seen, version):
+		return Cluster{Site: c.Site, There: true, Deploy: d, Version: version, Due: c.Due || c.Deploy.Owned || d.Owned, Running: c.Running}
+	case Delete():
+		return Cluster{Site: c.Site, There: false, Deploy: c.Deploy, Version: c.Version, Due: c.Due || c.Deploy.Owned, Running: c.Running}
 	}
 }
 
 // ---- What can happen
 
 data Event {
-	Nothing()        // also a crash, or a request that failed
-	Arrives(w Write) // a request of the controller
-	Finishes()       // the end of a good run: nothing failed, and it read what there was
-	Others(s Server) // somebody else changes something
+	Nothing()               // also a request that failed
+	Arrives(w Write)        // a request of the controller
+	Starts(more bool)       // a run starts. Something else may still be in the queue
+	Ends(good, again bool)  // a run ends. It was a good one if nothing failed and it read what there was
+	Restarts()              // the program crashes and starts again, and then it looks at every Website
+	Others(to Cluster)      // somebody else changes something
 }
 
-pure func after(s Server, e Event) Server {
+pure func after(c Cluster, e Event) Cluster {
 	switch e {
 	case Nothing():
-		return s
+		return c
 	case Arrives(w):
-		return apply(s, w)
-	case Finishes():
-		return s
-	case Others(s2):
-		return s2
+		return apply(c, w)
+	case Starts(more):
+		return Cluster{Site: c.Site, There: c.There, Deploy: c.Deploy, Version: c.Version, Due: more, Running: true}
+	case Ends(good, again):
+		return Cluster{Site: c.Site, There: c.There, Deploy: c.Deploy, Version: c.Version, Due: c.Due || again, Running: false}
+	case Restarts():
+		return Cluster{Site: c.Site, There: c.There, Deploy: c.Deploy, Version: c.Version, Due: true, Running: false}
+	case Others(to):
+		return Cluster{Site: to.Site, There: to.There, Deploy: to.Deploy, Version: to.Version, Due: c.Due || heard(c, to), Running: c.Running}
 	}
 }
 
-// kept is what the controller has to do. The contracts below ask for it, and GetsThere needs it.
-pure func kept(s Server, e Event) bool {
+// heard says whether the controller hears of a change by somebody else: if it's to the Website, or to
+// a Deployment that has it as its owner, before or after.
+pure func heard(c, to Cluster) bool {
+	return c.Site != to.Site || (ours(c) || ours(to)) && !same(c, to)
+}
+
+pure func same(c, to Cluster) bool {
+	return c.There == to.There && c.Version == to.Version && c.Deploy == to.Deploy
+}
+
+// kept is the first thing that the controller has to do: get there, and break nothing.
+pure func kept(c Cluster, e Event) bool {
 	switch e {
 	case Nothing():
 		return true
 	case Arrives(w):
-		return !matches(s) || matches(apply(s, w)) // no request breaks a match
-	case Finishes():
-		return matches(s) // a good run ends in one
-	case Others(s2):
+		return !settled(c) || settled(apply(c, w)) // no request breaks a match
+	case Starts(more):
+		return true
+	case Ends(good, again):
+		return !good || settled(c) // a good run ends in one
+	case Restarts():
+		return true
+	case Others(to):
+		return true
+	}
+}
+
+// wakes is the second one: it only stops if it's done, or if it will be called again.
+pure func wakes(c Cluster, e Event) bool {
+	switch e {
+	case Nothing():
+		return true
+	case Arrives(w):
+		return true
+	case Starts(more):
+		return true
+	case Ends(good, again):
+		return again || c.Due || settled(c)
+	case Restarts():
+		return true
+	case Others(to):
 		return true
 	}
 }
@@ -137,9 +220,13 @@ pure func isGood(e Event) bool {
 		return false
 	case Arrives(w):
 		return false
-	case Finishes():
-		return true
-	case Others(s2):
+	case Starts(more):
+		return false
+	case Ends(good, again):
+		return good
+	case Restarts():
+		return false
+	case Others(to):
 		return false
 	}
 }
@@ -150,9 +237,13 @@ pure func isCalm(e Event) bool {
 		return true
 	case Arrives(w):
 		return true
-	case Finishes():
+	case Starts(more):
 		return true
-	case Others(s2):
+	case Ends(good, again):
+		return true
+	case Restarts():
+		return true
+	case Others(to):
 		return false
 	}
 }
@@ -161,9 +252,11 @@ pure func isCalm(e Event) bool {
 
 // Run is what one call of Reconcile has to do with. No code can see it.
 pure type Run struct {
-	Now  Server
-	Key  types.NamespacedName // the Website that this is about
-	Good bool                 // nothing fails, and what it reads is what there is
+	Now    Cluster
+	Before Cluster              // right before the last request arrived
+	Key    types.NamespacedName // the Website that this is about
+	Calm   bool                 // nobody else changes anything, and the caches know what others did before
+	Good   bool                 // also nothing fails, and what it reads is what there is
 }
 
 proof var run Run
@@ -173,31 +266,61 @@ pure func isIt(d appsv1.Deployment, key types.NamespacedName) bool {
 }
 
 // newVersion is the version that the server gives an object when it stores it.
-trusted proof newVersion(s Server) string
+trusted proof newVersion(c Cluster) string
 
-// A cache can be behind on what the controller itself did. But the same version is the same object.
-pure func older(d appsv1.Deployment, now Server) bool {
-	return d.ResourceVersion != "" && (!now.There || d.ResourceVersion != now.Version || viewDeploy(d) == now.Deploy)
+// goesOn is what others may have done from one call to the next.
+pure func goesOn(from, to Cluster) bool {
+	return to.Due || !from.Due && !heard(from, to)
 }
 
-pure func isNow(d appsv1.Deployment, now Server) bool {
-	return now.There && viewDeploy(d) == now.Deploy && d.ResourceVersion == now.Version
+// still is what a calm run can count on.
+pure func still(from, to Cluster) bool { return from.Site == to.Site && same(from, to) }
+
+pure func became(now, c Cluster) bool { return still(c, now) && now.Due == c.Due }
+
+pure func sameRun(a, b Run) bool { return a.Key == b.Key && a.Calm == b.Calm && a.Good == b.Good }
+
+// missed says that the controller will hear of something that it doesn't know yet.
+pure func missed(r Run) bool { return r.Now.Due && !r.Calm }
+
+proof isNow(d appsv1.Deployment, now Cluster) bool {
+	return now.There && viewDeploy(d, now.Site.UID) == now.Deploy && d.ResourceVersion == now.Version
 }
 
 trusted type client.Reader interface {
+	// If it isn't what there is now, then somebody has changed it since, and the controller will hear of
+	// that if the Website is or was the owner.
 	Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error
 		requires obj != nil
 		preserves owns(obj) && owns(&run)
-		ensures run == old(run)
+		ensures sameRun(run, old(run)) && goesOn(old(run.Now), run.Now)
+		ensures !run.Calm || still(old(run.Now), run.Now)
+		ensures !run.Good || run.Calm
 		ensures whenIs(obj, func(s *api.Website) bool { return err != nil || s.Name == key.Name && s.Namespace == key.Namespace })
-		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return err != nil || viewSite(*s) == run.Now.Site && s.DeletionTimestamp == nil })
-		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return !run.Good || err == nil })
-		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return err != nil || isIt(*d, key) })
-		ensures key != run.Key || whenIs(obj, func(d *appsv1.Deployment) bool { return err != nil || older(*d, run.Now) })
-		ensures key != run.Key || whenIs(obj, func(d *appsv1.Deployment) bool {
-			return !run.Good || err == nil && isNow(*d, run.Now) || !run.Now.There && apierrors.IsNotFound(err)
-		})
+		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return err != nil || missed(run) || viewSite(*s) == run.Now.Site })
+		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return !apierrors.IsNotFound(err) || missed(run) || !run.Now.Site.Wanted })
+		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return !run.Good || err == nil || !run.Now.Site.Wanted })
+		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return err != nil || isIt(*d, key) && d.ResourceVersion != "" })
+		ensures key != run.Key || whenIs(obj, func(d *appsv1.Deployment) bool { return err != nil || run.Now.Due || isNow(*d, run.Now) || !controls(d.OwnerReferences, run.Now.Site.UID) && !ours(run.Now) })
+		ensures key != run.Key || whenIs(obj, func(d *appsv1.Deployment) bool { return !apierrors.IsNotFound(err) || run.Now.Due || !ours(run.Now) })
+		ensures key != run.Key || whenIs(obj, func(d *appsv1.Deployment) bool { return !run.Good || err == nil && isNow(*d, run.Now) || !run.Now.There && apierrors.IsNotFound(err) })
 	...
+}
+
+// reached says when a request arrived: others may have been faster.
+pure func reached(was, now Run) bool {
+	return sameRun(was, now) && goesOn(was.Now, now.Before) && (!now.Calm || still(was.Now, now.Before))
+}
+
+// did says what a request w to our Deployment did. An error can also mean that only the answer got lost.
+pure func did(now Run, w Write, err error) bool {
+	if !takes(now.Before, w) {
+		return err != nil && became(now.Now, now.Before)
+	}
+	if err == nil {
+		return became(now.Now, changed(now.Before, w))
+	}
+	return !now.Good && (became(now.Now, now.Before) || became(now.Now, changed(now.Before, w)))
 }
 
 // Each request has to keep what kept says, unless it's about another object. A request to change or
@@ -208,35 +331,32 @@ trusted type client.Writer interface {
 		preserves owns(obj) && owns(&run)
 		requires whenIs(obj, func(s *api.Website) bool { return false })
 		requires whenIs(obj, func(d *appsv1.Deployment) bool {
-			return !isIt(*d, run.Key) || kept(run.Now, Arrives(Create(viewDeploy(*d), newVersion(run.Now))))
+			return !run.Calm || !isIt(*d, run.Key) || kept(run.Now, Arrives(Create(viewDeploy(*d, run.Now.Site.UID), newVersion(run.Now))))
 		})
-		ensures run.Good == old(run.Good) && run.Key == old(run.Key)
+		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return isIt(old(*d), run.Key) || run == old(run) })
+		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return !isIt(old(*d), run.Key) || reached(old(run), run) })
 		ensures whenIs(obj, func(d *appsv1.Deployment) bool {
-			return run.Now == old(run.Now) && (!run.Good || !isIt(old(*d), run.Key)) ||
-				isIt(old(*d), run.Key) && run.Now == after(old(run.Now), Arrives(Create(old(viewDeploy(*d)), newVersion(old(run.Now)))))
+			return !isIt(old(*d), run.Key) || did(run, Create(viewDeploy(old(*d), run.Before.Site.UID), newVersion(run.Before)), err)
 		})
-		ensures whenIs(obj, func(d *appsv1.Deployment) bool {
-			return !run.Good || !isIt(old(*d), run.Key) || err == nil && !old(run.Now.There) || old(run.Now.There) && apierrors.IsAlreadyExists(err)
-		})
+		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return !isIt(old(*d), run.Key) || !run.Good || !run.Before.There || apierrors.IsAlreadyExists(err) })
 	Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error
 		requires obj != nil
 		preserves owns(obj) && owns(&run)
 		requires whenIs(obj, func(s *api.Website) bool { return false })
 		requires whenIs(obj, func(d *appsv1.Deployment) bool {
-			return !isIt(*d, run.Key) || kept(run.Now, Arrives(Update(viewDeploy(*d), d.ResourceVersion, newVersion(run.Now))))
+			return !run.Calm || !isIt(*d, run.Key) || kept(run.Now, Arrives(Update(viewDeploy(*d, run.Now.Site.UID), d.ResourceVersion, newVersion(run.Now))))
 		})
-		ensures run.Good == old(run.Good) && run.Key == old(run.Key)
+		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return isIt(old(*d), run.Key) || run == old(run) })
+		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return !isIt(old(*d), run.Key) || reached(old(run), run) })
 		ensures whenIs(obj, func(d *appsv1.Deployment) bool {
-			return run.Now == old(run.Now) && (!run.Good || !isIt(old(*d), run.Key)) ||
-				isIt(old(*d), run.Key) && run.Now == after(old(run.Now), Arrives(Update(old(viewDeploy(*d)), old(d.ResourceVersion), newVersion(old(run.Now)))))
+			return !isIt(old(*d), run.Key) || did(run, Update(viewDeploy(old(*d), run.Before.Site.UID), old(d.ResourceVersion), newVersion(run.Before)), err)
 		})
 	Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error
 		requires obj != nil && reads(obj)
 		preserves owns(&run)
 		requires whenIs(obj, func(s *api.Website) bool { return false })
-		requires whenIs(obj, func(d *appsv1.Deployment) bool { return !isIt(*d, run.Key) || kept(run.Now, Arrives(Delete())) })
-		ensures run.Good == old(run.Good) && run.Key == old(run.Key)
-		ensures run.Now == old(run.Now) || run.Now == after(old(run.Now), Arrives(Delete()))
+		requires whenIs(obj, func(d *appsv1.Deployment) bool { return !run.Calm || !isIt(*d, run.Key) || kept(run.Now, Arrives(Delete())) })
+		ensures run == old(run) || reached(old(run), run) && did(run, Delete(), err)
 	Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error
 		requires false
 	DeleteAllOf(ctx context.Context, obj client.Object, opts ...client.DeleteAllOfOption) error
@@ -251,5 +371,44 @@ trusted func ctrl.SetControllerReference(owner, controlled metav1.Object, scheme
 	preserves owns(controlled)
 	ensures !run.Good || err == nil
 	ensures whenIs(controlled, func(d *appsv1.Deployment) bool {
-		return viewDeploy(*d) == old(viewDeploy(*d)) && d.Name == old(d.Name) && d.Namespace == old(d.Namespace) && d.ResourceVersion == old(d.ResourceVersion)
+		return replicasOf(*d) == old(replicasOf(*d)) && (d.Spec.Replicas == nil) == old(d.Spec.Replicas == nil) && imageOf(*d) == old(imageOf(*d)) && d.Name == old(d.Name) && d.Namespace == old(d.Namespace) && d.ResourceVersion == old(d.ResourceVersion)
 	})
+	ensures err != nil || whenIs(owner, func(s *api.Website) bool {
+		return whenIs(controlled, func(d *appsv1.Deployment) bool { return controls(d.OwnerReferences, s.UID) })
+	})
+
+trusted func metav1.IsControlledBy(obj metav1.Object, owner metav1.Object) bool
+	requires obj != nil && owner != nil && reads(obj) && reads(owner)
+	ensures whenIs(owner, func(s *api.Website) bool {
+		return whenIs(obj, func(d *appsv1.Deployment) bool { return result == controls(d.OwnerReferences, s.UID) })
+	})
+
+// After any other error, the controller tries again.
+trusted func reconcile.TerminalError(wrapped error) error
+	requires false
+
+// ---- What the manager listens to
+
+// These say what puts a Website in the queue: a change to one, and a change to a Deployment of one.
+trusted proof hearsSites(b builder.Builder) bool
+trusted proof hearsDeployments(b builder.Builder) bool
+
+// With options, it may leave out some changes.
+trusted func (b *builder.Builder) For(object client.Object, opts ...builder.ForOption) *builder.Builder
+	requires object != nil && reads(object)
+	preserves owns(b)
+	ensures result == b
+	ensures len(opts) != 0 || whenIs(object, func(s *api.Website) bool { return hearsSites(*b) })
+	ensures hearsDeployments(*b) == old(hearsDeployments(*b))
+trusted func (b *builder.Builder) Owns(object client.Object, opts ...builder.OwnsOption) *builder.Builder
+	requires object != nil && reads(object)
+	preserves owns(b)
+	ensures result == b
+	ensures len(opts) != 0 || whenIs(object, func(d *appsv1.Deployment) bool { return hearsDeployments(*b) })
+	ensures hearsSites(*b) == old(hearsSites(*b))
+trusted func (b *builder.Builder) WithEventFilter(p predicate.Predicate) *builder.Builder
+	requires false
+trusted func (b *builder.Builder) Complete(r reconcile.Reconciler) error
+	requires r != nil
+	requires owns(b) && hearsSites(*b) && hearsDeployments(*b)
+	ensures owns(b)

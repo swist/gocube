@@ -185,10 +185,11 @@ How checked code deals with memory that changes. Lessons 10 to 17 work today. **
 - **An interface may hide that a method uses one**, if only code outside of the package calls that method through it. The manager needs that. Otherwise the caller would believe that nothing has changed.
 - **`whenIs` is only for contracts**, and it says nothing if the type isn't known. Code has a type switch for that.
 - **The package's own contracts replace those in `std`.** So the model needs no support from the checker, and two packages can have different ones.
+- **The queue is one bool**, which also counts changes that the watch hasn't delivered yet. So the model needs no list of events, and an old read is fine if the controller will hear of it.
 
 ## Later
 
-**The rest of the Kubernetes rules as a file.** That needs a way to use the contract of a checked func in a proof, one model for all types of objects, and what wakes the controller. Lesson 29 has a table.
+**The rest of the Kubernetes rules as a file.** That needs a way to use the contract of a checked func in a proof, and one model for all types of objects. Lesson 29 has a table.
 
 **Counting what's left in the cluster.** A controller that scales up and down by the length of a list needs the number of objects with some property.
 

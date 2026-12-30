@@ -549,6 +549,29 @@ func refuteFrom(level, depth int, todo, atoms []Fact, bits uint, cases *int) (no
 		return refuteFrom(level, depth, append(rest, now...), atoms, bits, cases)
 	}
 	split = rest
+	// First comes what says A or B. That two bools are the same only matters after that, and whether a
+	// number is below or above another one if nothing else helps.
+	rank := func(f Fact) int {
+		v, ok := f.V.(VIf)
+		if !ok {
+			return 2
+		}
+		_, a := v.Then.(VLit)
+		_, b := v.Else.(VLit)
+		if a || b {
+			return 0
+		}
+		return 1
+	}
+	best := 0
+	for i, f := range split {
+		if rank(f) < rank(split[best]) {
+			best = i
+		}
+	}
+	first := split[best]
+	copy(split[1:best+1], split[:best])
+	split[0] = first
 	me := uint64(1) << min(depth, 63)
 	var one, two []Fact
 	switch f := split[0]; v := f.V.(type) {

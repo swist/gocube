@@ -4,7 +4,7 @@
 package website
 
 // time.cube: from single events to "from some time on, it matches". Everything here is a proof, and
-// nothing in it is about Kubernetes but the words. It's the same as in lesson 29.
+// nothing in it is about Kubernetes but the words. GetsThere at the end is the claim. Lesson 30 has the way there.
 
 type Time struct { tag int; c1 *struct{ f0 Time } }; func Start() Time { return Time{tag: 0} }; func Next(x0 Time) Time { return Time{tag: 1, c1: &struct{ f0 Time }{x0}} }           
         
@@ -64,41 +64,99 @@ type Time struct { tag int; c1 *struct{ f0 Time } }; func Start() Time { return 
 
 // History is all that ever happens to one Website.
                           
-                            
+                             
                            
                                                            
  
 
-                                                                                                                       
-           
-                
-                                  
-                 
-                                            
-                 
-                                  
-                 
-                                   
-  
- 
+// comes: a good run ends right now, or there's nothing left to do.
+     func comes(c Cluster, e Event) bool { return isGood(e) || !c.Due && !c.Running }
 
-                                                                                                                                                
+// goingOn: the controller is done, or it's at work, or it will be. This holds at every time.
+     func goingOn(c Cluster) bool { return c.Due || c.Running || settled(c) }
+
+                                                                                                                                                                       
            
                 
-            
-                 
                                                  
                  
-            
+                                                                    
+                   
+                                                                      
+                        
+                                                                           
                  
-                                   
+                                                                    
+                 
+                                                                    
   
  
 
+                                                                                                                                                 
+           
+                
+                                             
+                 
+                                                                
+                   
+                                                                  
+                        
+                                                                       
+                 
+                                                                
+                 
+                                                                
+  
+ 
+
+// If a request changes a Deployment that is ours, or makes it ours, then another run is due.
+                                                                                             
+           
+                         
+                                                           
+                               
+                                                                 
+               
+                                                 
+  
+ 
+
+// Nobody has to be calm here.
+                                                                                                                 
+           
+                
+                                       
+                 
+                                
+                   
+                                                            
+                        
+                                                                 
+                 
+                                                          
+                 
+                                                          
+  
+ 
 
 // Follow: what holds after an event holds at the next time.
-                                                                                                              
-                                                                                                    
+                                                                                                                          
+                                                                                              
+ 
+
+// AlwaysGoingOn: at every time the cluster matches, or a run is going on, or one is due.
+//
+// Lean:  ∀ t, goingOn (at t)
+                               
+                                       
+                                                      
+                                   
+           
+              
+               
+                   
+                                                                                                                                 
+  
  
 
 // Unshift: a clock that starts at from shows the same history.
@@ -111,33 +169,37 @@ type Time struct { tag int; c1 *struct{ f0 Time } }; func Start() Time { return 
   
  
 
-// GoodRunAfter: some good run ends after from.
+// ComesAfter: some time after from, a good run ends, or the controller has nothing left to do.
 //
-// Lean:  ∃ wait, isGood (what (from + wait))
-                                                     
-          
-                                               
+// Lean:  ∃ wait, comes (at (from + wait)) (what (from + wait))
+                                                   
+           
+                                                                        
  
 
 // GetsThere: from some time on, the cluster matches, and it stays like that.
 //
+//   - starts: when the program starts, it looks at every Website. That's assumed.
 //   - calm: the others have stopped, and the caches have seen what they did. That's assumed.
-//   - good: some run after that is a good one. That's assumed too.
-//   - does: the controller keeps its contract. That's what gocube proves about the code.
+//   - fair: what's in the queue gets its run, and if that goes on for long enough, then one of these
+//     is a good one. That's assumed too.
+//   - wakes and does: the controller keeps its contract. That's what gocube proves about the code.
                                       
+                                       
+                                                      
                                                                 
-                            
                                                                                        
+                          
                                                                  
                                  
-                                                                     
+                                                                                          
                                                                     
    
-                                                                                                      
-                                                                                                             
+                                                                                                                             
+                                                                                                                                                                                 
     
                                                                                                        
-                                                                                                                         
+                                                                                                                                  
     
-                        
+                         
  
