@@ -192,7 +192,7 @@ func (ck *Checker) variable(d *Decl) {
 			}
 			for _, f := range c2.Facts {
 				if w, ok := swap(f.V); ok && mentionsName(w, opaque+d.Name) {
-					ck.Axioms = append(ck.Axioms, Fact{w, f.Is, 0})
+					ck.Axioms = append(ck.Axioms, Fact{w, f.Is})
 				}
 			}
 			for _, m := range c2.Held {

@@ -301,11 +301,12 @@ func (c Ctx) count(id *Ident, e *Call) (Term, Value) {
 // tidy adds up a sum, and splits it in what is added and what is taken away. Going around
 // the end of an int makes no difference to that. If there is too much to add up, ok is false.
 func (c Ctx) tidy(v Value) (plus, minus Value, ok bool) {
-	l := &linearSums{level: c.level(), bits: 64}
-	var f form
-	l.add(&f, v, 1)
-	if l.tooBig {
-		return nil, nil, false
+	l := &linear{level: c.level()}
+	l.add(v, 1)
+	for _, k := range append(l.times[:len(l.times):len(l.times)], l.constant) {
+		if k > 1<<30 || k < -1<<30 {
+			return nil, nil, false
+		}
 	}
 	var sides [2]Value
 	put := func(x Value, k int64) {
@@ -322,12 +323,12 @@ func (c Ctx) tidy(v Value) (plus, minus Value, ok bool) {
 			*side = prim("+", *side, x)
 		}
 	}
-	for i, x := range l.vals {
-		if k := int64(f.times[i]); k != 0 {
+	for i, x := range l.unknowns {
+		if k := l.times[i]; k != 0 {
 			put(x, k)
 		}
 	}
-	if n := f.c.plus; n > 0 {
+	if n := l.constant; n > 0 {
 		put(VLit{n}, 1)
 	} else if n < 0 {
 		put(VLit{-n}, -1)

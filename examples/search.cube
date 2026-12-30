@@ -1,0 +1,25 @@
+//go:build ignore
+
+package main
+
+// Search finds the first place in xs where something is that isn't below x. If xs is sorted, then x
+// is there or nowhere.
+//
+// The sum in (low + high) / 2 can wrap around, and then mid is negative. So that is refused.
+pure func Search(xs []int, x int) int
+	ensures 0 <= result && result <= len(xs)
+{
+	low, high := 0, len(xs)
+	for low < high
+		invariant 0 <= low && low <= high && high <= len(xs)
+		decreases high - low
+	{
+		mid := low + (high-low)/2
+		if xs[mid] < x {
+			low = mid + 1
+		} else {
+			high = mid
+		}
+	}
+	return low
+}

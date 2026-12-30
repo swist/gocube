@@ -30,6 +30,7 @@ proof NotNot(b bool) Not(Not(b)) == b {
 
 - **The checker isn't proved sound.** It has tests for false claims that it must refuse, but it may still accept a wrong proof. Don't rely on it for anything that matters.
 - **It covers a part of Go**: pure, terminating functions over numbers, strings, bools, slices, maps, structs and its own data types. Funcs and methods that change memory through pointers can be checked too, and so can goroutines with `sync.WaitGroup`, `sync.Mutex`, `sync.RWMutex` and channels. Maps work too. It refuses programs that may wait or loop for ever, but not a func that keeps calling itself. 89 of the 94 programs in A Tour of Go pass, see [`tour/`](tour), and the other five hang, leak, panic or don't compile. Code that isn't checked can be used if you write down what you believe about it, and for parts of Go's library that has been done.
+- **You also trust [Z3](https://github.com/Z3Prover/z3)**, which answers the questions about numbers and cases, and the translation of those questions in `smt.go`. The paths are checked without it.
 - **Ordinary Go isn't checked.** If it calls a checked function without meeting its `requires`, nothing stops it.
 - **Claude, Anthropic's AI model, wrote the code and the lessons**, directed by [swist](https://github.com/swist), as a way to learn cubical type theory.
 
@@ -37,7 +38,7 @@ The idea comes from [Rattle](https://github.com/anthropics/rattle), which does t
 
 ## Try it
 
-You need Go 1.27 or later.
+You need Go 1.27 or later, and Z3 4.8.12 or later: `brew install z3`, `apt install z3` or `pip install z3-solver`. If it isn't in your `PATH`, set `GOCUBE_Z3` to where it is. The Go that comes out needs neither gocube nor Z3.
 
 ```sh
 git clone https://github.com/swist/gocube

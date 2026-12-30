@@ -322,37 +322,6 @@ func (c Ctx) structField(e *Sel, x Term, data VData) (Term, Value) {
 	}, ty
 }
 
-// structsIn adds the structs whose fields v uses to known. It doesn't look inside
-// an unfinished if or a function, where they may depend on a condition.
-func structsIn(level int, v Value, known []VElim) []VElim {
-	visit := func(vs ...Value) {
-		for _, v := range vs {
-			known = structsIn(level, v, known)
-		}
-	}
-	switch v := v.(type) {
-	case VPrim:
-		visit(v.Args...)
-	case VApp:
-		visit(v.Fn, v.Arg)
-		if v.Ends != nil {
-			visit(v.Ends[0], v.Ends[1])
-		}
-	case VCon:
-		visit(v.Args...)
-	case VElim:
-		if visit(v.X); v.D.Struct {
-			for _, k := range known {
-				if k.D == v.D && equal(level, k.X, v.X) {
-					return known
-				}
-			}
-			known = append(known, v)
-		}
-	}
-	return known
-}
-
 // ends gives the values at 0 and 1 of an int that is part way along a path.
 func ends(v Value) (from, to Value, ok bool) {
 	switch v := v.(type) {

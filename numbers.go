@@ -13,7 +13,6 @@ package main
 
 import (
 	"go/token"
-	"strings"
 )
 
 // limits gives the smallest and the largest value. An int and a uint have as many bits
@@ -160,10 +159,10 @@ func unsigned(p VPrim) Value {
 // hasRule reports whether there is something to know about the result of an operation.
 func hasRule(op string) bool {
 	switch op {
-	case "-", "/", "%", "u/", "u%", "&", "|", "^", "&^", ">>", "u>>":
+	case "/", "%", "u/", "u%", "&", "|", "^", "&^", ">>", "u>>":
 		return true
 	}
-	return strings.HasPrefix(op, cutTo)
+	return false
 }
 
 func both(vs ...Value) Value {
@@ -179,33 +178,15 @@ func implies(a, b Value) Value {
 	return choose(a, func() Value { return b }, func() Value { return VLit{true} })
 }
 
-// rule says what is always true of v, which is the result of an operation. bits is the
-// size of an int.
-func rule(v VPrim, bits uint) Value {
+// rule says what is always true of v, which is the result of an operation. For + and - there is
+// none, because Z3 knows how to add.
+func rule(v VPrim) Value {
 	zero := VLit{int64(0)}
-	if name, ok := strings.CutPrefix(v.Op, cutTo); ok {
-		x := v.Args[0]
-		low, high := VLit{limits[name][0]}, VLit{limits[name][1]}
-		if bits == 32 && (name == "int32" || name == "uint32") {
-			return prim("==", v, x) // it has all the bits
-		}
-		// If x is just too big or too small, it goes round once.
-		size := limits[name][1] - limits[name][0] + 1
-		round := func(n int64) Value { return prim("==", v, VPrim{Op: "+", Args: []Value{x, VLit{n}}}) }
-		return both(prim("<=", low, v), prim("<=", v, high), choose(prim("<=", low, x),
-			func() Value {
-				return choose(prim("<=", x, high), func() Value { return prim("==", v, x) },
-					func() Value { return implies(prim("<=", x, VLit{limits[name][1] + size}), round(-size)) })
-			},
-			func() Value { return implies(prim("<=", VLit{limits[name][0] - size}, x), round(size)) }))
-	}
 	x, y := v.Args[0], v.Args[1]
 	if r := bitRule(v, x, y); r != nil {
 		return r
 	}
 	switch v.Op {
-	case "-":
-		return differenceRule(v)
 	case "/", "u/":
 		return implies(both(prim("<=", zero, x), prim("<", zero, y)), both(prim("<=", zero, v), prim("<=", v, x)))
 	case "u%":
