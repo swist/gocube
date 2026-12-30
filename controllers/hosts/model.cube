@@ -170,6 +170,10 @@ proof isNow(d appsv1.Deployment, now State) bool {
 	return now.There && viewDeploy(d, now.Site.UID) == now.Deploy && d.ResourceVersion == now.Version
 }
 
+// listed says that another name was in a list of this run. If there's no such Deployment any more, then the controller
+// will hear of that. In a good run, there is one.
+trusted proof listed(names Names, name string) bool
+
 trusted type client.Reader interface {
 	// If it isn't what there is now, then somebody has changed it since, and the controller will hear of
 	// that if the Website is or was the owner.
@@ -198,6 +202,9 @@ trusted type client.Reader interface {
 		})
 		ensures whenIs(list, func(l *appsv1.DeploymentList) bool {
 			return err != nil || run.Now.Due && !run.Good || !ours(run.Now.State) || !lists(opts, run.Key.Child.Namespace) || !every(l.Items, func(i int, d appsv1.Deployment) bool { return !isIt(d, run.Key.Child) })
+		})
+		ensures whenIs(list, func(l *appsv1.DeploymentList) bool {
+			return err != nil || every(l.Items, func(i int, d appsv1.Deployment) bool { return isIt(d, run.Key.Child) || listed(run.Key, d.Name) })
 		})
 	...
 }
@@ -249,12 +256,17 @@ trusted type client.Writer interface {
 			return !isIt(old(*d), run.Key.Child) || kube.Did(controller(), run, Update(viewDeploy(old(*d), run.Before.State.Site.UID), old(d.ResourceVersion), newVersion(run.Before.State)), err)
 		})
 		ensures !run.Good || err == nil
+	// In a good run, nothing is left to do for the other names, so it doesn't delete one that was in the list. There will be
+	// such a run: the same proof goes for the other names, so each Delete brings one of them closer, and there are only so
+	// many. That's an argument, and not a proof.
 	Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error
 		requires obj != nil && reads(obj)
 		preserves owns(&run)
 		requires whenIs(obj, func(s *api.Website) bool { return false })
 		requires whenIs(obj, func(d *appsv1.Deployment) bool { return !isIt(*d, run.Key.Child) || kube.Allowed(controller(), run, Delete()) && mayDelete(run) })
-		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return isIt(*d, old(run.Key.Child)) || run == old(run) })
+		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return isIt(*d, old(run.Key.Child)) || kube.Elsewhere(old(run), run, err == nil && controls(d.OwnerReferences, run.Now.State.Site.UID)) })
+		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return isIt(*d, run.Key.Child) || !run.Good || err != nil && !listed(run.Key, d.Name) })
+		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return isIt(*d, run.Key.Child) || !apierrors.IsNotFound(err) || !listed(run.Key, d.Name) || !controls(d.OwnerReferences, run.Now.State.Site.UID) || run.Now.Due })
 		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return !isIt(*d, old(run.Key.Child)) || kube.Reached(controller(), old(run), run) && kube.Did(controller(), run, Delete(), err) })
 		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return !isIt(*d, old(run.Key.Child)) || !apierrors.IsNotFound(err) || !run.Before.State.There })
 		ensures !run.Good || err == nil || apierrors.IsNotFound(err)

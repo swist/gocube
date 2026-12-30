@@ -252,6 +252,10 @@ var _ func(types.NamespacedName, string) (string) = nameOf
 // done: nothing is left to do for this name, or the controller will be called again.
                                                                                                  
 
+// listed says that another name was in a list of this run. If there's no such ClusterRole any more, then the controller
+// will hear of that. In a good run, there is one.
+                                                   
+
 func _(a client.Reader, b interface { Get ( ctx context . Context , key client . ObjectKey , obj client . Object , opts ... client . GetOption ) error ; List ( ctx context . Context , list client . ObjectList , opts ... client . ListOption ) error ; } ) { b = a }                                       
                                                                                                       
                                                                                                   
@@ -278,6 +282,9 @@ func _(a client.Reader, b interface { Get ( ctx context . Context , key client .
                                                              
                                                                                                                                                                                                    
     
+                                                             
+                                                                                                                                                                                                                
+    
     
  
 
@@ -288,15 +295,17 @@ func _(a client.Reader, b interface { Get ( ctx context . Context , key client .
 
 // A request that isn't in this model says requires false, so no code here may send it.
 func _(a client.Writer, b interface { Create ( ctx context . Context , obj client . Object , opts ... client . CreateOption ) error ; Update ( ctx context . Context , obj client . Object , opts ... client . UpdateOption ) error ; Delete ( ctx context . Context , obj client . Object , opts ... client . DeleteOption ) error ; Patch ( ctx context . Context , obj client . Object , patch client . Patch , opts ... client . PatchOption ) error ; DeleteAllOf ( ctx context . Context , obj client . Object , opts ... client . DeleteAllOfOption ) error ; } ) { b = a }                                       
-                                                                                                                
-                                                                                      
+                                                                                                                         
+                                                                                                                  
+                                                                                                         
                                                                                   
                      
                                    
                                                                   
                                                                                                                                                          
                                                                    
-                                                                                                                  
+                                                                                                                          
+                                                                                                                                                                                     
                                                                                                                                                                                           
                                                                                                                                                             
                                                                                   
@@ -317,7 +326,9 @@ func _(a client.Writer, b interface { Create ( ctx context . Context , obj clien
                                                                   
                                                                                                                      
                                                               
-                                                                                                                  
+                                                                                                                                                                                
+                                                                                                                                                 
+                                                                                                                                                                   
                                                                                                                                                                                           
                                                                                                                                                         
                                                                                                     

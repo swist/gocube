@@ -6,7 +6,6 @@ import "testing"
 func TestHosts(t *testing.T) {
 	const (
 		file   = "controller.cube"
-		ends   = "what is ensured here"
 		keeps  = "a round of the loop keeps this invariant"
 		update = `		if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, deploy, func() error {
 			deploy.Spec.Template.Spec.Containers = []corev1.Container{{Name: "web", Image: site.Spec.Image}}
@@ -28,8 +27,8 @@ func TestHosts(t *testing.T) {
 		{"deletes the wrong ones", file, "|| hasHost(", "|| !hasHost(", keeps},
 		{"deletes what isn't ours", file, skip, "		if hasHost(site, d.Name) {\n", "client.Writer.Delete requires"},
 		{"ignores an error of Delete", file, del, "		_ = r.Delete(ctx, d)\n", keeps},
-		{"stops after the first one", file, del, del + "		break\n", ends},
-		{"stops if one is gone already", file, "client.IgnoreNotFound(err) != nil {\n			return ctrl.Result{}, err", "err != nil {\n			return ctrl.Result{}, client.IgnoreNotFound(err)", ends},
+		{"stops after the first one", file, del, del + "		break\n", ""},
+		{"stops if one is gone already", file, "client.IgnoreNotFound(err) != nil {\n			return ctrl.Result{}, err", "err != nil {\n			return ctrl.Result{}, client.IgnoreNotFound(err)", ""},
 		{"another namespace", file, list, `client.InNamespace("default")`, "this invariant"},
 		{"all namespaces", file, ", " + list, "", ""},
 		{"only some of them", file, list, list + `, client.MatchingLabels{"app": "web"}`, "this invariant"},

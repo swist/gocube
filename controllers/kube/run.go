@@ -31,6 +31,12 @@ package kube
                                                                     
  
 
+// Elsewhere: a request about another child. It changes nothing here. But if it did something and the controller hears of
+// that, then there will be another run.
+                                                                                  
+                                                                                                                                          
+ 
+
 // Did is what a request did. An error can also mean that only the answer got lost.
                                                                                           
                                    

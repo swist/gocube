@@ -132,3 +132,39 @@ func TestPredicates(t *testing.T) {
 		{"grants does all", file, one, step + "	}\n\n	for", ""},
 	})
 }
+
+// TestOneChild deletes or makes one child in each run, and leaves the others to the next one.
+func TestOneChild(t *testing.T) {
+	const (
+		file = "controller.cube"
+		ends = "what is ensured here"
+		stop = "		return ctrl.Result{}, nil\n"
+	)
+	remove := func(name string) (all string, edits []edit) {
+		all = "		if err := r.Delete(ctx, " + name + "); client.IgnoreNotFound(err) != nil {\n			return ctrl.Result{}, err\n		}\n"
+		return all, []edit{
+			{"one Delete", file, all, "		return ctrl.Result{}, r.Delete(ctx, " + name + ")\n", ""},
+			{"one Delete, if it's there", file, all, "		gone := r.Delete(ctx, " + name + ")\n		return ctrl.Result{}, client.IgnoreNotFound(gone)\n", ""},
+			{"no Delete", file, all, stop, ends},
+			{"ignores the error", file, all, "		_ = r.Delete(ctx, " + name + ")\n" + stop, ends},
+		}
+	}
+	t.Run("hosts", func(t *testing.T) {
+		_, edits := remove("d")
+		// An Update of the first one could go on forever.
+		loop := "		}); err != nil {\n			return ctrl.Result{}, err\n		}\n"
+		editPackage(t, "hosts", append(edits, edit{"one Update", file, loop, strings.Replace(loop, "err != nil {", "err != nil || site.Name != \"\" {", 1), ends}))
+	})
+	t.Run("grants", func(t *testing.T) {
+		all, edits := remove("role")
+		const (
+			has  = "if hasHost(site, req.NamespacedName, role.Name) {\n			continue\n		}\n"
+			make = "		if err := r.Create(ctx, role); err != nil && !apierrors.IsAlreadyExists(err) {\n			return ctrl.Result{}, err\n		}\n"
+		)
+		editPackage(t, "grants", append(edits,
+			edit{"one Create", file, make, "		err := r.Create(ctx, role)\n		if err == nil {\n	" + stop + "		}\n		if !apierrors.IsAlreadyExists(err) {\n			return ctrl.Result{}, err\n		}\n", ""},
+			edit{"stops at the first one", file, make, make + "		if role.Name != \"\" {\n	" + stop + "		}\n", ends},
+			edit{"one Delete of any", file, has + all, "if role.Name != \"\" {\n			return ctrl.Result{}, r.Delete(ctx, role)\n		}\n", "Delete requires"},
+		))
+	})
+}

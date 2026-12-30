@@ -173,6 +173,10 @@ type Write struct { tag int; c0 *struct{ f0 Deploy; f1 string }; c1 *struct{ f0 
                                                                                                   
  
 
+// listed says that another name was in a list of this run. If there's no such Deployment any more, then the controller
+// will hear of that. In a good run, there is one.
+                                                   
+
 func _(a client.Reader, b interface { Get ( ctx context . Context , key client . ObjectKey , obj client . Object , opts ... client . GetOption ) error ; List ( ctx context . Context , list client . ObjectList , opts ... client . ListOption ) error ; } ) { b = a }                                       
                                                                                                       
                                             
@@ -201,6 +205,9 @@ func _(a client.Reader, b interface { Get ( ctx context . Context , key client .
     
                                                             
                                                                                                                                                                                                               
+    
+                                                            
+                                                                                                                                          
     
     
  
@@ -252,12 +259,17 @@ func _(a client.Writer, b interface { Create ( ctx context . Context , obj clien
                                                                                                                                                                                          
     
                                  
+                                                                                                                          
+                                                                                                                        
+                                              
                                                                                   
                                    
                       
                                                                   
                                                                                                                                                           
-                                                                                                                 
+                                                                                                                                                                                                  
+                                                                                                                                                
+                                                                                                                                                                                                                          
                                                                                                                                                                                           
                                                                                                                                                         
                                                               
