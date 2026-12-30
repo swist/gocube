@@ -37,6 +37,15 @@ package kube
 // TooOld: the server refuses this request, now and later, because it's for a version that is gone.
      func TooOld[F comparable](o Object[F], seen int) bool { return 0 < seen && seen < o.Version }
 
+// Differs says whether the controller hears of a change from one to the other. With a GenerationChangedPredicate it only
+// hears if the spec changes, or if the object comes, goes or is deleted. Then it doesn't hear of its own finalizers.
+     func Differs[F comparable](from, to Object[F], onlyGeneration bool) bool {
+	if onlyGeneration {
+		return from.There != to.There || from.Deleting != to.Deleting
+	}
+	return from.There != to.There || from.Deleting != to.Deleting || from.Mine != to.Mine || from.Others != to.Others || from.Content != to.Content || from.Version != to.Version
+}
+
 // Pick is one of two.
      func Pick[T any](yes bool, a, b T) T {
 	if yes {

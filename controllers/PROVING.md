@@ -5,7 +5,7 @@ Two questions about a controller:
 - **Correct**: is there something that must never happen, and can it? For example, a bucket that stays behind after its Website is gone.
 - **Live**: does it get there in the end? Requests fail, the program crashes, caches are old. After all that, is the cluster how it should be, and does it stay like that?
 
-The example is [`bucket`](bucket). It keeps one bucket for each Website, and has a finalizer so that it can delete the bucket first. The controller is 59 lines, and what it believes about Kubernetes is 363.
+The example is [`bucket`](bucket). It keeps one bucket for each Website, and has a finalizer so that it can delete the bucket first. The controller is 59 lines, and what it believes about Kubernetes is 393.
 
 ```sh
 cd controllers
@@ -84,7 +84,7 @@ Take the finalizer off without deleting the bucket:
 
 ```
 controller.cube:39:27: can't prove what client.Writer.Update requires
-    line  model.cube:258  requires whenIs(obj, func(s *api.Website) bool {
+    line  model.cube:262  requires whenIs(obj, func(s *api.Website) bool {
 ```
 
 That's `fine`, the correct half. Now delete it, but return `nil` if that fails:
@@ -120,7 +120,7 @@ The first is induction over time: `safe` holds at the start, and no event breaks
 
 - **One child in each run**, such as one `Delete` and then return. Do all of them in one run.
 - **Your own way to change a label or an annotation in every run**, also if it's the same each time. Check first whether it's different.
-- **Predicates** that leave out some changes, such as `GenerationChangedPredicate`.
+- **Predicates** other than `GenerationChangedPredicate`. For that one, set `onlyGeneration` in the model of `bucket`, `publish` or `grants`.
 - **Requests that the model has nothing about.** Often another controller here has them.
 
 One that looks correct and isn't: `client.MergeFrom` for one of two finalizers. [Lesson 40](../LESSON-40.md) says why.

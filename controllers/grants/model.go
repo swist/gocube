@@ -90,8 +90,11 @@ type Write struct { tag int; c0 *struct{ f0 bool; f1 string; f2 string; f3 int; 
 		(!c.Site.Mine || to.Site.There && (!c.Site.Deleting || to.Site.Deleting)) && (c.There || !to.There)
 }
 
+// onlyGeneration: set this to true if For has a GenerationChangedPredicate.
+const onlyGeneration = false
+
 // The controller hears of a change to the Website, and of one to a ClusterRole whose labels name it.
-     func heard(c, to State) bool { return c.Site != to.Site || c.There != to.There }
+     func heard(c, to State) bool { return kube.Differs[bool](c.Site, to.Site, onlyGeneration) || c.Wanted != to.Wanted || c.There != to.There }
 
 // ---- What the controller has to do
 
@@ -257,10 +260,11 @@ func _(a client.Reader, b interface { Get ( ctx context . Context , key client .
                                    
                                                                          
                                                                                                                                                              
-                                                                                                                                                                                                                     
+                                                                                                                                                                                                                                                  
                                                                                                                                                                                                                                                     
                                                                                                                                                                                        
                                                                                                                                                                                       
+                                                                                                                                                                                                                                         
                                                                                                                                                                                                                                                                                                                                                                                                               
                                                                                                                                                          
                                                                                                                                                                                                                                                                              
@@ -387,12 +391,38 @@ var _ func(handler.MapFunc) (handler.EventHandler) = handler.EnqueueRequestsFrom
     
                                              
 
-// With options, it may leave out some changes.
+// lets says that a predicate lets through whatever comes, goes, is deleted or has a new spec.
+                                              
+                                               
+
+                                                
+                                                  
+                     
+ 
+
+// With Or, it's enough if one of them does. This only looks at the first two.
+var _ func(...predicate.Predicate) (predicate.Predicate) = predicate.Or                                                                                 
+                      
+                                                                            
+                                                                            
+
+var _ func(...predicate.Predicate) (builder.Predicates) = builder.WithPredicates                                                                                          
+                                                                                                                 
+
+                                                   
+                    
+              
+  
+                                      
+                       
+ 
+
+// With other options, it may leave out some changes.
 var _ func(*builder.Builder, client.Object, ...builder.ForOption) (*builder.Builder) = (*builder.Builder).For                                                                                                        
                                         
                   
                     
-                                                                                              
+                                                                                                                                         
                                               
 var _ func(*builder.Builder, client.Object, handler.EventHandler, ...builder.WatchesOption) (*builder.Builder) = (*builder.Builder).Watches                                                                                                                                                   
                                                                

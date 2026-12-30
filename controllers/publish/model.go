@@ -98,8 +98,11 @@ type Write struct { tag int; c0 *struct{ f0 Held; f1 string; f2 string; f3 int; 
 	return c.Site.Mine == to.Site.Mine && c.Site.Version <= to.Site.Version && (none(c.Site.Mine) || to.Site.There && (!c.Site.Deleting || to.Site.Deleting)) && c.Bucket == to.Bucket && c.Record == to.Record
 }
 
+// onlyGeneration: set this to true if For has a GenerationChangedPredicate.
+const onlyGeneration = false
+
 // The controller hears of a change to the Website, and never of one to the bucket or the record.
-     func heard(from, to State) bool { return from.Site != to.Site }
+     func heard(from, to State) bool { return kube.Differs[Held](from.Site, to.Site, onlyGeneration) }
 
 // ---- What the controller has to do
 
@@ -229,7 +232,7 @@ func _(a client.Reader, b interface { Get ( ctx context . Context , key client .
                                    
                                                                          
                                                                                                                             
-                                                                                                                                             
+                                                                                                                                                                          
                                                                                                                                                                                                                                                
                                                                                                                                                                             
                                                                                                                                                                                       
@@ -389,12 +392,38 @@ var _ func(types.NamespacedName) (string) = nameOf
 
                                                 
 
-// With options, it may leave out some changes.
+// lets says that a predicate lets through whatever comes, goes, is deleted or has a new spec.
+                                              
+                                               
+
+                                                
+                                                  
+                     
+ 
+
+// With Or, it's enough if one of them does. This only looks at the first two.
+var _ func(...predicate.Predicate) (predicate.Predicate) = predicate.Or                                                                                 
+                      
+                                                                            
+                                                                            
+
+var _ func(...predicate.Predicate) (builder.Predicates) = builder.WithPredicates                                                                                          
+                                                                                                                 
+
+                                                   
+                    
+              
+  
+                                      
+                       
+ 
+
+// With other options, it may leave out some changes.
 var _ func(*builder.Builder, client.Object, ...builder.ForOption) (*builder.Builder) = (*builder.Builder).For                                                                                                        
                                         
                   
                     
-                                                                                              
+                                                                                                                                         
 var _ func(*builder.Builder, predicate.Predicate) (*builder.Builder) = (*builder.Builder).WithEventFilter                                                                                          
                
 

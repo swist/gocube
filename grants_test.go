@@ -90,3 +90,45 @@ func TestGrants(t *testing.T) {
 `, update},
 	})
 }
+
+// TestPredicates only listens to a Website when its generation changes. That leaves out the finalizers.
+func TestPredicates(t *testing.T) {
+	const (
+		file  = "controller.cube"
+		only  = "predicate.GenerationChangedPredicate{}"
+		label = "predicate.LabelChangedPredicate{}"
+		asks  = "Complete requires"
+		ends  = "what is ensured here"
+	)
+	with := func(name string) map[string]string {
+		files := filesOf(t, name)
+		for _, c := range [][3]string{
+			{"model.cube", "const onlyGeneration = false", "const onlyGeneration = true"},
+			{file, "For(&api.Website{})", "For(&api.Website{}, builder.WithPredicates(" + only + "))"},
+			{file, "	\"sigs.k8s.io/controller-runtime/pkg/client\"\n", "	\"sigs.k8s.io/controller-runtime/pkg/builder\"\n	\"sigs.k8s.io/controller-runtime/pkg/client\"\n	\"sigs.k8s.io/controller-runtime/pkg/predicate\"\n"},
+		} {
+			if strings.Count(files[c[0]], c[1]) != 1 {
+				t.Fatalf("%s: %q isn't there once", name, c[1])
+			}
+			files[c[0]] = strings.Replace(files[c[0]], c[1], c[2], 1)
+		}
+		return files
+	}
+	step := "		if err := r.Update(ctx, &site); err != nil {\n			return ctrl.Result{}, err\n		}\n"
+	editFiles(t, with("bucket"), []edit{
+		{"bucket", file, only, only, ""},
+		{"one of two", file, only, "predicate.Or(" + label + ", " + only + ")", ""},
+		{"both", file, only, only + ", " + label, asks},
+		{"only labels", file, only, label, asks},
+		{"none", file, ", builder.WithPredicates(" + only + ")", "", ""},
+		{"the model doesn't know", "model.cube", "const onlyGeneration = true", "const onlyGeneration = false", asks},
+		// Nobody tells the controller that its own finalizer is on now. So the next run never comes.
+		{"one step in each run", file, step, "		return ctrl.Result{}, r.Update(ctx, &site)\n", ends},
+		{"one step, and it comes back", file, step, step + "		return ctrl.Result{RequeueAfter: 1000}, nil\n", ""},
+	})
+	one := "		return ctrl.Result{}, r.Update(ctx, &site)\n	}\n\n	for"
+	editFiles(t, with("grants"), []edit{
+		{"grants does one step", file, one, one, ends},
+		{"grants does all", file, one, step + "	}\n\n	for", ""},
+	})
+}
