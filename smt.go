@@ -77,6 +77,8 @@ type question struct {
 	claimed    map[string]bool
 	opposite   map[smtNode]smtNode
 	halves     map[smtNode][2]smtNode // of a && b
+	asked      map[smtNode][]smtNode  // the keys that are looked up in a map
+	maps       []smtNode              // and those maps, in order
 	outer      map[smtNode]smtNode    // the place around a place
 
 	keys    []smtKey
@@ -120,7 +122,7 @@ func contradict(level int, facts []Fact, bits uint) bool {
 // for large ints is for small ones.
 func contradictory(level int, facts []Fact, bits uint) (no, wraps bool) {
 	q := &question{level: level, bits: bits, half: new(big.Int).Lsh(big.NewInt(1), bits-1),
-		nodes: map[string]smtNode{}, claimed: map[string]bool{}, opposite: map[smtNode]smtNode{}, halves: map[smtNode][2]smtNode{}, outer: map[smtNode]smtNode{},
+		nodes: map[string]smtNode{}, claimed: map[string]bool{}, opposite: map[smtNode]smtNode{}, halves: map[smtNode][2]smtNode{}, outer: map[smtNode]smtNode{}, asked: map[smtNode][]smtNode{},
 		consts: map[string][]string{}, cons: map[*Data]bool{}, places: map[any]int{}}
 	q.head.WriteString("(declare-sort U 0)\n(declare-fun mk (Int) U)\n(declare-fun n (U) Int)\n(declare-const T U)\n(declare-const F U)\n(declare-const nil U)\n")
 	q.body.WriteString("(assert (not (= T F)))\n")
@@ -380,7 +382,7 @@ func (q *question) compare(v VPrim, where smtNode, is polarity) (smtNode, bool) 
 	case "has":
 		m, k := q.value(v.Args[0], where), q.value(v.Args[1], where)
 		q.key(v.Args[1], v.Args[2], k)
-		c := q.call('B', "has", m, k)
+		c := q.has(m, k)
 		q.claim(q.implies(c, q.made(m)))
 		q.say("(=> %s (< 0 %s))", c, q.length(m))
 		return c, true
@@ -442,6 +444,31 @@ func (q *question) some(ty Value) Value {
 		q.key(k, ty, q.value(k, yes))
 	}
 	return k
+}
+
+// has says that m has the key k, and remembers that somebody asked.
+func (q *question) has(m, k smtNode) smtNode {
+	c := q.call('B', "has", m, k)
+	if q.once("has " + c.name) {
+		if q.asked[m] == nil {
+			q.maps = append(q.maps, m)
+		}
+		q.asked[m] = append(q.asked[m], k)
+	}
+	return c
+}
+
+// count says that a map with two different keys has a length of at least 2.
+func (q *question) count() {
+	for _, m := range q.maps {
+		ks := q.asked[m][:min(len(q.asked[m]), 12)]
+		for i, k := range ks {
+			for _, j := range ks[:i] {
+				both := q.and(q.has(m, j), q.has(m, k))
+				q.claim(q.implies(both, q.or(q.same(j, k), q.def('B', "(< 1 %s)", q.plainLength(m)))))
+			}
+		}
+	}
 }
 
 func (q *question) made(m smtNode) smtNode {
@@ -1027,7 +1054,7 @@ func (q *question) try(e *smtEach, k smtKey) {
 	case "none", "empty", "put", "del":
 		key := q.value(k.v, nowhere)
 		ty := e.v.Args[len(e.v.Args)-1]
-		q.claim(q.same(q.call('B', "has", e.as, key), q.cond(prim("has", e.v, k.v, ty), nowhere, ifTrue|ifFalse)))
+		q.claim(q.same(q.has(e.as, key), q.cond(prim("has", e.v, k.v, ty), nowhere, ifTrue|ifFalse)))
 		if e.v.Op == "put" || e.v.Op == "del" {
 			q.claim(q.same(q.call('U', "get", e.as, key), q.value(prim("get", e.v, k.v, ty), nowhere)))
 		}
@@ -1066,6 +1093,7 @@ func (q *question) finish() {
 		}
 	}
 	q.rounds = mostRounds
+	q.count()
 	// Two strings that were put together can only be equal if the parts allow it.
 	texts := make([]Value, 0, len(q.texts))
 	for _, t := range q.texts {
