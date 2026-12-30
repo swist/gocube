@@ -80,6 +80,7 @@ type Cluster struct {
 	TookOff   bool     // it may have taken the finalizer off
 	Wrote     bool     // and whether this one wrote something that wakes the controller again
 	Gains     []gain   // what it wrote, one by one
+	Comes     bool     // in any run: it deleted something, and the controller is called when that is gone. Or all is done
 	Woke      bool     // and made or deleted an object that certainly does
 	Kept      bool     // in a func that is called later
 	Seen      []seen   // in any run: what was read
@@ -733,10 +734,15 @@ func (c Ctx) ask(w change, errType Value, then func(c Ctx, err, left Value) Term
 	bad = bad.assume(prim("same", err, null(errType)), false)
 	if w.what == "Delete" || w.what == "DeleteAllOf" {
 		then(bad, err, w.obj)
+		k := c.World.wakes[w.ty.D.Name]
+		c.Comes = c.Comes || w.what == "Delete" && w.field >= 0 && (k.all || k.name && c.proves(c.isKey(w.key)))
 		return then(c, null(errType), w.obj)
 	}
 	bad, left := bad.answer(w, false)
 	then(bad, err, left)
+	if c.World.phase == deleting && w.field < 0 && (w.what == "Update" || w.what == "Patch" && w.base != nil && c.proves(c.stays(w.base))) && c.proves(negate(c.stays(w.obj))) {
+		c.Comes = true // the finalizer is off, so there's nothing left to do
+	}
 	c, left = c.answer(w, true)
 	c.Early = c.Early || w.what == "Create" && c.World.neverReports(w.field)
 	return then(c, null(errType), left)
@@ -1122,7 +1128,7 @@ func (ck *Checker) errorOf(kind string, err Value) Value {
 // lost finds a request that failed for good, as far as this run is concerned. If that was because
 // the run read something old, then it's called again as soon as the new state arrives.
 func (c Ctx) lost(from int, unless Value, hint string) {
-	if c.World == nil || c.Retries {
+	if c.World == nil || c.Retries || c.Comes {
 		return
 	}
 	for _, f := range c.Failures[from:] {
