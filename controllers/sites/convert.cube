@@ -1,0 +1,147 @@
+// Package sites converts between the versions of a Site, for a conversion webhook.
+package sites
+
+import (
+	"context"
+	"maps"
+
+	v1 "github.com/swist/gocube/controllers/sites/v1"
+	v2 "github.com/swist/gocube/controllers/sites/v2"
+)
+
+const zoneKey = "sites.example.com/zone"
+
+// ---- What the versions mean
+
+// Old is what a v1.Site says. It has no field for the zone, so that is in an annotation.
+pure type Old struct {
+	Image       string
+	Replicas    int32
+	Annotations map[string]string
+} requires (Annotations == nil || len(Annotations) > 0) &&
+	every(Annotations, func(key, value string) bool { return key != zoneKey || value != "" })
+
+// New is what a v2.Site says.
+pure type New struct {
+	Image       string
+	Replicas    int32
+	Zone        string
+	Annotations map[string]string
+} requires (Annotations == nil || len(Annotations) > 0) &&
+	every(Annotations, func(key, value string) bool { return key != zoneKey })
+
+pure func without(notes map[string]string, key string) map[string]string {
+	rest := maps.Clone(notes)
+	delete(rest, key)
+	if len(rest) == 0 {
+		return nil
+	}
+	return rest
+}
+
+pure func with(notes map[string]string, key, value string) map[string]string ensures len(result) > 0 {
+	if notes == nil {
+		return map[string]string{key: value}
+	}
+	more := maps.Clone(notes)
+	more[key] = value
+	return more
+}
+
+// ---- The conversion, and that it loses nothing
+
+pure func oldToNew(old Old) New {
+	return New{old.Image, old.Replicas, old.Annotations[zoneKey], without(old.Annotations, zoneKey)}
+}
+
+pure func newToOld(new New) Old {
+	if new.Zone == "" {
+		return Old{new.Image, new.Replicas, new.Annotations}
+	}
+	return Old{new.Image, new.Replicas, with(new.Annotations, zoneKey, new.Zone)}
+}
+
+proof OldSurvives(old Old) newToOld(oldToNew(old)) == old { return SameByLogic(newToOld(oldToNew(old)), old) }
+proof NewSurvives(new New) oldToNew(newToOld(new)) == new { return SameByLogic(oldToNew(newToOld(new)), new) }
+
+proof OldIsNew() Path(any, Old, New) {
+	return PathFromConversion(Old, New, oldToNew, newToOld, OldSurvives, NewSurvives)
+}
+
+// ---- Cleaning up what comes from outside
+
+pure func cleanOld(image string, replicas int32, notes map[string]string) Old {
+	if notes[zoneKey] == "" {
+		return Old{image, replicas, without(notes, zoneKey)}
+	}
+	return Old{image, replicas, maps.Clone(notes)}
+}
+
+pure func cleanNew(image string, replicas int32, zone string, notes map[string]string) New {
+	return New{image, replicas, zone, without(notes, zoneKey)}
+}
+
+// What is clean already stays as it is.
+proof CleanOld(old Old) cleanOld(old.Image, old.Replicas, old.Annotations) == old {
+	return SameByLogic(cleanOld(old.Image, old.Replicas, old.Annotations), old)
+}
+
+proof CleanNew(new New) cleanNew(new.Image, new.Replicas, new.Zone, new.Annotations) == new {
+	return SameByLogic(cleanNew(new.Image, new.Replicas, new.Zone, new.Annotations), new)
+}
+
+// ---- What the webhook calls
+
+pure func upgraded(old Old) New {
+	return Transport(func(along Interval) any { return OldIsNew()(along) }, 0, 1, old)
+}
+
+pure func downgraded(new New) Old {
+	return Transport(func(along Interval) any { return OldIsNew()(along) }, 1, 0, new)
+}
+
+// A v1.Site that goes to v2 and back is the same, but clean. The webhook cleans up again on the way
+// back, and that changes nothing.
+proof ThereAndBackV1(image string, replicas int32, notes map[string]string) again(upgraded(cleanOld(image, replicas, notes))) == cleanOld(image, replicas, notes) {
+	return SameByLogic(again(upgraded(cleanOld(image, replicas, notes))), cleanOld(image, replicas, notes))
+}
+
+pure func again(new New) Old { return downgraded(cleanNew(new.Image, new.Replicas, new.Zone, new.Annotations)) }
+
+// And so is a v2.Site that goes to v1 and back.
+proof ThereAndBackV2(image string, replicas int32, zone string, notes map[string]string) againV2(downgraded(cleanNew(image, replicas, zone, notes))) == cleanNew(image, replicas, zone, notes) {
+	return SameByLogic(againV2(downgraded(cleanNew(image, replicas, zone, notes))), cleanNew(image, replicas, zone, notes))
+}
+
+pure func againV2(old Old) New { return upgraded(cleanOld(old.Image, old.Replicas, old.Annotations)) }
+
+checked func ToV2(ctx context.Context, from *v1.Site, to *v2.Site) error
+	requires reads(from) && from != nil && to != nil
+	preserves owns(to)
+	ensures err == nil && to.Name == from.Name && to.Namespace == from.Namespace && to.UID == from.UID
+	ensures to.Spec.Image == upgraded(cleanOld(from.Spec.Image, from.Spec.Replicas, from.Annotations)).Image
+	ensures to.Spec.Replicas == upgraded(cleanOld(from.Spec.Image, from.Spec.Replicas, from.Annotations)).Replicas
+	ensures to.Spec.Zone == upgraded(cleanOld(from.Spec.Image, from.Spec.Replicas, from.Annotations)).Zone
+	ensures to.Annotations == upgraded(cleanOld(from.Spec.Image, from.Spec.Replicas, from.Annotations)).Annotations
+{
+	new := upgraded(cleanOld(from.Spec.Image, from.Spec.Replicas, from.Annotations))
+	to.ObjectMeta = *from.ObjectMeta.DeepCopy()
+	to.Annotations = new.Annotations
+	to.Spec = v2.SiteSpec{Image: new.Image, Replicas: new.Replicas, Zone: new.Zone}
+	return nil
+}
+
+checked func ToV1(ctx context.Context, from *v2.Site, to *v1.Site) error
+	requires reads(from) && from != nil && to != nil
+	preserves owns(to)
+	ensures err == nil && to.Name == from.Name && to.Namespace == from.Namespace && to.UID == from.UID
+	ensures to.Spec.Image == downgraded(cleanNew(from.Spec.Image, from.Spec.Replicas, from.Spec.Zone, from.Annotations)).Image
+	ensures to.Spec.Replicas == downgraded(cleanNew(from.Spec.Image, from.Spec.Replicas, from.Spec.Zone, from.Annotations)).Replicas
+	ensures to.Annotations == downgraded(cleanNew(from.Spec.Image, from.Spec.Replicas, from.Spec.Zone, from.Annotations)).Annotations
+{
+	old := downgraded(cleanNew(from.Spec.Image, from.Spec.Replicas, from.Spec.Zone, from.Annotations))
+	to.ObjectMeta = *from.ObjectMeta.DeepCopy()
+	to.Annotations = old.Annotations
+	to.Spec = v1.SiteSpec{Image: old.Image, Replicas: old.Replicas}
+	return nil
+}

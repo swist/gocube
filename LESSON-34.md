@@ -53,7 +53,7 @@ proof V4Survives(new V4) V3ToV4(V4ToV3(new)) == new { return SameByLogic(V3ToV4(
 
 Almost. `nil` and an empty map mean the same to Kubernetes, and so do no `zone` and an empty one. A quotient would add a path between each two of them. Then every function on the type has to respect those paths.
 
-A `requires` picks one of each group instead, and rules out the others. That's simpler, and Go can run it. You pay for it at the edge of your program: an object that comes from outside may break the `requires`, so something has to clean it up first.
+A `requires` picks one of each group instead, and rules out the others. That's simpler, and Go can run it. You pay for it at the edge of your program: an object that comes from outside may break the `requires`, so something has to clean it up first. [Lesson 35](LESSON-35.md) does that.
 
 ## Beside it
 

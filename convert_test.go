@@ -204,7 +204,7 @@ func TestSameByLogic(t *testing.T) {
 	for name, src := range map[string]string{
 		"put in either order": `proof F(m map[int]int, h Path(bool, m == nil, false)) Path(map[int]int, Put(Put(m, 1, 1), 2, 2), Put(Put(m, 2, 2), 1, 1)) { return SameByLogic(Put(Put(m, 1, 1), 2, 2), Put(Put(m, 2, 2), 1, 1)) }
 pure func Put(m map[int]int, k, v int) map[int]int { if m == nil { return nil }; n := maps.Clone(m); n[k] = v; return n }`,
-		"fields":            `proof F(b bool, p P) Path(P, Swap(Swap(p, b), b), p) { return SameByLogic(Swap(Swap(p, b), b), p) }
+		"fields": `proof F(b bool, p P) Path(P, Swap(Swap(p, b), b), p) { return SameByLogic(Swap(Swap(p, b), b), p) }
 pure func Swap(p P, b bool) P { if b { return P{-p.N, p.M} }; return P{p.N, p.M} }`,
 		"a copy is a copy":  `checked func F(m map[int]int) requires m != nil && reads(m) { n := maps.Clone(m); n[1] = 5; assert n[1] == 5 && n[2] == m[2] }`,
 		"the first is safe": `checked func F() { m := map[int]int{1: 1}; n := maps.Clone(m); n[1] = 2; assert m[1] == 1 && n[1] == 2 }`,
@@ -214,16 +214,16 @@ pure func Swap(p P, b bool) P { if b { return P{-p.N, p.M} }; return P{p.N, p.M}
 		}
 	}
 	for name, c := range map[string][2]string{
-		"not the same":     {`proof F(m, n int) Path(int, m, n) { return SameByLogic(m, n) }`, "the same"},
-		"nil and empty":    {`proof F() Path(map[int]int, nil, map[int]int{}) { return SameByLogic(E(), map[int]int{}) }
+		"not the same": {`proof F(m, n int) Path(int, m, n) { return SameByLogic(m, n) }`, "the same"},
+		"nil and empty": {`proof F() Path(map[int]int, nil, map[int]int{}) { return SameByLogic(E(), map[int]int{}) }
 pure func E() map[int]int { return nil }`, "the same"},
 		"one key, not all": {`proof F(m map[int]int) Path(map[int]int, G(m), m) { return SameByLogic(G(m), m) }
 pure func G(m map[int]int) map[int]int { if _, ok := m[1]; ok && len(m) == 2 { return map[int]int{1: m[1]} }; return m }`, "the same"},
-		"funcs":            {`proof F(f, g func(int) int) Path(func(int) int, f, g) { return SameByLogic(f, g) }`, "can't compare"},
-		"types":            {`proof F[A any](x, y A) Path(A, x, y) { return SameByLogic(x, y) }`, "can't compare"},
-		"in pure":          {`pure func F(x int) int { return SameByLogic(x, x) }`, "only in a proof"},
-		"slices inside":    {`checked func F(m map[int][]int) requires m != nil && reads(m) { n := maps.Clone(m) }`, "isn't copied"},
-		"nil copy":         {`checked func F() { var m map[int]int; n := maps.Clone(m); n[1] = 1 }`, "nil"},
+		"funcs":         {`proof F(f, g func(int) int) Path(func(int) int, f, g) { return SameByLogic(f, g) }`, "can't compare"},
+		"types":         {`proof F[A any](x, y A) Path(A, x, y) { return SameByLogic(x, y) }`, "can't compare"},
+		"in pure":       {`pure func F(x int) int { return SameByLogic(x, x) }`, "only in a proof"},
+		"slices inside": {`checked func F(m map[int][]int) requires m != nil && reads(m) { n := maps.Clone(m) }`, "isn't copied"},
+		"nil copy":      {`checked func F() { var m map[int]int; n := maps.Clone(m); n[1] = 1 }`, "nil"},
 	} {
 		if _, _, err := process(name, []byte(head+c[0])); err == nil {
 			t.Errorf("%s: accepted", name)

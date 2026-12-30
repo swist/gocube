@@ -95,6 +95,7 @@ They assume that you know Go and have seen a little Lean. Many end with an exerc
 32. [Finalizers, in the model](LESSON-32.md)
 33. [Conversions that Go can run](LESSON-33.md)
 34. [Upgrades that add a field](LESSON-34.md)
+35. [A conversion webhook](LESSON-35.md)
 
 [DESIGN-MEMORY.md](DESIGN-MEMORY.md) explains the choices behind lessons 10 to 32, and what could come next.
 
