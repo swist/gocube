@@ -107,7 +107,6 @@ There's no circle in this. The first request of a good run has none before it, a
 | no second loop | a good run ends with nothing of ours for a name that isn't a host |
 | the same name for every host, such as `site.Name + "-web"` | that this name belongs to a host |
 | `_ = r.Delete(ctx, d)` | the invariant of the loop |
-| `break` after the first `Delete` | the end of a good run, because there may be more |
 | no look at the owner before `Delete` | that it only deletes what is ours. If somebody changes the owner after the list was read, it can still happen |
 | `InNamespace("default")`, or a list with `MatchingLabels` | that the list has everything |
 
