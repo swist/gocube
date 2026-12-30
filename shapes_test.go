@@ -189,6 +189,7 @@ checked func (r *Reconciler) Reconcile(`
 		{"helper", inHelper(usual), ""},
 		{"made too early in a helper", inHelper(early), "Add the finalizer first"},
 		{"error ignored", changed(t, usual, remove, "			_ = r.Buckets.Delete(ctx, bucket)\n"), "holds when this takes the finalizer off"},
+		{"gives up when that fails", changed(t, usual, remove, strings.Replace(remove, "return ctrl.Result{}, err", "return ctrl.Result{}, nil", 1)), "if this fails, nothing may call Reconcile again"},
 		{"other bucket", changed(t, usual, "r.Buckets.Delete(ctx, bucket)", "r.Buckets.Delete(ctx, site.Name)"), "can't prove that cleanedUp holds"},
 		{"made again", changed(t, usual, remove, remove+again), "can't prove that cleanedUp holds"},
 		{"made again in a loop", changed(t, usual, remove, remove+"			for range site.Spec.Hosts {\n"+again+"			}\n"), "can't prove that cleanedUp holds"},

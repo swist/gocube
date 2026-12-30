@@ -149,6 +149,8 @@ proof cleanedUp(site api.Website, c Cluster) bool { return bucketGone(bucketOf(s
 - **A list of new objects in a variable**, if they have different types. The list has to be in the `for` line itself.
 - **Scaling by a number**, as a ReplicaSet does. That needs a count of the objects, and not only that there are fewer.
 
+- **An error that you ignore while the object is being deleted.** With `_ = r.Update(ctx, &site)` for the last Update, the object can stay for ever if that fails, because nothing calls Reconcile again. The same goes for `return ctrl.Result{}, nil` after a failed cleanup. Return the error, or a `RequeueAfter`. The first version of this lesson accepted both.
+
 ### 3. What isn't proved
 
 - **That it deletes nothing that belongs to somebody else.** Suppose the cache says that a child has your label, and somebody has taken it off since. Then `Delete` still deletes it. A `client.Preconditions` with the `ResourceVersion` prevents that. The checker accepts it, but doesn't ask for it.
@@ -171,5 +173,7 @@ proof cleanedUp(site api.Website, c Cluster) bool { return bucketGone(bucketOf(s
 In the last run, the checker accepted 66 of 100 such controllers, and all 66 cleaned up in 2,000 simulated clusters each. Of the 34 that it refused, 32 went wrong in the simulation, and 2 didn't. While I was working on this, 82 others were accepted and held as well.
 
 I also broke twelve of the new rules on purpose, and the tests noticed seven. For the other five I found no controller that only that rule refuses, so they may not be needed.
+
+Another mistake was in `41-cluster-scoped` itself until later. It watched its roles with `EnqueueRequestForObject`, which asks for a Website that is called `website-shop-web`. There is none, so nobody would have put a deleted role back. That's refused now, and the pattern uses labels to find the Website.
 
 While I was working on this, a real controller showed that lesson 26 had accepted wrong ones: with `Name: req.Name` and no namespace, two objects can fight over one child for ever. That's refused now.

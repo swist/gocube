@@ -15,6 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
 const finalizer = "web.example.com/cleanup"
@@ -34,7 +35,8 @@ pure func nameOf(site api.Website) string { return "website-" + site.Namespace +
 pure func upToDate(site api.Website, c Cluster) bool {
 	b, ok := c.Bindings[types.NamespacedName{Name: nameOf(site)}]
 	r, ok2 := c.Roles[types.NamespacedName{Name: nameOf(site)}]
-	return ok && ok2 && b.RoleRef.Name == nameOf(site) && r.Labels["app"] == site.Name
+	return ok && ok2 && b.RoleRef.Name == nameOf(site) && r.Labels["app"] == site.Name && r.Labels["app-namespace"] == site.Namespace &&
+		b.Labels["app"] == site.Name && b.Labels["app-namespace"] == site.Namespace
 }
 
 // cleanedUp has to hold before the finalizer comes off.
@@ -84,17 +86,27 @@ checked func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	}
 	role := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: nameOf(site)}}
 	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, role, func() error {
-		role.Labels = map[string]string{"app": site.Name}
+		role.Labels = map[string]string{"app": site.Name, "app-namespace": site.Namespace}
 		return nil
 	}); err != nil {
 		return ctrl.Result{}, err
 	}
 	binding := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: nameOf(site)}}
 	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, binding, func() error {
+		binding.Labels = map[string]string{"app": site.Name, "app-namespace": site.Namespace}
 		binding.RoleRef = rbacv1.RoleRef{Kind: "ClusterRole", Name: nameOf(site)}
 		return nil
 	})
 	return ctrl.Result{}, err
+}
+
+// siteOf says which Website a role or a binding belongs to. They can't have it as their owner, because
+// it has a namespace and they don't. So the labels say it.
+checked func siteOf(ctx context.Context, obj client.Object) []reconcile.Request
+	requires obj != nil && frozen(obj)
+{
+	labels := obj.GetLabels()
+	return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: labels["app-namespace"], Name: labels["app"]}}}
 }
 
 checked func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error
@@ -102,8 +114,8 @@ checked func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error
 {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&api.Website{}).
-		Watches(&rbacv1.ClusterRole{}, &handler.EnqueueRequestForObject{}).
-		Watches(&rbacv1.ClusterRoleBinding{}, &handler.EnqueueRequestForObject{}).
+		Watches(&rbacv1.ClusterRole{}, handler.EnqueueRequestsFromMapFunc(siteOf)).
+		Watches(&rbacv1.ClusterRoleBinding{}, handler.EnqueueRequestsFromMapFunc(siteOf)).
 		Complete(r)
 }
 

@@ -88,7 +88,8 @@ func TestChildren(t *testing.T) {
 		{"wrong size", changed(t, util, "n := wanted(site)", "n := wanted(site) + 1"), end},
 		{"size of the item", changed(t, util, "for _, host := range site.Spec.Hosts {", "for i, host := range site.Spec.Hosts {", "n := wanted(site)", "n := int32(len(host))\n _ = i"), end},
 		{"no owner", changed(t, util, "return ctrl.SetControllerReference(&site, d, r.Scheme)", "return nil"), "Owns(&appsv1.Deployment{}) only looks at"},
-		{"no owner, Watches", changed(t, util, "return ctrl.SetControllerReference(&site, d, r.Scheme)", "return nil", "Owns(&appsv1.Deployment{})", "Watches(&appsv1.Deployment{}, &handler.EnqueueRequestForObject{})"), ""},
+		{"no owner, Watches", changed(t, util, "return ctrl.SetControllerReference(&site, d, r.Scheme)", "return nil", "Owns(&appsv1.Deployment{})", "Watches(&appsv1.Deployment{}, handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []ctrl.Request { return nil }))"), ""},
+		{"no owner, Watches for the same name", changed(t, util, "return ctrl.SetControllerReference(&site, d, r.Scheme)", "return nil", "Owns(&appsv1.Deployment{})", "Watches(&appsv1.Deployment{}, &handler.EnqueueRequestForObject{})"), "EnqueueRequestForObject calls Reconcile with the name"},
 		{"swallows", changed(t, util, "if err != nil { return ctrl.Result{}, err }\n	}", "_ = err\n	}"), "if this fails, nothing may call Reconcile again"},
 	})
 }
@@ -177,6 +178,8 @@ func TestAllErrors(t *testing.T) {
 		{"wrapped", changed(t, joined, "errs = append(errs, err)", `errs = append(errs, fmt.Errorf("%s: %w", host, err))`), ""},
 		{"if there are any", changed(t, joined, "return ctrl.Result{}, errors.Join(errs...)", "if len(errs) > 0 { return ctrl.Result{}, errors.Join(errs...) }\n\treturn ctrl.Result{}, nil"), ""},
 		{"again later", changed(t, joined, "return ctrl.Result{}, errors.Join(errs...)", "if len(errs) > 0 { return ctrl.Result{RequeueAfter: time.Minute}, nil }\n\treturn ctrl.Result{}, nil"), ""},
+		{"the first one", changed(t, joined, "return ctrl.Result{}, errors.Join(errs...)", "if len(errs) > 0 { return ctrl.Result{}, errs[0] }\n\treturn ctrl.Result{}, nil"), ""},
+		{"the first one is nil", changed(t, joined, "var errs []error", "errs := []error{nil}", "return ctrl.Result{}, errors.Join(errs...)", "if len(errs) > 0 { return ctrl.Result{}, errs[0] }\n\treturn ctrl.Result{}, nil"), lost},
 		{"forgets them", changed(t, joined, "return ctrl.Result{}, errors.Join(errs...)", "_ = errors.Join(errs...)\n\treturn ctrl.Result{}, nil"), lost},
 		{"keeps the last", changed(t, joined, "errs = append(errs, err)", "errs = []error{err}"), ""},
 		{"keeps none", changed(t, joined, "errs = append(errs, err)", "errs = append(errs, err)\n\t\t} else {\n\t\t\terrs = nil"), lost},
