@@ -58,6 +58,8 @@ type closure struct {
 	scope   *Ctx
 	params  []Value
 	results []Value
+	lits    []*closure // the arguments that are funcs too, for inline
+	erased  bool       // it's the body of a trusted func
 }
 
 // nullary is the type of a func without parameters.
@@ -259,6 +261,7 @@ func (c Ctx) localCall(e Expr) *closure {
 // runs checks the body of a closure as if it stood here.
 func (c Ctx) runs(k *closure, at token.Pos, args []Value, then func(Ctx, []Value) Term) Term {
 	in := c.inner()
+	in.Erased = k.erased
 	in.Locals = append([]Local(nil), c.Locals...)
 	for i, l := range in.Locals {
 		in.Locals[i].Hidden = l.ID >= k.scope.level() || k.scope.Locals[k.scope.current(l.ID)].Hidden
@@ -266,7 +269,11 @@ func (c Ctx) runs(k *closure, at token.Pos, args []Value, then func(Ctx, []Value
 	var params []Param
 	for i, p := range k.lit.Type.Params {
 		params = append(params, p)
-		in = in.add(Local{Name: p.Name, Type: k.params[i], ID: in.level(), At: p.Type.Pos()}, args[i])
+		l := Local{Name: p.Name, Type: k.params[i], ID: in.level(), At: p.Type.Pos()}
+		if k.lits != nil {
+			l.Closure = k.lits[i]
+		}
+		in = in.add(l, args[i])
 	}
 	in.Assigned = maps.Clone(c.Assigned)
 	in.note(k.lit.Body.List, params)
@@ -283,7 +290,7 @@ func (c Ctx) runs(k *closure, at token.Pos, args []Value, then func(Ctx, []Value
 			}
 		}
 		c2.Return, c2.Want, c2.Break, c2.Continue, c2.Labels = c.Return, c.Want, c.Break, c.Continue, c.Labels
-		c2.Deferred, c2.Scope, c2.Assigned = c.Deferred, c.Scope, c.Assigned
+		c2.Deferred, c2.Scope, c2.Assigned, c2.Erased = c.Deferred, c.Scope, c.Assigned, c.Erased
 		return then(c2, out)
 	}
 	return in.funcBody(k, named, back)
@@ -779,8 +786,7 @@ func (c Ctx) putAway(lit *FuncLit, want Value, then func(Ctx, Term, Value) Term)
 	in.Literal = c.level()
 	in.Assigned = maps.Clone(c.Assigned)
 	in.note(lit.Body.List, lit.Type.Params)
-	in.Memory = Memory{Owner: true, Shared: c.Shared, InFunc: true, Gave: c.newList(), Cluster: c.Cluster}
-	in.Kept = true
+	in.Memory = Memory{Owner: true, Shared: c.Shared, InFunc: true, Gave: c.newList()}
 	for _, m := range c.Held {
 		if m.Frozen { // it stays that way
 			in.Held = append(in.Held, m)

@@ -100,8 +100,6 @@ type Memory struct {
 	Unfree  []Value  // what is in these belongs to somebody, by a contract
 	Looks   bool     // infer only looks at this, and doesn't keep it
 	Locks   *[]gone  // inside a goroutine: what it locks
-
-	Cluster // see settles.go
 }
 
 // cell is memory for one value.
@@ -238,13 +236,13 @@ func (ck *Checker) checked(d *Decl, c Ctx, doms []Term, kinds []kind) {
 	// A checked func can call itself: it promises nothing if it never returns.
 	ck.Globals[d.Name] = &Global{Type: eval(nil, typ), Arity: len(all), Kinds: kinds, Decl: d}
 
+	if d.byBody() {
+		return // it's checked at each call
+	}
 	ck.Bodies = append(ck.Bodies, func() {
 		fuel = 100000
 		c.Facts = ck.Axioms
 		ck.bodyOf(d, c, names, want, types)
-		if d.Settles != nil {
-			ck.settles(d, c, names, want, types)
-		}
 	})
 }
 
@@ -304,9 +302,6 @@ func (ck *Checker) bodyOf(d *Decl, c Ctx, names []string, want Value, types []Va
 	c = c.starts(d)
 	if d.Before != nil {
 		c = d.Before(c)
-	}
-	if c.World != nil {
-		c = c.begin()
 	}
 	c = c.give(d.Requires, "")
 	c.More = nil
@@ -394,7 +389,6 @@ func (ck *Checker) bodyOf(d *Decl, c Ctx, names []string, want Value, types []Va
 			for i, v := range out {
 				f = f.add(Local{Name: names[i], Type: types[i], ID: f.level()}, v)
 			}
-			c.arrived(at, out)
 			c.settled(at, nil)
 			c.returned(at, d, names, types, out)
 			f.Held, f.Gone, f.Facts = c.Held, c.Gone, c.Facts
@@ -1517,8 +1511,8 @@ func (c Ctx) effects(e Expr, want []Value, then func(Ctx, []Value) Term) Term {
 		})
 	}
 	g, id, args := c.callee(e)
-	if out, ok := c.inCluster(e.(*Call), g, id, args, want, then); ok {
-		return out
+	if g.Decl.byBody() {
+		return c.inline(e.(*Call), g, id, want, then)
 	}
 	return c.runArgs(e.(*Call), g, id, args, func(c Ctx, args []argument) Term {
 		return c.effectsOf(e, g, id, args, want, then)
@@ -1707,9 +1701,7 @@ func (c Ctx) call(e *Call, g *Global, id *Ident, args []argument, need Value) (C
 		out = append(out, f.Env[f.level()-1])
 		f = f.add(Local{Name: names[i], Type: r, ID: f.level()}, out[i])
 	}
-	f = f.outside(id.At, g)
 	f = f.give(g.Decl.Ensures, id.Name).empty()
-	f = f.worksOutside(id.At, g, params, out, types)
 	// If the ensures says what a result is, use that.
 	for _, fact := range f.Facts[len(c.Facts):] {
 		if eq, ok := fact.V.(VPrim); ok && fact.Is && (eq.Op == "==" || eq.Op == "same") {
@@ -1764,7 +1756,6 @@ func (c Ctx) call(e *Call, g *Global, id *Ident, args []argument, need Value) (C
 		}
 		f = f.add(c.Locals[k], v)
 	}
-	f.Args, f.ArgHeld = vals, before
 	return f, out, types
 }
 
@@ -2313,42 +2304,6 @@ func (c Ctx) rounds(s *For, drop map[dropped]bool, after func(Ctx) Term) Term {
 		}
 		top = top.unknown(l).kept(s, l, c.Env[k]).rows(s, l, c.Env[k], drop)
 	}
-	siteStays, clusterStays := dropped{s, changesSite, 0}, dropped{s, changesCluster, 0}
-	top = top.outsideInLoop(s)
-	forgetful := c.World != nil && c.World.good && c.writesCluster(s, nil)
-	var goals []progress
-	var errs []int
-	if c.World != nil {
-		errs = c.errorLists(ids)
-	}
-	empty := dropped{s, collecting, 1}
-	calm := len(errs) > 0 && c.World.good && !drop[empty] && c.proves(c.noErrors(errs))
-	if calm {
-		top = top.assume(top.noErrors(errs), true)
-	}
-	if forgetful {
-		up := passing(c.counters(s, ids))
-		goals = c.goals(s, up, errs, drop)
-		var lost droppedAll
-		for _, g := range goals {
-			if !c.proves(g.says(c, up)) {
-				lost = append(lost, g.dropped(s))
-			}
-		}
-		if lost != nil {
-			panic(lost)
-		}
-		top = top.forgetCluster(!drop[siteStays], !drop[clusterStays])
-		for _, g := range goals {
-			top = top.assume(g.says(top, up), true)
-		}
-	}
-	asks := dropped{s, askedBefore, 0}
-	reads := !forgetful || !drop[clusterStays]
-	if c.World != nil && drop[asks] && reads {
-		top.Asked = append(top.Asked[:len(top.Asked):len(top.Asked)], used{field: -1})
-	}
-	top = top.collects(c, s, ids, drop)
 	changes := c.writes([]Stmt{s})
 	mine := func(m cell) bool { return !m.Read && len(m.Readers) == 0 } // a goroutine that reads it keeps it as it is
 	// closing puts away what belongs to these structs.
@@ -2419,12 +2374,6 @@ func (c Ctx) rounds(s *For, drop map[dropped]bool, after func(Ctx) Term) Term {
 	again := func(c2 Ctx) Term {
 		c2.sameCounts(s, base, forgot)
 		c2.sameViews(s, top, ids)
-		if c.World != nil {
-			c2.lost(len(top.Failures), c2.collected(s, top, drop), ". In a loop, errs = append(errs, err) works too, with errors.Join(errs...) at the end")
-		}
-		if c.World != nil && c.World.good && !forgetful && !(equal(c2.level(), c2.Now, c.Now) && equal(c2.level(), c2.Site, c.Site)) {
-			fail(s.At, "this loop writes to the cluster in a way that the checker didn't expect")
-		}
 		for _, e := range s.Invariants {
 			c2.mustProve(e.Pos(), "that a round of the loop keeps this invariant", check(c2, e, vBool))
 		}
@@ -2433,18 +2382,6 @@ func (c Ctx) rounds(s *For, drop map[dropped]bool, after func(Ctx) Term) Term {
 		}
 		c3 := closing(c2, s.At, "what the next round of this loop needs", tops)
 		var changed droppedAll
-		if len(c2.Asked) > len(top.Asked) && reads && !drop[asks] {
-			changed = append(changed, asks)
-		}
-		if calm && !c2.proves(c2.noErrors(errs)) {
-			changed = append(changed, empty)
-		}
-		if forgetful && !drop[siteStays] && !equal(c2.level(), c2.Site, top.Site) {
-			changed = append(changed, siteStays)
-		}
-		if forgetful && !drop[clusterStays] && !equal(c2.level(), c2.Now, top.Now) {
-			changed = append(changed, clusterStays)
-		}
 		for _, m := range watched {
 			if i := c3.find(m.Ptr); i >= 0 {
 				changed = append(changed, c3.stillSteady(s, m, c3.Held[i].Val, drop)...)
@@ -2452,11 +2389,6 @@ func (c Ctx) rounds(s *For, drop map[dropped]bool, after func(Ctx) Term) Term {
 		}
 		for _, k := range counts {
 			changed = append(changed, k.changed(c2, drop)...)
-		}
-		for _, g := range goals {
-			if up := passing(counts); !c2.proves(g.says(c2, up)) {
-				changed = append(changed, g.dropped(s))
-			}
 		}
 		changed = append(changed, c2.rowsChanged(s, ids, top, drop)...)
 		if changed != nil {

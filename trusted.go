@@ -202,7 +202,10 @@ func (p *parser) trusted(d *Decl, from int) {
 		c := p.contract("requires", "ensures", "preserves")
 		d.Requires, d.Ensures = c["requires"], c["ensures"]
 		if t := p.peek(); t.kind == token.LBRACE {
-			fail(t.pos, "a trusted func has no body here, because nobody checks it")
+			d.bodyFits(t.pos)
+			written := len(p.erase)
+			d.Body = p.block()
+			p.erase = p.erase[:written]
 		}
 		if d.Pure {
 			if len(d.Results) != 1 {

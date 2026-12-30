@@ -123,11 +123,6 @@ func prepare(files *token.FileSet, file *token.File, decls []*Decl, p *parser, t
 		}
 	}
 	mentions(p)
-	if mentioned["settles"] {
-		for _, n := range []string{"ObjectMeta", "Name", "Namespace", "GenerateName", "ResourceVersion", "UID", "Generation", "OwnerReferences", "DeletionTimestamp", "Finalizers", "Spec", "Status", "RequeueAfter"} {
-			mentioned[n] = true
-		}
-	}
 	load := func() {
 		for len(todo) > 0 {
 			im := todo[0]
@@ -226,15 +221,6 @@ func prepare(files *token.FileSet, file *token.File, decls []*Decl, p *parser, t
 				}
 			}
 			used[name+".Group"], used[".Wait"] = true, true
-		}
-	}
-	if mentioned["settles"] {
-		for name, path := range names {
-			if path == errorsPath {
-				for _, n := range []string{"IsNotFound", "IsAlreadyExists", "IsConflict"} {
-					used[name+"."+n] = true
-				}
-			}
 		}
 	}
 	asked := map[string]bool{}

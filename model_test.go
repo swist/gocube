@@ -9,12 +9,12 @@ import (
 )
 
 // These are ways to write the part of Reconcile in controllers/website that comes after the Website is
-// read. Each one is checked twice: against the model there, and with settles.
-var twoWays = []struct {
-	name, body     string
-	model, settles bool // whether it's accepted
+// read. Each one is checked against the model there.
+var websites = []struct {
+	name, body string
+	model      bool // whether it's accepted
 }{
-	{"the example", "", true, true},
+	{"the example", "", true},
 	{"deletes all of them at the end", `	var deploy appsv1.Deployment
 	if err := r.Get(ctx, req.NamespacedName, &deploy); err != nil {
 		return ctrl.Result{}, err
@@ -28,10 +28,10 @@ var twoWays = []struct {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, r.DeleteAllOf(ctx, &deploy)
-`, false, false},
+`, false},
 	{"changes the Website", `	site.Spec.Replicas = nil
 	return ctrl.Result{}, r.Update(ctx, &site)
-`, false, false},
+`, false},
 	{"creates if missing", `	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: req.Name, Namespace: req.Namespace}}
 	d.Spec.Replicas = &replicas
 	d.Spec.Template.Spec.Containers = containers
@@ -47,7 +47,7 @@ var twoWays = []struct {
 		return ctrl.Result{}, r.Create(ctx, d)
 	}
 	return ctrl.Result{}, nil
-`, false, false},
+`, false},
 	{"only changes it if needed", `	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: req.Name, Namespace: req.Namespace}}
 	d.Spec.Replicas = &replicas
 	d.Spec.Template.Spec.Containers = containers
@@ -71,7 +71,7 @@ var twoWays = []struct {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, r.Update(ctx, &deploy)
-`, true, true},
+`, true},
 	{"needed, but for the owner", `	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: req.Name, Namespace: req.Namespace}}
 	d.Spec.Replicas = &replicas
 	d.Spec.Template.Spec.Containers = containers
@@ -95,7 +95,7 @@ var twoWays = []struct {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, r.Update(ctx, &deploy)
-`, false, false},
+`, false},
 	{"scales up only", `	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: req.Name, Namespace: req.Namespace}}
 	d.Spec.Replicas = &replicas
 	d.Spec.Template.Spec.Containers = containers
@@ -119,7 +119,7 @@ var twoWays = []struct {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, r.Update(ctx, &deploy)
-`, false, false},
+`, false},
 	{"forgets the image", `	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: req.Name, Namespace: req.Namespace}}
 	d.Spec.Replicas = &replicas
 	d.Spec.Template.Spec.Containers = containers
@@ -139,7 +139,7 @@ var twoWays = []struct {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, r.Update(ctx, &deploy)
-`, false, false},
+`, false},
 	{"forgets the default", `	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: req.Name, Namespace: req.Namespace}}
 	d.Spec.Replicas = &replicas
 	d.Spec.Template.Spec.Containers = containers
@@ -160,7 +160,7 @@ var twoWays = []struct {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, r.Update(ctx, &deploy)
-`, false, false},
+`, false},
 	{"deletes and makes again", `	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: req.Name, Namespace: req.Namespace}}
 	d.Spec.Replicas = &replicas
 	d.Spec.Template.Spec.Containers = containers
@@ -178,7 +178,7 @@ var twoWays = []struct {
 		}
 	}
 	return ctrl.Result{}, r.Create(ctx, d)
-`, false, false},
+`, false},
 	{"deletes if it's wrong", `	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: req.Name, Namespace: req.Namespace}}
 	d.Spec.Replicas = &replicas
 	d.Spec.Template.Spec.Containers = containers
@@ -199,7 +199,7 @@ var twoWays = []struct {
 		}
 	}
 	return ctrl.Result{}, r.Create(ctx, d)
-`, false, false},
+`, false},
 	{"one more for safety", `	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: req.Name, Namespace: req.Namespace}}
 	d.Spec.Replicas = &replicas
 	d.Spec.Template.Spec.Containers = containers
@@ -221,7 +221,7 @@ var twoWays = []struct {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, r.Update(ctx, &deploy)
-`, false, false},
+`, false},
 	{"another name", `	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: req.Name + "-web", Namespace: req.Namespace}}
 	d.Spec.Replicas = &replicas
 	d.Spec.Template.Spec.Containers = containers
@@ -242,7 +242,7 @@ var twoWays = []struct {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, r.Update(ctx, &deploy)
-`, false, false},
+`, false},
 	{"ignores an error", `	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: req.Name, Namespace: req.Namespace}}
 	d.Spec.Replicas = &replicas
 	d.Spec.Template.Spec.Containers = containers
@@ -261,7 +261,7 @@ var twoWays = []struct {
 	}
 	_ = r.Update(ctx, &deploy)
 	return ctrl.Result{}, nil
-`, false, false},
+`, false},
 	{"comes back in a second", `	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: req.Name, Namespace: req.Namespace}}
 	d.Spec.Replicas = &replicas
 	d.Spec.Template.Spec.Containers = containers
@@ -283,7 +283,7 @@ var twoWays = []struct {
 		}
 	}
 	return ctrl.Result{}, nil
-`, true, false},
+`, true},
 	{"creates after any error", `	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: req.Name, Namespace: req.Namespace}}
 	d.Spec.Replicas = &replicas
 	d.Spec.Template.Spec.Containers = containers
@@ -301,7 +301,7 @@ var twoWays = []struct {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, r.Update(ctx, &deploy)
-`, true, false},
+`, true},
 	{"leaves the owner as it is", `	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: req.Name, Namespace: req.Namespace}}
 	d.Spec.Replicas = &replicas
 	d.Spec.Template.Spec.Containers = containers
@@ -319,7 +319,7 @@ var twoWays = []struct {
 	deploy.Spec.Replicas = &replicas
 	deploy.Spec.Template.Spec.Containers = containers
 	return ctrl.Result{}, r.Update(ctx, &deploy)
-`, false, false},
+`, false},
 	{"creates first", `	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: req.Name, Namespace: req.Namespace}}
 	d.Spec.Replicas = &replicas
 	d.Spec.Template.Spec.Containers = containers
@@ -339,9 +339,9 @@ var twoWays = []struct {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, r.Update(ctx, &deploy)
-`, true, true},
+`, true},
 	{"changes nothing", `	return ctrl.Result{}, nil
-`, false, false},
+`, false},
 	{"without a version", `	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: req.Name, Namespace: req.Namespace}}
 	d.Spec.Replicas = &replicas
 	d.Spec.Template.Spec.Containers = containers
@@ -363,34 +363,59 @@ var twoWays = []struct {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, r.Update(ctx, &deploy)
-`, true, true},
+`, true},
+	{"CreateOrUpdate", `	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: req.Name, Namespace: req.Namespace}}
+	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, d, func() error {
+		d.Spec.Replicas = &replicas
+		d.Spec.Template.Spec.Containers = containers
+		return ctrl.SetControllerReference(&site, d, r.Scheme)
+	})
+	return ctrl.Result{}, err
+`, true},
+	{"CreateOrUpdate, but only scales up", `	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: req.Name, Namespace: req.Namespace}}
+	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, d, func() error {
+		if d.Spec.Replicas == nil || *d.Spec.Replicas < replicas {
+			d.Spec.Replicas = &replicas
+		}
+		d.Spec.Template.Spec.Containers = containers
+		return ctrl.SetControllerReference(&site, d, r.Scheme)
+	})
+	return ctrl.Result{}, err
+`, false},
+	{"CreateOrUpdate without the owner", `	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: req.Name, Namespace: req.Namespace}}
+	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, d, func() error {
+		d.Spec.Replicas = &replicas
+		d.Spec.Template.Spec.Containers = containers
+		return nil
+	})
+	return ctrl.Result{}, err
+`, false},
+	{"CreateOrUpdate, and ignores the error", `	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: req.Name, Namespace: req.Namespace}}
+	_, _ = controllerutil.CreateOrUpdate(ctx, r.Client, d, func() error {
+		d.Spec.Replicas = &replicas
+		d.Spec.Template.Spec.Containers = containers
+		return ctrl.SetControllerReference(&site, d, r.Scheme)
+	})
+	return ctrl.Result{}, nil
+`, false},
+	{"CreateOrUpdate, and forgets the image", `	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: req.Name, Namespace: req.Namespace}}
+	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, d, func() error {
+		d.Spec.Replicas = &replicas
+		return ctrl.SetControllerReference(&site, d, r.Scheme)
+	})
+	return ctrl.Result{}, err
+`, false},
+	{"CreateOrUpdate for another name", `	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: req.Namespace}}
+	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, d, func() error {
+		d.Spec.Replicas = &replicas
+		d.Spec.Template.Spec.Containers = containers
+		return ctrl.SetControllerReference(&site, d, r.Scheme)
+	})
+	return ctrl.Result{}, err
+`, false},
 }
 
-const settlesContract = "\trequires reads(r)\n\tsettles upToDate\n"
-
-const settlesModel = `package website
-
-import (
-	"github.com/swist/gocube/controllers/api"
-	appsv1 "k8s.io/api/apps/v1"
-	"k8s.io/apimachinery/pkg/types"
-)
-
-pure type Cluster struct { Deployments map[types.NamespacedName]appsv1.Deployment }
-
-pure func wanted(site api.Website) int32 {
-	if site.Spec.Replicas == nil { return 1 }
-	return *site.Spec.Replicas
-}
-
-pure func upToDate(site api.Website, c Cluster) bool {
-	d, ok := c.Deployments[types.NamespacedName{Namespace: site.Namespace, Name: site.Name}]
-	if !ok || d.Spec.Replicas == nil || len(d.Spec.Template.Spec.Containers) != 1 { return false }
-	return *d.Spec.Replicas == wanted(site) && d.Spec.Template.Spec.Containers[0].Image == site.Spec.Image
-}
-`
-
-// TestModel compares the two on the same controllers.
+// TestModel checks each of them.
 func TestModel(t *testing.T) {
 	needsKubernetes(t)
 	gocube := buildGocube(t)
@@ -404,7 +429,6 @@ func TestModel(t *testing.T) {
 	whole := read("controller.cube")
 	from, to := strings.Index(whole, "\tvar deploy appsv1.Deployment\n"), strings.Index(whole, "// SetupWithManager")
 	head, middle, tail := whole[:from], whole[from:to], whole[to:]
-	contract := head[strings.Index(head, "\trequires reads(r)"):strings.Index(head, "{\n\tvar site")]
 	put := func(files map[string]string) string {
 		dir, err := os.MkdirTemp("controllers", "model-")
 		if err != nil {
@@ -423,26 +447,27 @@ func TestModel(t *testing.T) {
 		cmd.Dir = "controllers"
 		out, err := cmd.CombinedOutput()
 		if text := string(out); err != nil {
-			if !strings.Contains(text, "can't prove") && !strings.Contains(text, "still matches after") && !strings.Contains(text, "nothing may call") && !strings.Contains(text, "nothing may wake") && !strings.Contains(text, "this may change the Spec") {
+			if !strings.Contains(text, "can't prove") {
 				t.Errorf("another error: %.600s", text)
 			}
 			t.Logf("%.160s", text)
 		}
 		return err == nil
 	}
-	for _, c := range twoWays {
+	for _, c := range websites {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			body := middle
 			if c.body != "" {
 				body = c.body + "}\n\n"
 			}
+			head := head
+			if strings.Contains(body, "controllerutil.") {
+				head = strings.Replace(head, "import (\n", "import (\n\t\"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil\"\n", 1)
+			}
 			src := head + body + tail
 			if got := accepted(t, map[string]string{"model.cube": read("model.cube"), "time.cube": read("time.cube"), "controller.cube": src}); got != c.model {
 				t.Errorf("model: accepted is %v", got)
-			}
-			if got := accepted(t, map[string]string{"model.cube": settlesModel, "controller.cube": strings.Replace(src, contract, settlesContract, 1)}); got != c.settles {
-				t.Errorf("settles: accepted is %v", got)
 			}
 		})
 	}

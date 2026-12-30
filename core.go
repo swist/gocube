@@ -243,9 +243,6 @@ func elim(e VElim, x Value) Value {
 	case VIf:
 		return choose(x.Cond, func() Value { return elim(e, x.Then) }, func() Value { return elim(e, x.Else) })
 	case VPrim:
-		if x.Op == "copied" && e.Field > 0 {
-			return copyOf(elim(e, x.Args[0]), x.Args[1], eval(e.Params, e.D.Cons[0].Fields[e.Field-1]))
-		}
 	}
 	e.X = x
 	return e
@@ -471,9 +468,6 @@ func prim(op string, args ...Value) Value {
 			return VPrim{Op: op, Args: args}
 		}
 		return VLam{"i", func(Value) Value { return VLit{true} }}
-	}
-	if v := copyPrim(op, args); v != nil {
-		return v
 	}
 	// Build(n, f) is the slice of f(0) up to f(n-1).
 	if op == "len" || op == "at" {

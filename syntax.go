@@ -278,9 +278,6 @@ type Decl struct {
 
 	Requires, Ensures []Expr
 
-	Settles, Decreases Expr // for a Reconcile, see settles.go
-	Finalizes          Expr // and see finalizes.go
-
 	Fields []Field // of a bundle or a value, see bundle.go
 
 	toks  []tok // of its file, which First and the like are about
@@ -550,28 +547,7 @@ func (p *parser) decl(d *Decl) (end token.Pos) {
 	}
 	at := p.peek().pos
 	words := []string{"requires", "ensures", "preserves"}
-	if d.Kind == "checked" {
-		words = append(words, "settles", "finalizes", "decreases")
-	}
 	c := p.contract(words...)
-	if f := c["finalizes"]; len(f) > 1 {
-		fail(f[1].Pos(), "there's a finalizes already. Join them in one func with &&")
-	} else if len(f) == 1 {
-		if len(c["settles"]) == 0 {
-			fail(f[0].Pos(), "finalizes says what has to be cleaned up, and it goes with a settles that says what there is before that")
-		}
-		d.Finalizes = f[0]
-	}
-	if s, n := c["settles"], c["decreases"]; len(s) > 0 && len(n) < 2 {
-		if len(s) > 1 {
-			fail(s[1].Pos(), "there's a settles already. Join them in one func with &&")
-		}
-		if d.Settles = s[0]; len(n) > 0 {
-			d.Decreases = n[0]
-		}
-	} else if len(n) > 0 {
-		fail(n[0].Pos(), "a func only has one decreases, and that goes with settles. For a loop, it comes after for")
-	}
 	if d.Proof && len(c) > 0 {
 		fail(at, "requires and ensures belong on a pure func, a proof takes hypotheses as parameters")
 	}
@@ -584,7 +560,7 @@ func (p *parser) decl(d *Decl) (end token.Pos) {
 // hasResult looks for a result type, where a contract or the body may come instead.
 func (p *parser) hasResult() bool {
 	t := p.peek()
-	word := t.kind == token.IDENT && (t.lit == "requires" || t.lit == "ensures" || t.lit == "preserves" || t.lit == "settles" || t.lit == "finalizes")
+	word := t.kind == token.IDENT && (t.lit == "requires" || t.lit == "ensures" || t.lit == "preserves")
 	return !word && t.kind != token.LBRACE && t.kind != token.SEMICOLON
 }
 

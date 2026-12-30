@@ -511,9 +511,7 @@ var builtinDoc = map[string]string{
 	"requires":           "**requires**: must be true before the call. Checked code has to show it, plain Go doesn't.",
 	"ensures":            "**ensures**: true after the call. `result` is what it returned.",
 	"invariant":          "**invariant**: true before the loop and after every round.",
-	"decreases":          "**decreases**: gets smaller every round and never goes below 0, so the loop ends. Next to `settles`, it's how far the cluster is from a match.",
-	"settles":            "**settles upToDate**: once nobody changes what is asked for, and requests stop failing, `upToDate(site, cluster)` becomes true and stays true.\n\nIn Lean: `∃ t₀, ∀ t ≥ t₀, upToDate (site t) (cluster t)`.",
-	"finalizes":          "**finalizes cleanedUp**: the finalizer only comes off once `cleanedUp(site, cluster)` is true, whatever fails, and it does come off after somebody deletes the object.\n\nIn Lean: `∀ t, ¬ hasFinalizer (site t) → cleanedUp (site t) (cluster t)`, and `deleted (site t) → ∃ t₁ ≥ t, ¬ hasFinalizer (site t₁)`.",
+	"decreases":          "**decreases**: gets smaller every round and never goes below 0, so the loop ends.",
 }
 
 // ---- Paths and URIs
