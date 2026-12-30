@@ -192,6 +192,7 @@ type Data struct {
 	Names    []string // of its fields
 	Embedded []string // those that have the name of their type
 	Partial  bool     // it may have other fields too, see trust
+	Missing  []string // and some of their names
 	Requires []Term   // conditions on its type parameters and fields
 	Mutex    string   // the field that is a sync.Mutex, if there is one
 	RW       bool     // whether that is a sync.RWMutex

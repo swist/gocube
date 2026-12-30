@@ -361,12 +361,25 @@ func (c Ctx) sameParts(at token.Pos, ty, x, y Value) Value {
 	if equal(c.level(), x, y) {
 		return VLit{true}
 	}
+	// What the prover can't compare is looked at in both cases of a condition. Often it's the same in
+	// each.
+	if !decidable(ty) {
+		if v, ok := x.(VIf); ok {
+			return choose(v.Cond, func() Value { return c.sameParts(at, ty, v.Then, y) }, func() Value { return c.sameParts(at, ty, v.Else, y) })
+		}
+		if v, ok := y.(VIf); ok {
+			return choose(v.Cond, func() Value { return c.sameParts(at, ty, x, v.Then) }, func() Value { return c.sameParts(at, ty, x, v.Else) })
+		}
+	}
 	if d, ok := ty.(VData); ok && d.D.Struct && !d.D.Partial && d.D.Mutex == "" && len(d.D.Guards) == 0 {
 		var all []Value
 		for i, f := range d.D.Cons[0].Fields {
 			all = append(all, c.sameParts(at, eval(d.Args, f), structField(d.D, d.Args, i, x), structField(d.D, d.Args, i, y)))
 		}
 		return both(all...)
+	}
+	if d, ok := ty.(VData); ok && d.D.Partial {
+		fail(at, "the prover can't compare these, because %s", d.D.others())
 	}
 	if !decidable(ty) {
 		fail(at, "these aren't the same by computing, and the prover can't compare values of type %s\n    left   %s\n    right  %s", c.show(ty), c.show(x), c.show(y))

@@ -1,5 +1,12 @@
 package main
 
+import (
+	"go/token"
+	"reflect"
+	"slices"
+	"strings"
+)
+
 // univalence.go: paths between types.
 //
 // PathFromConversion(A, B, there, back, thereAndBack, backAndThere) is a path
@@ -244,7 +251,96 @@ func (c Ctx) conversion(e *Call) (Term, Value) {
 	}
 	thereBack, _ := arg(4, undo(av, tv, kv))
 	backThere, _ := arg(5, undo(bv, kv, tv))
+	for _, way := range []struct {
+		ty, first, second Value
+		at                Expr
+	}{{av, tv, kv, e.Args[2]}, {bv, kv, tv, e.Args[3]}} {
+		x := c.bind("x", way.ty)
+		v := x.Env[c.level()]
+		x.losesUnseen(way.at.Pos(), way.ty, apply(way.second, apply(way.first, v)), v, nil)
+	}
 	return TConvPath{TConv{nil, a, b, there, back, thereBack, backThere, names}}, VPath{VUniv{Level: 0}, av, bv}
+}
+
+// losesUnseen makes sure that a round trip from x to v doesn't lose a field that the checker never
+// heard of. The checker knows a struct from elsewhere only by the fields that the file mentions, if
+// the others can't matter to a proof. To a conversion they do matter. So such a struct has to come
+// through in one piece.
+func (c Ctx) losesUnseen(at token.Pos, ty, v, x Value, inside []*Data) {
+	if !c.unseen(ty, nil) {
+		return
+	}
+	if v, ok := v.(VIf); ok {
+		c.losesUnseen(at, ty, v.Then, x, inside)
+		c.losesUnseen(at, ty, v.Else, x, inside)
+		return
+	}
+	// Not equal: for that, a struct is the same as one made from the fields that it knows.
+	if reflect.DeepEqual(quote(c.level(), v), quote(c.level(), x)) {
+		return
+	}
+	switch t := ty.(type) {
+	case VData:
+		if !t.D.Struct || t.D.Partial || slices.Contains(inside, t.D) {
+			break
+		}
+		inside = append(slices.Clone(inside), t.D)
+		for i, f := range t.D.Cons[0].Fields {
+			c.losesUnseen(at, eval(t.Args, f), structField(t.D, t.Args, i, v), structField(t.D, t.Args, i, x), inside)
+		}
+		return
+	case VPrim:
+		if t.Op == "[]" {
+			c = c.bind("i", vInt)
+			i := c.Env[c.level()-1]
+			c.losesUnseen(at, t.Args[0], prim("at", v, i), prim("at", x, i), inside)
+			return
+		}
+	}
+	what := c.show(ty)
+	if d, ok := ty.(VData); ok && d.D.Partial {
+		what = d.D.others()
+	} else {
+		what = "there are structs with other fields in " + what
+	}
+	fail(at, "this may lose something, because %s. Convert those too, or keep the whole struct", what)
+}
+
+// others says which fields of a struct the checker leaves out.
+func (d *Data) others() string {
+	if len(d.Missing) == 0 {
+		return d.Name + " may have fields that the checker doesn't know"
+	}
+	return d.Name + " has " + plural(len(d.Missing), "field") + " that this file doesn't mention, or that the checker can't follow: " + strings.Join(d.Missing, ", ")
+}
+
+// unseen reports whether a value of type ty can have a field that the checker never heard of.
+func (c Ctx) unseen(ty Value, inside []*Data) bool {
+	switch t := ty.(type) {
+	case VPrim:
+		return slices.ContainsFunc(t.Args, func(a Value) bool {
+			return !isPointer(t) && c.unseen(a, inside) // a pointer is only an address
+		})
+	case VPi:
+		x := c.bind(t.Name, t.Dom)
+		return c.unseen(t.Dom, inside) || x.unseen(t.Cod(x.Env[c.level()]), inside)
+	case VData:
+		if t.D.Partial {
+			return true
+		}
+		if slices.Contains(inside, t.D) {
+			return false
+		}
+		inside = append(inside, t.D)
+		for _, con := range t.D.Cons {
+			for _, f := range con.Fields {
+				if c.unseen(eval(append(slices.Clone(t.Args), make([]Value, len(con.Fields))...), f), inside) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // TConvPath is the whole path. The Dim in it isn't used.

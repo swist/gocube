@@ -17,18 +17,18 @@ const zoneKey = "sites.example.com/zone"
 // ---- What the versions mean
 
 // Old is what a v1.Site says. It has no field for the zone, so that is in an annotation.
+//
+// Old and New have the whole spec, and not its fields. So if a spec gets another field, the proofs
+// below fail until the conversion takes that along.
      type Old struct {
-	Image       string
-	Replicas    int32
+	Spec        v1.SiteSpec
 	Annotations map[string]string
 }                                                         
                                                                                           
 
 // New is what a v2.Site says.
      type New struct {
-	Image       string
-	Replicas    int32
-	Zone        string
+	Spec        v2.SiteSpec
 	Annotations map[string]string
 }                                                         
                                                                            
@@ -54,14 +54,18 @@ const zoneKey = "sites.example.com/zone"
 // ---- The conversion, and that it loses nothing
 
      func oldToNew(old Old) New {
-	return New{old.Image, old.Replicas, old.Annotations[zoneKey], without(old.Annotations, zoneKey)}
+	return New{
+		Spec:        v2.SiteSpec{Image: old.Spec.Image, Replicas: old.Spec.Replicas, Zone: old.Annotations[zoneKey]},
+		Annotations: without(old.Annotations, zoneKey),
+	}
 }
 
      func newToOld(new New) Old {
-	if new.Zone == "" {
-		return Old{new.Image, new.Replicas, new.Annotations}
+	spec := v1.SiteSpec{Image: new.Spec.Image, Replicas: new.Spec.Replicas}
+	if new.Spec.Zone == "" {
+		return Old{spec, new.Annotations}
 	}
-	return Old{new.Image, new.Replicas, with(new.Annotations, zoneKey, new.Zone)}
+	return Old{spec, with(new.Annotations, zoneKey, new.Spec.Zone)}
 }
 
                                                                                                               
@@ -73,24 +77,24 @@ const zoneKey = "sites.example.com/zone"
 
 // ---- Cleaning up what comes from outside
 
-     func cleanOld(image string, replicas int32, notes map[string]string) Old {
+     func cleanOld(spec v1.SiteSpec, notes map[string]string) Old {
 	if notes[zoneKey] == "" {
-		return Old{image, replicas, without(notes, zoneKey)}
+		return Old{spec, without(notes, zoneKey)}
 	}
-	return Old{image, replicas, maps.Clone(notes)}
+	return Old{spec, maps.Clone(notes)}
 }
 
-     func cleanNew(image string, replicas int32, zone string, notes map[string]string) New {
-	return New{image, replicas, zone, without(notes, zoneKey)}
+     func cleanNew(spec v2.SiteSpec, notes map[string]string) New {
+	return New{spec, without(notes, zoneKey)}
 }
 
 // What is clean already stays as it is.
-                                                                                   
-                                                                            
+                                                                    
+                                                             
  
 
-                                                                                             
-                                                                                      
+                                                                    
+                                                             
  
 
 // ---- What the webhook calls
@@ -105,32 +109,30 @@ const zoneKey = "sites.example.com/zone"
 
 // A v1.Site that goes to v2 and back is the same, but clean. The webhook cleans up again on the way
 // back, and that changes nothing.
-                                                                                                                                                                   
-                                                                                                        
+                                                                                                                                    
+                                                                                     
  
 
-     func again(new New) Old { return downgraded(cleanNew(new.Image, new.Replicas, new.Zone, new.Annotations)) }
+     func backToV1(new New) Old { return downgraded(cleanNew(new.Spec, new.Annotations)) }
 
 // And so is a v2.Site that goes to v1 and back.
-                                                                                                                                                                                                
-                                                                                                                        
+                                                                                                                                      
+                                                                                       
  
 
-     func againV2(old Old) New { return upgraded(cleanOld(old.Image, old.Replicas, old.Annotations)) }
+     func backToV2(old Old) New { return upgraded(cleanOld(old.Spec, old.Annotations)) }
 
         func ToV2(ctx context.Context, from *v1.Site, to *v2.Site) error {
                                                  
                    
                                                                                                    
-                                                                                                         
-                                                                                                               
-                                                                                                       
-                                                                                                                
+                                                                        
+                                                                                      
  
-	new := upgraded(cleanOld(from.Spec.Image, from.Spec.Replicas, from.Annotations))
+	new := upgraded(cleanOld(from.Spec, from.Annotations))
 	to.ObjectMeta = *from.ObjectMeta.DeepCopy()
 	to.Annotations = new.Annotations
-	to.Spec = v2.SiteSpec{Image: new.Image, Replicas: new.Replicas, Zone: new.Zone}
+	to.Spec = new.Spec
 	return nil
 }
 
@@ -138,14 +140,13 @@ const zoneKey = "sites.example.com/zone"
                                                  
                    
                                                                                                    
-                                                                                                                           
-                                                                                                                                 
-                                                                                                                                  
+                                                                          
+                                                                                        
  
-	old := downgraded(cleanNew(from.Spec.Image, from.Spec.Replicas, from.Spec.Zone, from.Annotations))
+	old := downgraded(cleanNew(from.Spec, from.Annotations))
 	to.ObjectMeta = *from.ObjectMeta.DeepCopy()
 	to.Annotations = old.Annotations
-	to.Spec = v1.SiteSpec{Image: old.Image, Replicas: old.Replicas}
+	to.Spec = old.Spec
 	return nil
 }
 
