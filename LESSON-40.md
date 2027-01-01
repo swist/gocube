@@ -243,7 +243,7 @@ Still refused, though correct:
 - **Both finalizers off in one run, with two patches without a lock.** The first patch could reach a new Website with the same name. With a lock on the first one, it goes through.
 - **Predicates in `roles`, `rollout` and `tenant`**, and in `roles` and `tenant` also an `Update` of the parent in every run. Their models don't use `object.cube` yet.
 
-It's slower: `publish` takes 50 seconds, because of all the ways in which two finalizers can be on or off. `grants` takes 25, and `bucket` 5. With patches and one `Update` per run in its model, `hosts` went from 15 to 55, and with patches `website` went from 4 to 11.
+It's slower. `publish` takes 25 seconds, because of all the ways in which two finalizers can be on or off. `hosts` takes 25 too, `grants` 13 and `website` 7.
 
 ## Does it work?
 
