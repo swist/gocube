@@ -110,16 +110,18 @@ const onlyGeneration = false
 	default: panic("unreachable") }
 }
 
-// steps is how far there is to go. Each one is a request.
-     func steps(c State) int {
-	if settled(c) {
-		return 0
-	}
-	if c.Site.Deleting && c.Bucket || !c.Site.Mine {
-		return 2 // the bucket has to go before the finalizer comes off, or the finalizer has to go on before the bucket
-	}
-	return 1
+// Mine is what the controller sets. All of it has to be there, and after somebody has deleted the Website, none of it.
+     type Mine struct {
+	Finalizer, Bucket bool
 }
+
+// steps is how far there is to go: how much of that is wrong.
+                          
+                
+          
+  
+                                                                                                                                  
+ 
 
 // controller is all this for kube.GetsThere, with the two proofs that it asks for.
                                              

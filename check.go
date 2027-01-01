@@ -50,7 +50,7 @@ type Global struct {
 
 // builtin names can be shadowed by a parameter, but not by a declaration.
 var builtin = map[string]bool{
-	"any": true, "Interval": true, "Path": true, "Transport": true, "CloseBox": true, "When": true, "PathFromConversion": true, "ByArithmetic": true, "ByLogic": true, "SameByLogic": true,
+	"any": true, "Interval": true, "Path": true, "Transport": true, "CloseBox": true, "When": true, "PathFromConversion": true, "ByArithmetic": true, "ByLogic": true, "SameByLogic": true, "SumFields": true,
 	"int": true, "bool": true, "string": true, "byte": true, "error": true, "append": true, "copy": true, "cap": true, "make": true, "panic": true,
 	"true": true, "false": true, "nil": true, "len": true, "Build": true, "delete": true, "close": true,
 	"uint": true, "int8": true, "int16": true, "int32": true, "uint8": true, "uint16": true, "uint32": true, "int64": true, "uint64": true,
@@ -196,6 +196,7 @@ func (ck *Checker) decl(d *Decl) {
 		fail(d.At, "%s is already declared", d.Name)
 	}
 	onlyTrusted(d)
+	onlyInProofs(d)
 	switch d.Kind {
 	case "data":
 		ck.data(d)
@@ -550,7 +551,7 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 			c.leaks(e, c.Env[i], c.Locals[i].Type)
 			return TVar{len(c.Locals) - 1 - i}, c.Locals[i].Type
 		}
-		if c.Pure && (e.Name == "any" || e.Name == "Interval" || e.Name == "Path" || e.Name == "Transport" || e.Name == "CloseBox" || e.Name == "ByArithmetic" || e.Name == "ByLogic" || e.Name == "SameByLogic" || e.Name == "PathFromConversion") {
+		if c.Pure && (e.Name == "any" || e.Name == "Interval" || e.Name == "Path" || e.Name == "Transport" || e.Name == "CloseBox" || e.Name == "ByArithmetic" || e.Name == "ByLogic" || e.Name == "SameByLogic" || e.Name == "PathFromConversion" || e.Name == "SumFields") {
 			if c.Owner && !c.Spec {
 				fail(e.At, "%s can't be used here. If it's for Transport, put that in a pure func, and call that", e.Name)
 			}
@@ -592,6 +593,10 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 			fail(e.At, "nil has no type of its own, so it can only be used where a pointer is needed")
 		case "owns", "reads", "sends", "receives", "shared", "frozen", "volatile", "old", "owed", "coming", "drained", "arrives", "ends", "ended", "whenIs":
 			fail(e.At, "%s needs one argument, as in %s(p)", e.Name, e.Name)
+		case aStruct:
+			fail(e.At, "struct without { } is only allowed as the type of a parameter, as in [T struct]")
+		case "SumFields":
+			fail(e.At, "SumFields needs a func and at least one struct, as in SumFields(Differ, have, want)")
 		case "Interval":
 			fail(e.At, "Interval is only allowed as the type of a parameter")
 		case "Path":
@@ -781,6 +786,8 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 				return c.sameByLogic(e)
 			case "PathFromConversion":
 				return c.conversion(e)
+			case "SumFields":
+				return c.sumFields(e)
 			}
 		}
 		if id, ok := e.Fn.(*Ident); ok && id.Name == "len" && c.lookup("len") < 0 {
@@ -798,7 +805,7 @@ func (c Ctx) inferExpr(e Expr) (Term, Value) {
 		var head Expr = e
 		for call, ok := head.(*Call); ok; call, ok = head.(*Call) {
 			if id, ok := call.Fn.(*Ident); ok && call != e && c.lookup(id.Name) < 0 &&
-				(id.Name == "Path" || id.Name == "Transport" || id.Name == "CloseBox" || id.Name == "ByArithmetic" || id.Name == "ByLogic" || id.Name == "SameByLogic" || id.Name == "PathFromConversion" || id.Name == "len") {
+				(id.Name == "Path" || id.Name == "Transport" || id.Name == "CloseBox" || id.Name == "ByArithmetic" || id.Name == "ByLogic" || id.Name == "SameByLogic" || id.Name == "PathFromConversion" || id.Name == "SumFields" || id.Name == "len") {
 				break // these are complete on their own
 			}
 			if id, ok := call.Fn.(*Ident); ok && call != e && c.Spec && !call.Bracket && c.lookup(id.Name) < 0 && c.Globals[id.Name] == nil &&
@@ -1358,6 +1365,8 @@ func show(names []string, v Value) string {
 			} else {
 				return name + "(" + strings.Join(args, ", ") + ")"
 			}
+		case v.Op == sumFields:
+			return "SumFields(" + strings.Join(args[1:], ", ") + ")"
 		case v.Op == "results":
 			return "(" + strings.Join(args, ", ") + ")"
 		case v.Op == "zero":

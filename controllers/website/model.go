@@ -154,16 +154,11 @@ type Write struct { tag int; c0 *struct{ f0 Deploy; f1 string }; c1 *struct{ f0 
 	return c.There == to.There && c.Version == to.Version && c.Deploy == to.Deploy
 }
 
-// steps is how far there is to go. One request can be enough. But a merge patch that was made from an old Deployment may only
-// put some of it right, so this counts what is wrong.
-     func steps(c State) int {
-	if settled(c) || !c.There {
-		return one(!settled(c))
-	}
-	return one(!c.Deploy.Owned) + one(c.Deploy.Image != c.Site.Image) + one(!c.Deploy.Scaled || c.Deploy.Replicas != c.Site.Replicas)
-}
+// goal is how the Deployment should be.
+     func goal(s Site) Deploy { return Deploy{Owned: true, Scaled: true, Replicas: s.Replicas, Image: s.Image} }
 
-     func one(yes bool) int { return kube.Pick[int](yes, 1, 0) }
+// steps is how far there is to go: the number of fields of the Deployment that are wrong.
+                                                                                                
 
 // anything: others can do whatever they want.
      func anything(from, to State) bool { return true }

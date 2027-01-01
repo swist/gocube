@@ -1560,6 +1560,10 @@ func (p *parser) parse(isType bool) Expr {
 		}
 		return &Recv{At: t.pos, X: p.parse(false)}
 	case token.STRUCT:
+		if p.peek().kind != token.LBRACE { // the bound in [T struct], see fields.go
+			e = &Ident{At: t.pos, Name: aStruct}
+			break
+		}
 		if p.toks[p.i+1].kind != token.RBRACE {
 			e = p.structType(t)
 			break

@@ -454,8 +454,12 @@ func identical(x, y Value) bool {
 //	u<  u<=  u/  u%      the same for uints, see numbers.go
 //	to T                 an int, cut off to fit in T
 //	map  has  get  ...   maps, see maps.go
+//	sumFields            SumFields(f, x, ...), see fields.go
 //	trusted:X            X, which is only trusted
 func prim(op string, args ...Value) Value {
+	if op == sumFields {
+		return sumOf(args)
+	}
 	if op == "arith" { // ByArithmetic(a, b), a path between equal ints
 		if l, ok := args[0].(VLit); ok {
 			if _, ok := args[1].(VLit); ok {

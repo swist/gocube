@@ -90,6 +90,7 @@ type question struct {
 	consts  map[string][]string // the names of different constants, by kind
 	cons    map[*Data]bool      // the structs that are put together somewhere
 	parts   []structPart        // and those that are taken apart
+	alike   map[smtNode]bool    // the values of which something asks whether they are the same
 	odd     []oddValue
 	places  map[any]int
 	rounds  int // how many rounds of trying keys led here
@@ -125,7 +126,7 @@ func contradict(level int, facts []Fact, bits uint) bool {
 func contradictory(level int, facts []Fact, bits uint) (no, wraps bool) {
 	q := &question{level: level, bits: bits, half: new(big.Int).Lsh(big.NewInt(1), bits-1),
 		nodes: map[string]smtNode{}, claimed: map[string]bool{}, opposite: map[smtNode]smtNode{}, halves: map[smtNode][2]smtNode{}, outer: map[smtNode]smtNode{}, asked: map[smtNode][]smtNode{},
-		consts: map[string][]string{}, cons: map[*Data]bool{}, places: map[any]int{}}
+		consts: map[string][]string{}, cons: map[*Data]bool{}, alike: map[smtNode]bool{}, places: map[any]int{}}
 	q.head.WriteString("(declare-sort U 0)\n(declare-fun mk (Int) U)\n(declare-fun n (U) Int)\n(declare-const T U)\n(declare-const F U)\n(declare-const nil U)\n")
 	q.body.WriteString("(assert (not (= T F)))\n")
 	for _, f := range facts {
@@ -422,6 +423,9 @@ func (q *question) compare(v VPrim, where smtNode, is polarity) (smtNode, bool) 
 	c := q.same(x, y)
 	if len(v.Args) == 3 && is&ifFalse != 0 && c != yes { // slices
 		q.unless(c, func() Value { return negate(differ(v, q.some(vInt))) })
+	}
+	if is&ifFalse != 0 && c != yes { // if they're structs, then that's about their fields, see finish
+		q.alike[x], q.alike[y] = true, true
 	}
 	for i, a := range v.Args[:2] {
 		if con, ok := a.(VCon); ok && con.C.D.Struct {
@@ -1134,7 +1138,7 @@ func (q *question) finish() {
 	for i := 0; i < len(q.parts); i++ {
 		p := q.parts[i]
 		x := q.value(p.x, nowhere)
-		if p.d.Partial || !q.cons[p.d] || !q.once(fmt.Sprintf("whole %d %s", q.place(p.d), x.name)) {
+		if p.d.Partial || !q.cons[p.d] && !q.alike[x] || !q.once(fmt.Sprintf("whole %d %s", q.place(p.d), x.name)) {
 			continue
 		}
 		fields := make([]smtNode, len(p.d.Names))

@@ -143,16 +143,19 @@ pure func same(c, to State) bool {
 	return c.There == to.There && c.Version == to.Version && c.Deploy == to.Deploy
 }
 
-// steps is how far there is to go. One request can be enough. But a merge patch that was made from an old Deployment may only
-// put some of it right, so this counts what is wrong.
-pure func steps(c State) int {
-	if settled(c) || !c.There || !c.Site.Host {
-		return one(!settled(c))
-	}
-	return one(!c.Deploy.Owned) + one(!c.Deploy.One || c.Deploy.Image != c.Site.Image)
-}
+// goal is how the Deployment of a host should be.
+pure func goal(s Site) Deploy { return Deploy{Owned: true, One: true, Image: s.Image} }
 
-pure func one(yes bool) int { return kube.Pick(yes, 1, 0) }
+// steps is how far there is to go: the number of fields of the Deployment that are wrong, or one Delete.
+proof steps(c State) int {
+	if settled(c) {
+		return 0
+	}
+	if !c.Site.Host {
+		return 1
+	}
+	return kube.StepsTo(true, c.There, c.Deploy, goal(c.Site))
+}
 
 // anything: others can do whatever they want.
 pure func anything(from, to State) bool { return true }

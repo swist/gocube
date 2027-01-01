@@ -100,6 +100,7 @@ They assume that you know Go and have seen a little Lean. Many end with an exerc
 38. [Upgrades that add a field](LESSON-38.md)
 39. [A conversion webhook](LESSON-39.md)
 40. [More ways to write a controller](LESSON-40.md)
+41. [For each field](LESSON-41.md), and how far a controller has to go
 
 To prove something about your own Kubernetes controller, start with [this page](controllers/PROVING.md).
 

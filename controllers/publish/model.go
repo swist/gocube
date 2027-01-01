@@ -126,23 +126,19 @@ const onlyGeneration = false
 	default: panic("unreachable") }
 }
 
-// steps is how far there is to go: each finalizer and each thing that is missing, or that is still there.
-     func steps(c State) int {
-	if settled(c) {
-		return 0
-	}
-	if c.Site.Deleting {
-		return one(c.Bucket) + one(c.Record) + one(c.Site.Mine.Bucket) + one(c.Site.Mine.Record)
-	}
-	return one(!c.Bucket) + one(!c.Record) + one(!c.Site.Mine.Bucket) + one(!c.Site.Mine.Record)
+// Mine is what the controller sets. All of it has to be there, and after somebody has deleted the Website, none of it.
+     type Mine struct {
+	HoldsBucket, HoldsRecord bool // the finalizers
+	Bucket, Record           bool
 }
 
-     func one(yes bool) int {
-	if yes {
-		return 1
-	}
-	return 0
-}
+// steps is how far there is to go: how much of that is wrong.
+                          
+                
+          
+  
+                                                                                                                                                                     
+ 
 
 // controller is all this for kube.GetsThere, with the two proofs that it asks for.
                                              

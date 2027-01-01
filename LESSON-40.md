@@ -139,7 +139,7 @@ It was refused at first, because the model said that one request does it all. Bu
 return one(!c.Deploy.Owned) + one(c.Deploy.Image != c.Site.Image) + one(!c.Deploy.Scaled || c.Deploy.Replicas != c.Site.Replicas)
 ```
 
-Here it goes from 2 to 1, and that's closer. In Lean this would be the `termination_by` again, and the change is only a better number.
+(Since [lesson 41](LESSON-41.md) nobody has to write that out.) Here it goes from 2 to 1, and that's closer. In Lean this would be the `termination_by` again, and the change is only a better number.
 
 This one is refused. It copies the object after the change, so there's never anything in the patch:
 
