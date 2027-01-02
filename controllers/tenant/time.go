@@ -13,29 +13,29 @@ package tenant
 // goingOn: the controller is done, or it's at work, or it will be, or the Namespace is on its way.
      func goingOn(c Cluster) bool { return c.Due || c.Running || settled(c) || c.Space.Leaving }
 
-                                                                                                                 
+                                                                                                                                             
            
                 
-                                                         
+                                                                
                  
             
                                          
-                                                                                           
+                                                                                                  
                 
-                                                                  
+                                                                         
                 
-                                                                  
+                                                                         
    
                    
-                                                            
+                                                                   
                         
+                                                                        
+                 
                                                                  
-                 
-                                                          
              
-                                                      
+                                                             
                  
-                                                          
+                                                                 
   
  
 
@@ -176,7 +176,7 @@ package tenant
                                                                                                                                                                                                                                                                                                            
                                                                                                                       
                                                                                                                                                       
-                                                  
+                                                            
                           
  
 

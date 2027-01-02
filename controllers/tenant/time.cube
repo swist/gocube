@@ -10,29 +10,29 @@ import "github.com/swist/gocube/controllers/kube"
 // goingOn: the controller is done, or it's at work, or it will be, or the Namespace is on its way.
 pure func goingOn(c Cluster) bool { return c.Due || c.Running || settled(c) || c.Space.Leaving }
 
-proof GoesOn(c Cluster, e Event, wakes wakes(c, e) == true, on goingOn(c) == true) goingOn(after(c, e)) == true {
+proof GoesOn(c Cluster, e Event, guard guards(c, e) == true, wakes wakes(c, e) == true, on goingOn(c) == true) goingOn(after(c, e)) == true {
 	switch e {
 	case Nothing():
-		return ByLogic(goingOn(after(c, Nothing())), wakes, on)
+		return ByLogic(goingOn(after(c, Nothing())), guard, wakes, on)
 	case Arrives(w):
 		switch w {
 		case Update(held, seen, version, last):
-			return ByLogic(goingOn(after(c, Arrives(Update(held, seen, version, last)))), wakes, on)
+			return ByLogic(goingOn(after(c, Arrives(Update(held, seen, version, last)))), guard, wakes, on)
 		case Create():
-			return ByLogic(goingOn(after(c, Arrives(Create()))), wakes, on)
+			return ByLogic(goingOn(after(c, Arrives(Create()))), guard, wakes, on)
 		case Delete():
-			return ByLogic(goingOn(after(c, Arrives(Delete()))), wakes, on)
+			return ByLogic(goingOn(after(c, Arrives(Delete()))), guard, wakes, on)
 		}
 	case Starts(more):
-		return ByLogic(goingOn(after(c, Starts(more))), wakes, on)
+		return ByLogic(goingOn(after(c, Starts(more))), guard, wakes, on)
 	case Ends(good, again):
-		return ByLogic(goingOn(after(c, Ends(good, again))), wakes, on)
+		return ByLogic(goingOn(after(c, Ends(good, again))), guard, wakes, on)
 	case Restarts():
-		return ByLogic(goingOn(after(c, Restarts())), wakes, on)
+		return ByLogic(goingOn(after(c, Restarts())), guard, wakes, on)
 	case Gone():
-		return ByLogic(goingOn(after(c, Gone())), wakes, on)
+		return ByLogic(goingOn(after(c, Gone())), guard, wakes, on)
 	case Others(to):
-		return ByLogic(goingOn(after(c, Others(to))), wakes, on)
+		return ByLogic(goingOn(after(c, Others(to))), guard, wakes, on)
 	}
 }
 
@@ -173,7 +173,7 @@ proof Every[H kube.History[Cluster, Event, after]](from kube.Moment,
 	t kube.Moment) kube.Onward(steps(H.At(kube.Later(t, from))), acts(H.At(kube.Later(t, from)), H.What(kube.Later(t, from))), steps(after(H.At(kube.Later(t, from)), H.What(kube.Later(t, from)))), same(H.At(kube.Later(t, from)), after(H.At(kube.Later(t, from)), H.What(kube.Later(t, from))))) == true {
 	return CountsOn(H.At(kube.Later(t, from)), H.What(kube.Later(t, from)), guard(kube.Later(t, from)), does(t), calm(t),
 		kube.Always[Cluster, Event, after, H, goingOn](starts, func(u kube.Moment, on goingOn(H.At(u)) == true) goingOn(after(H.At(u), H.What(u))) == true {
-			return GoesOn(H.At(u), H.What(u), wakes(u), on)
+			return GoesOn(H.At(u), H.What(u), guard(u), wakes(u), on)
 		}, kube.Later(t, from)))
 }
 

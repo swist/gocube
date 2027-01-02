@@ -87,11 +87,25 @@ pure func apply(c Cluster, w Write) Cluster {
 	return c
 }
 
-// The controller hears of every change, also of its own.
+// onlyGeneration: set this to true if For has a GenerationChangedPredicate. Then the controller doesn't hear of its own finalizer.
+const onlyGeneration = false
+
+// differs says whether the controller hears of a change to the Tenant.
+pure func differs(t, to Tenant) bool {
+	return t.There != to.There || t.Deleting != to.Deleting || !onlyGeneration && (t.Held != to.Held || t.Version != to.Version)
+}
+
+// heard says whether it hears of a change, also of its own.
+pure func heard(c, to Cluster) bool { return differs(c.Tenant, to.Tenant) || c.Space != to.Space }
+
+pure func updated(t Tenant, held bool, version string, last bool) Tenant {
+	return Tenant{There: held || !t.Deleting || !last, Deleting: t.Deleting, Held: held, Version: version}
+}
+
 pure func changed(c Cluster, w Write) Cluster {
 	switch w {
 	case Update(held, seen, version, last):
-		return Cluster{Tenant: Tenant{There: held || !c.Tenant.Deleting || !last, Deleting: c.Tenant.Deleting, Held: held, Version: version}, Space: c.Space, Due: c.Due || version != c.Tenant.Version || held != c.Tenant.Held, Running: c.Running, Added: c.Added || held && !c.Tenant.Held}
+		return Cluster{Tenant: updated(c.Tenant, held, version, last), Space: c.Space, Due: c.Due || differs(c.Tenant, updated(c.Tenant, held, version, last)), Running: c.Running, Added: c.Added || held && !c.Tenant.Held}
 	case Create():
 		return Cluster{Tenant: c.Tenant, Space: Space{There: true, Leaving: false}, Due: true, Running: c.Running, Added: c.Added}
 	case Delete():
@@ -146,7 +160,7 @@ pure func may(c, to Cluster) bool {
 
 pure func others(c, to Cluster) Cluster {
 	if may(c, to) {
-		return Cluster{Tenant: to.Tenant, Space: to.Space, Due: true, Running: c.Running, Added: c.Added}
+		return Cluster{Tenant: to.Tenant, Space: to.Space, Due: c.Due || heard(c, to), Running: c.Running, Added: c.Added}
 	}
 	return c
 }
@@ -367,7 +381,7 @@ trusted proof isLast(c Cluster) bool
 
 // goesOn is what may have happened from one call to the next.
 pure func goesOn(was, now Run) bool {
-	return was.Name == now.Name && was.Calm == now.Calm && was.Good == now.Good && may(was.Now, now.Now) && was.Now.Added == now.Now.Added && (now.Now.Due || !was.Now.Due && same(was.Now, now.Now))
+	return was.Name == now.Name && was.Calm == now.Calm && was.Good == now.Good && may(was.Now, now.Now) && was.Now.Added == now.Now.Added && (now.Now.Due || !was.Now.Due && !heard(was.Now, now.Now))
 }
 
 pure func same(a, b Cluster) bool { return a.Tenant == b.Tenant && a.Space == b.Space }
@@ -386,10 +400,11 @@ trusted type client.Reader interface {
 		ensures goesOn(old(run), run) && still(run.Calm, run.Good, old(run.Now), run.Now) && safe(run.Now)
 		ensures !run.Good || run.Calm
 		ensures whenIs(obj, func(t *api.Tenant) bool { return err != nil || t.Name == key.Name && t.ResourceVersion != "" })
-		ensures key.Name != run.Name || whenIs(obj, func(t *api.Tenant) bool { return err != nil || run.Now.Due || viewTenant(*t) == run.Now.Tenant })
+		ensures key.Name != run.Name || whenIs(obj, func(t *api.Tenant) bool { return err != nil || run.Now.Due || !differs(viewTenant(*t), run.Now.Tenant) })
 		ensures key.Name != run.Name || whenIs(obj, func(t *api.Tenant) bool { return err != nil || t.ResourceVersion != run.Now.Tenant.Version || viewTenant(*t) == run.Now.Tenant }) // a version is never used twice
 		ensures key.Name != run.Name || whenIs(obj, func(t *api.Tenant) bool { return err != nil || !has(t.Finalizers, finalizer) || t.DeletionTimestamp != nil || run.Now.Tenant.Held })
 		ensures key.Name != run.Name || whenIs(obj, func(t *api.Tenant) bool { return err != nil || t.DeletionTimestamp == nil || run.Now.Tenant.Deleting || !run.Now.Tenant.Held })
+		ensures key.Name != run.Name || whenIs(obj, func(t *api.Tenant) bool { return err != nil || t.DeletionTimestamp == nil || has(t.Finalizers, finalizer) || !run.Now.Tenant.Held }) // nobody can add one to an object that's deleted
 		ensures key.Name != run.Name || whenIs(obj, func(t *api.Tenant) bool { return err != nil || !run.Calm || (t.DeletionTimestamp != nil) == run.Now.Tenant.Deleting })
 		ensures key.Name != run.Name || whenIs(obj, func(t *api.Tenant) bool { return !apierrors.IsNotFound(err) || run.Now.Due || !run.Now.Tenant.There })
 		ensures key.Name != run.Name || whenIs(obj, func(t *api.Tenant) bool { return !run.Good || err == nil && viewTenant(*t) == run.Now.Tenant || apierrors.IsNotFound(err) && !run.Now.Tenant.There })
@@ -405,7 +420,7 @@ pure func allowed(r Run, w Write) bool { return guards(r.Now, Arrives(w)) && (!r
 
 // reached says when a request arrived: others may have been faster.
 pure func reached(was, now Run) bool {
-	return was.Name == now.Name && was.Calm == now.Calm && was.Good == now.Good && may(was.Now, now.Before) && was.Now.Added == now.Before.Added && (now.Before.Due || !was.Now.Due && same(was.Now, now.Before)) &&
+	return was.Name == now.Name && was.Calm == now.Calm && was.Good == now.Good && may(was.Now, now.Before) && was.Now.Added == now.Before.Added && (now.Before.Due || !was.Now.Due && !heard(was.Now, now.Before)) &&
 		still(now.Calm, now.Good, was.Now, now.Before)
 }
 
@@ -490,12 +505,38 @@ trusted func reconcile.TerminalError(wrapped error) error
 trusted proof hearsTenants(b builder.Builder) bool
 trusted proof hearsSpaces(b builder.Builder) bool
 
-// With options, it may leave out some changes.
+// lets says that a predicate lets through whatever comes, goes, is deleted or has a new spec.
+trusted proof lets(p predicate.Predicate) bool
+trusted proof allLet(p builder.Predicates) bool
+
+proof isGeneration(p predicate.Predicate) bool {
+	_, ok := p.(predicate.GenerationChangedPredicate)
+	return ok || lets(p)
+}
+
+// With Or, it's enough if one of them does. This only looks at the first two.
+trusted func predicate.Or(predicates ...predicate.Predicate) predicate.Predicate
+	ensures result != nil
+	ensures len(predicates) < 1 || !isGeneration(predicates[0]) || lets(result)
+	ensures len(predicates) < 2 || !isGeneration(predicates[1]) || lets(result)
+
+trusted func builder.WithPredicates(predicates ...predicate.Predicate) builder.Predicates
+	ensures !every(predicates, func(i int, p predicate.Predicate) bool { return isGeneration(p) }) || allLet(result)
+
+proof byGeneration(opts []builder.ForOption) bool {
+	if len(opts) != 1 {
+		return false
+	}
+	p, ok := opts[0].(builder.Predicates)
+	return ok && allLet(p)
+}
+
+// With other options, it may leave out some changes.
 trusted func (b *builder.Builder) For(object client.Object, opts ...builder.ForOption) *builder.Builder
 	requires object != nil && reads(object)
 	preserves owns(b)
 	ensures result == b
-	ensures len(opts) != 0 || whenIs(object, func(t *api.Tenant) bool { return hearsTenants(*b) })
+	ensures len(opts) != 0 && !(onlyGeneration && byGeneration(opts)) || whenIs(object, func(t *api.Tenant) bool { return hearsTenants(*b) })
 	ensures hearsSpaces(*b) == old(hearsSpaces(*b))
 // EnqueueRequestForObject asks for the Tenant with the name of the Namespace.
 trusted func (b *builder.Builder) Watches(object client.Object, eventHandler handler.EventHandler, opts ...builder.WatchesOption) *builder.Builder

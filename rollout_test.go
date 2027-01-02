@@ -17,6 +17,8 @@ func TestRollout(t *testing.T) {
 	}
 `
 		ready  = "	site.Status.ReadyReplicas = deploy.Status.ReadyReplicas\n"
+		update = "	return ctrl.Result{}, r.Status().Update(ctx, &site)\n"
+		ready0 = "	site.Status.ReadyReplicas = 0\n	if err := r.Status().Update(ctx, &site); err != nil {\n		return ctrl.Result{}, err\n	}\n"
 		copied = "	before := site.DeepCopy()\n"
 		owner  = `	if err := ctrl.SetControllerReference(&site, deploy, r.Scheme); err != nil {
 		return ctrl.Result{}, err
@@ -40,9 +42,40 @@ func TestRollout(t *testing.T) {
 		{"copies it too late", file, copied + ready, ready + copied, ends},
 		{"another number", file, ready, "	site.Status.ReadyReplicas = 1\n", "client.SubResourceWriter.Patch requires"},
 		{"the patch for the whole object", file, "r.Status().Patch(", "r.Patch(", "client.Writer.Patch requires"},
-		{"Update for the status", file, "r.Status().Patch(ctx, &site, client.MergeFrom(before))", "r.Status().Update(ctx, &site)", "Update requires"},
+		{"Update for the status", file, "r.Status().Patch(ctx, &site, client.MergeFrom(before))", "r.Status().Update(ctx, &site)", ""},
+		{"Update in every run", file, same + copied + ready + patch, ready + update, ""},
+		{"ignores an error of Update", file, patch, "	_ = r.Status().Update(ctx, &site)\n	return ctrl.Result{}, nil\n", ends},
+		{"Update before Apply", file, "	labels := ", ready0 + "	labels := ", "can't prove"},
+		{"Update for the whole object", file, patch, "	return ctrl.Result{}, r.Update(ctx, &site)\n", "client.Writer.Update requires"},
 		{"doesn't look at Deployments", file, "		Owns(&appsv1.Deployment{}).\n", "", "Complete requires"},
+		{"without the predicate in the model", file, "For(&api.Website{})", "For(&api.Website{}, builder.WithPredicates())", "Complete requires"},
 		{"promises too little", file, "	ensures kube.Wakes(controller(), run.Now, kube.Ends(run.Good, err != nil || result.RequeueAfter > 0))\n", "", "Reconcile"},
+	})
+}
+
+// How rollout writes the status, and other ways to do it.
+const (
+	statusSame   = "	if site.Status.ReadyReplicas == deploy.Status.ReadyReplicas {\n		return ctrl.Result{}, nil\n	}\n"
+	statusSet    = "	site.Status.ReadyReplicas = deploy.Status.ReadyReplicas\n"
+	statusBefore = statusSame + "	before := site.DeepCopy()\n" + statusSet
+	statusPatch  = "	return ctrl.Result{}, r.Status().Patch(ctx, &site, client.MergeFrom(before))\n"
+	statusUpdate = "	return ctrl.Result{}, r.Status().Update(ctx, &site)\n"
+)
+
+// TestRolloutPredicate has the same controller, but it only hears of a new spec. So it doesn't hear of its own status, and what
+// it reads of that can be old. Then it may look as if nothing was left to do.
+func TestRolloutPredicate(t *testing.T) {
+	editFiles(t, onlySpec(t, "rollout"), []edit{
+		{"as it is", "controller.cube", statusBefore + statusPatch, statusBefore + statusPatch, "what is ensured here"},
+		{"Update if it's different", "controller.cube", statusPatch, statusUpdate, "what is ensured here"},
+		{"Update in every run", "controller.cube", statusBefore + statusPatch, statusSet + statusUpdate, ""},
+		{"a patch in every run", "controller.cube", statusSame, "", "what is ensured here"},
+	})
+	// A GenerationChangedPredicate has funcs in it, so Go panics here. The model compares two options of a Patch, where one can't be.
+	files := onlySpec(t, "rollout")
+	files["controller.cube"] = strings.Replace(files["controller.cube"], statusBefore+statusPatch, statusSet+statusUpdate, 1)
+	editFiles(t, files, []edit{
+		{"compares two predicates", "controller.cube", "// SetupWithManager", "checked func equalPredicates(a, b predicate.Predicate) bool { return a == b }\n\n// SetupWithManager", "this compares two interfaces"},
 	})
 }
 

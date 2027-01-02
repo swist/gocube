@@ -514,6 +514,27 @@ func (ck *Checker) goHas(text, method string) bool {
 	return ok
 }
 
+// neverIn reports whether Go knows that a type lacks a method of an interface. Then no value of it is in one. Both
+// have to come from other packages.
+func (c Ctx) neverIn(ty Value, iface string) bool {
+	text, _ := c.typeText(ty)
+	t, i := c.goType(text), c.goType(iface)
+	if t == nil || i == nil {
+		return false
+	}
+	all, ok := i.Underlying().(*types.Interface)
+	if !ok {
+		return false
+	}
+	for m := range all.Methods() {
+		has, _, _ := types.LookupFieldOrMethod(t, true, m.Pkg(), m.Name())
+		if _, ok := has.(*types.Func); !ok {
+			return true
+		}
+	}
+	return false
+}
+
 // fulfilsMore looks for the methods of an interface that nobody wrote down.
 func (ck *Checker) fulfilsMore(at token.Pos, got Value, text, iface string) {
 	i := ck.Ifaces[iface]
