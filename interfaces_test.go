@@ -360,3 +360,22 @@ func TestGenericMethods(t *testing.T) {
 		}
 	}
 }
+
+// TestComparesInterfaces: Go panics if it compares two url.Values in interfaces. They have no String, so they're never in a
+// fmt.Stringer. But they can be in something else that is.
+func TestComparesInterfaces(t *testing.T) {
+	head := `package p
+import ("fmt"; "net/url")
+checked func Same(a, b fmt.Stringer) bool { return a == b }
+`
+	for src, fine := range map[string]bool{
+		`checked func F() any { return url.Values{} }`:                                                  true,
+		`checked func F() any { return url.Values{} }; checked func G(a, b any) bool { return a == b }`: false,
+		`pure type Box struct { E any }; checked func (b Box) String() string { return "" }; checked func F() bool { return Same(Box{E: url.Values{}}, Box{E: url.Values{}}) }`: false,
+	} {
+		err := goCheck(head + src)
+		if fine && err != nil || !fine && (err == nil || !strings.Contains(err.Error(), "this compares two interfaces, and somewhere a url.Values")) {
+			t.Errorf("%s\n%v", src, err)
+		}
+	}
+}

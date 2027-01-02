@@ -106,7 +106,15 @@ type Write struct { tag int; c0 *struct{ f0 bool; f1 string; f2 string; f3 bool 
 	return c.Site.Held == to.Site.Held && (!c.Site.Held || to.Site.There && (!c.Site.Deleting || to.Site.Deleting)) && (c.Child.There || !to.Child.There)
 }
 
-     func heard(c, to State) bool { return c.Site != to.Site || (ours(c) || ours(to)) && c.Child != to.Child }
+// onlyGeneration: set this to true if For has a GenerationChangedPredicate. Then the controller doesn't hear of its own finalizer.
+const onlyGeneration = false
+
+// differs says whether the controller hears of a change to the Website.
+     func differs(s, to Site) bool {
+	return s.There != to.There || s.Deleting != to.Deleting || !onlyGeneration && (s.Held != to.Held || s.Version != to.Version)
+}
+
+     func heard(c, to State) bool { return differs(c.Site, to.Site) || (ours(c) || ours(to)) && c.Child != to.Child }
 
 // ---- What the controller has to do
 
@@ -242,10 +250,11 @@ func _(a client.Reader, b interface { Get ( ctx context . Context , key client .
                                    
                                                                          
                                                                                                                                                        
-                                                                                                                                                  
+                                                                                                                                                          
                                                                                                                                                                                                                        
                                                                                                                                                                                        
                                                                                                                                                                                       
+                                                                                                                                                                                                                                         
                                                                                                                                                                          
                                                                                                                                                          
                                                                                                                                                                                                           
@@ -432,12 +441,38 @@ var _ func(handler.MapFunc) (handler.EventHandler) = handler.EnqueueRequestsFrom
     
                                              
 
-// With options, it may leave out some changes.
+// lets says that a predicate lets through whatever comes, goes, is deleted or has a new spec.
+                                              
+                                               
+
+                                                
+                                                  
+                     
+ 
+
+// With Or, it's enough if one of them does. This only looks at the first two.
+var _ func(...predicate.Predicate) (predicate.Predicate) = predicate.Or                                                                                 
+                      
+                                                                            
+                                                                            
+
+var _ func(...predicate.Predicate) (builder.Predicates) = builder.WithPredicates                                                                                          
+                                                                                                                 
+
+                                                   
+                    
+              
+  
+                                      
+                       
+ 
+
+// With other options, it may leave out some changes.
 var _ func(*builder.Builder, client.Object, ...builder.ForOption) (*builder.Builder) = (*builder.Builder).For                                                                                                        
                                         
                   
                     
-                                                                                              
+                                                                                                                                         
                                                                                              
 var _ func(*builder.Builder, client.Object, handler.EventHandler, ...builder.WatchesOption) (*builder.Builder) = (*builder.Builder).Watches                                                                                                                                                   
                                                                

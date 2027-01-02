@@ -128,11 +128,14 @@ The first is induction over time: `safe` holds at the start, and no event breaks
 
 - **`CreateOrUpdate` for one child in each run**, and then return. For `Create` and `Delete` that's fine. For `Update` it's fine in `hosts`, if you check first that something is wrong. [Lesson 40](../LESSON-40.md) says why.
 - **Your own way to change a label or an annotation in every run**, also if it's the same each time. Check first whether it's different.
-- **Predicates** other than `GenerationChangedPredicate`. That one is fine in `website` and `hosts`. In `bucket`, `publish` and `grants`, set `onlyGeneration` in the model.
+- **Predicates** other than `GenerationChangedPredicate`. That one is fine in `website` and `hosts`. For the others, set `onlyGeneration` in the model.
 - **Deleting a child to make a new one, if an update would do.** For fields that can't be changed it's fine, with `kube.StepsToNew` and the UID in the `Delete`. See [lesson 42](../LESSON-42.md).
 - **Requests that the model has nothing about.** Often another controller here has them.
 
-One that looks correct and isn't: `client.MergeFrom` for one of two finalizers. [Lesson 40](../LESSON-40.md) says why.
+Two that look correct and aren't:
+
+- `client.MergeFrom` for one of two finalizers. [Lesson 40](../LESSON-40.md) says why.
+- With a `GenerationChangedPredicate`, returning early because the status that you've read is right already. It can be an old one. Leave the `if` out and send `Status().Update` every time. [Lesson 43](../LESSON-43.md) says why.
 
 ## Which one to copy
 

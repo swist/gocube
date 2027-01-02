@@ -14,7 +14,7 @@ gocube refused a few common ways to write a controller, though nothing is wrong 
 | `Patch` with `client.MergeFrom`, for finalizers | `bucket`, [`publish`](controllers/publish) |
 | `Patch` with `client.MergeFrom` for a child, and `CreateOrPatch` | [`website`](controllers/website), [`hosts`](controllers/hosts) |
 | two finalizers of your own | `publish` |
-| only listening to changes of the spec, with `GenerationChangedPredicate` | `website` and `hosts`. For `bucket`, `publish` and `grants`, set `onlyGeneration` in the model |
+| only listening to changes of the spec, with `GenerationChangedPredicate` | `website` and `hosts`. For the others, set `onlyGeneration` in the model |
 | one child in each run: delete one, return, and go on when that starts the next run | [`hosts`](controllers/hosts), `grants` |
 | children found by their labels, with `List` and `DeleteAllOf` | [`grants`](controllers/grants) |
 
@@ -241,7 +241,7 @@ If the func sets `Containers` to a new list, then the defaults that the server h
 Still refused, though correct:
 
 - **Both finalizers off in one run, with two patches without a lock.** The first patch could reach a new Website with the same name. With a lock on the first one, it goes through.
-- **Predicates in `roles`, `rollout` and `tenant`**, and in `roles` and `tenant` also an `Update` of the parent in every run. Their models don't use `object.cube` yet.
+- **An `Update` of the parent in every run in `roles` and `tenant`.** Their models don't use `object.cube` yet. ([Lesson 43](LESSON-43.md) has predicates for them, and for `rollout`.)
 
 It's slower. `publish` takes 25 seconds, because of all the ways in which two finalizers can be on or off. `hosts` takes 25 too, `grants` 13 and `website` 7.
 

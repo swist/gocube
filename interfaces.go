@@ -32,6 +32,7 @@ package main
 import (
 	"cmp"
 	"go/token"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -822,9 +823,13 @@ func (c Ctx) putBack(v Value) []cell {
 }
 
 // comparesIfaces notes a comparison of two interfaces, for mixed.
-func (c Ctx) comparesIfaces(at token.Pos) {
-	if !c.Compares.IsValid() {
-		c.Checker.Compares = at
+func (c Ctx) comparesIfaces(at token.Pos, ty Value) {
+	name := ifaceName(ty)
+	if c.Compares == nil {
+		c.Checker.Compares = map[string]token.Pos{}
+	}
+	if _, ok := c.Compares[name]; !ok {
+		c.Compares[name] = at
 	}
 }
 
@@ -845,6 +850,38 @@ func (c Ctx) showsIface(a argument, id *Ident, v, ty Value) {
 	}
 	c.isThere(a.Pos(), c.Held[i], "that "+id.Name+" may look at what is in "+c.show(v))
 	c.used(c.Held[i], false)
+}
+
+// comparesInside: if what is in an interface has an interface in it, then a comparison of the first also compares the second.
+func (c Ctx) comparesInside() {
+	for more := true; more; {
+		before := len(c.Compares)
+		for name, at := range maps.Clone(c.Compares) {
+			for _, t := range c.InIfaces {
+				if !c.neverIn(t, name) {
+					c.ifacesIn(t, at)
+				}
+			}
+		}
+		more = len(c.Compares) > before
+	}
+}
+
+func (c Ctx) ifacesIn(ty Value, at token.Pos) {
+	switch t := ty.(type) {
+	case VPrim:
+		if t.Op == "array" {
+			c.ifacesIn(t.Args[1], at)
+		} else if isIface(ty) {
+			c.comparesIfaces(at, ty)
+		}
+	case VData:
+		if t.D.Struct && !t.D.Partial {
+			for _, f := range t.D.Cons[0].Fields {
+				c.ifacesIn(eval(t.Args, f), at)
+			}
+		}
+	}
 }
 
 // comparable reports whether two values of a type may be compared in an interface. Go panics
@@ -1160,9 +1197,13 @@ func (c Ctx) commaType(s *Assign, e *TypeAssert, next func(Ctx) Term) Term {
 // asked for: does it keep that contract, if it has these methods?
 func (ck *Checker) crossChecks() {
 	c := ck.newCtx(&Decl{})
+	c.comparesInside()
 	for _, t := range ck.InIfaces {
-		if ck.Compares.IsValid() && !ck.comparable(t) {
-			fail(ck.Compares, "this compares two interfaces, and somewhere a %s is put in one. If both are that, Go panics, or doesn't say what one would think, because of what is in it (a slice, a map, a func or a float). Use errors.Is, or compare something else", c.show(t))
+		for _, name := range slices.Sorted(maps.Keys(ck.Compares)) {
+			if ck.comparable(t) || c.neverIn(t, name) {
+				continue
+			}
+			fail(ck.Compares[name], "this compares two interfaces, and somewhere a %s is put in one. If both are that, Go panics, or doesn't say what one would think, because of what is in it (a slice, a map, a func or a float). Use errors.Is, or compare something else", c.show(t))
 		}
 		if ck.Printed.IsValid() && isPointer(t) && hasMutex(t.(VPrim).Args[0]) && ck.ownMethod(t, "String") == nil && ck.ownMethod(t, "Error") == nil {
 			fail(ck.Printed, "this could print what is behind a %s, which somewhere is put in an interface, and then it reads that without its lock. Give that a method String, or print something else", c.show(t))

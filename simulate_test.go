@@ -13,6 +13,22 @@ import (
 // Lesson 42 has the other two.
 var unseen = map[string]bool{"CreateOrUpdate for another name": true, "replace, deletes it for another image too": true, "replace, with the version alone": true}
 
+// statusLoops are other ways to write the status in controllers/rollout, see TestRollout and TestRolloutPredicate. The ones with
+// onlySpec have a GenerationChangedPredicate.
+var statusLoops = []struct {
+	name, from, to string
+	onlySpec       bool
+	model          bool
+}{
+	{"rollout, Update", statusPatch, statusUpdate, false, true},
+	{"rollout, Update in every run", statusBefore + statusPatch, statusSet + statusUpdate, false, true},
+	{"rollout, ignores an error of Update", statusBefore + statusPatch, statusSet + "	_ = r.Status().Update(ctx, &site)\n	return ctrl.Result{}, nil\n", false, false},
+	{"rollout, the predicate", "", "", true, false},
+	{"rollout, the predicate and Update if it's different", statusPatch, statusUpdate, true, false},
+	{"rollout, the predicate and a patch in every run", statusSame, "", true, false},
+	{"rollout, the predicate and Update in every run", statusBefore + statusPatch, statusSet + statusUpdate, true, true},
+}
+
 // hostLoops are other ways to write controllers/hosts. model says whether gocube accepts it, see TestOneChild, TestOneUpdate
 // and TestMergePatch.
 var hostLoops = []struct {
@@ -83,6 +99,28 @@ func TestSimulate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	rollout, err := os.ReadFile("controllers/rollout/controller.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, c := range statusLoops {
+		pkg := fmt.Sprint("s", i)
+		if err := os.MkdirAll(filepath.Join(dir, pkg), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(rollout), c.from) {
+			t.Fatalf("%q isn't there", c.from)
+		}
+		text := strings.Replace(string(rollout), c.from, c.to, 1)
+		if c.from != "" && !strings.Contains(c.to, "before") {
+			text = strings.Replace(text, "	before := site.DeepCopy()\n"+statusSet+statusUpdate, statusSet+statusUpdate, 1)
+		}
+		if err := os.WriteFile(filepath.Join(dir, pkg, "controller.go"), []byte(strings.Replace(text, "package rollout", "package "+pkg, 1)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		uses += fmt.Sprintf("\t\"github.com/swist/gocube/controllers/%s/%s\"\n", filepath.Base(dir), pkg)
+		list += fmt.Sprintf("\ttry(%q, simulate.Program{Wakes: \"Owns\", OnlySpec: %v, Rare: %v, Matches: rollout1, New: func(c client.Client, s *runtime.Scheme) reconcile { return (&%s.Reconciler{Client: c, Scheme: s}).Reconcile }})\n", c.name, c.onlySpec, !c.model, pkg)
+	}
 	for i, c := range hostLoops {
 		pkg := fmt.Sprint("h", i)
 		if err := os.MkdirAll(filepath.Join(dir, pkg), 0o755); err != nil {
@@ -130,6 +168,9 @@ func TestSimulate(t *testing.T) {
 		if c.body != "" {
 			good[c.name] = c.model
 		}
+	}
+	for _, c := range statusLoops {
+		good[c.name] = c.model
 	}
 	for _, c := range hostLoops {
 		good[c.name] = c.model
@@ -221,7 +262,11 @@ func hosts1(site api.Website, all deployments) bool {
 }
 
 func try(name string, p simulate.Program) {
-	for seed := uint64(1); seed <= 3000; seed++ {
+	seeds := uint64(3000)
+	if p.Rare {
+		seeds = 6000
+	}
+	for seed := uint64(1); seed <= seeds; seed++ {
 		if err := simulate.Try(p, seed); err != nil {
 			fmt.Printf("\n== %s: goes wrong\n%v", name, err)
 			return

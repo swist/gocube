@@ -90,11 +90,25 @@ type Write struct { tag int; c0 *struct{ f0 bool; f1 string; f2 string; f3 bool 
 	return c
 }
 
-// The controller hears of every change, also of its own.
+// onlyGeneration: set this to true if For has a GenerationChangedPredicate. Then the controller doesn't hear of its own finalizer.
+const onlyGeneration = false
+
+// differs says whether the controller hears of a change to the Tenant.
+     func differs(t, to Tenant) bool {
+	return t.There != to.There || t.Deleting != to.Deleting || !onlyGeneration && (t.Held != to.Held || t.Version != to.Version)
+}
+
+// heard says whether it hears of a change, also of its own.
+     func heard(c, to Cluster) bool { return differs(c.Tenant, to.Tenant) || c.Space != to.Space }
+
+     func updated(t Tenant, held bool, version string, last bool) Tenant {
+	return Tenant{There: held || !t.Deleting || !last, Deleting: t.Deleting, Held: held, Version: version}
+}
+
      func changed(c Cluster, w Write) Cluster {
 	switch cube := w ; cube.tag {
 	case 0                                 : held := cube.c0.f0; _ = held; seen := cube.c0.f1; _ = seen; version := cube.c0.f2; _ = version; last := cube.c0.f3; _ = last;
-		return Cluster{Tenant: Tenant{There: held || !c.Tenant.Deleting || !last, Deleting: c.Tenant.Deleting, Held: held, Version: version}, Space: c.Space, Due: c.Due || version != c.Tenant.Version || held != c.Tenant.Held, Running: c.Running, Added: c.Added || held && !c.Tenant.Held}
+		return Cluster{Tenant: updated(c.Tenant, held, version, last), Space: c.Space, Due: c.Due || differs(c.Tenant, updated(c.Tenant, held, version, last)), Running: c.Running, Added: c.Added || held && !c.Tenant.Held}
 	case 1        :
 		return Cluster{Tenant: c.Tenant, Space: Space{There: true, Leaving: false}, Due: true, Running: c.Running, Added: c.Added}
 	case 2        :
@@ -149,7 +163,7 @@ type Event struct { tag int; c1 *struct{ f0 Write }; c2 *struct{ f0 bool }; c3 *
 
      func others(c, to Cluster) Cluster {
 	if may(c, to) {
-		return Cluster{Tenant: to.Tenant, Space: to.Space, Due: true, Running: c.Running, Added: c.Added}
+		return Cluster{Tenant: to.Tenant, Space: to.Space, Due: c.Due || heard(c, to), Running: c.Running, Added: c.Added}
 	}
 	return c
 }
@@ -370,7 +384,7 @@ const finalizer = "example.com/tenant"
 
 // goesOn is what may have happened from one call to the next.
      func goesOn(was, now Run) bool {
-	return was.Name == now.Name && was.Calm == now.Calm && was.Good == now.Good && may(was.Now, now.Now) && was.Now.Added == now.Now.Added && (now.Now.Due || !was.Now.Due && same(was.Now, now.Now))
+	return was.Name == now.Name && was.Calm == now.Calm && was.Good == now.Good && may(was.Now, now.Now) && was.Now.Added == now.Now.Added && (now.Now.Due || !was.Now.Due && !heard(was.Now, now.Now))
 }
 
      func same(a, b Cluster) bool { return a.Tenant == b.Tenant && a.Space == b.Space }
@@ -389,10 +403,11 @@ func _(a client.Reader, b interface { Get ( ctx context . Context , key client .
                                                                                                     
                                
                                                                                                                       
-                                                                                                                                                
+                                                                                                                                                        
                                                                                                                                                                                                                  
                                                                                                                                                                                    
                                                                                                                                                                               
+                                                                                                                                                                                                                                     
                                                                                                                                                                      
                                                                                                                                                      
                                                                                                                                                                                                     
@@ -408,7 +423,7 @@ func _(a client.Reader, b interface { Get ( ctx context . Context , key client .
 
 // reached says when a request arrived: others may have been faster.
      func reached(was, now Run) bool {
-	return was.Name == now.Name && was.Calm == now.Calm && was.Good == now.Good && may(was.Now, now.Before) && was.Now.Added == now.Before.Added && (now.Before.Due || !was.Now.Due && same(was.Now, now.Before)) &&
+	return was.Name == now.Name && was.Calm == now.Calm && was.Good == now.Good && may(was.Now, now.Before) && was.Now.Added == now.Before.Added && (now.Before.Due || !was.Now.Due && !heard(was.Now, now.Before)) &&
 		still(now.Calm, now.Good, was.Now, now.Before)
 }
 
@@ -493,12 +508,38 @@ var _ func(error) (error) = reconcile.TerminalError
                                                   
                                                  
 
-// With options, it may leave out some changes.
+// lets says that a predicate lets through whatever comes, goes, is deleted or has a new spec.
+                                              
+                                               
+
+                                                
+                                                  
+                     
+ 
+
+// With Or, it's enough if one of them does. This only looks at the first two.
+var _ func(...predicate.Predicate) (predicate.Predicate) = predicate.Or                                                                                 
+                      
+                                                                            
+                                                                            
+
+var _ func(...predicate.Predicate) (builder.Predicates) = builder.WithPredicates                                                                                          
+                                                                                                                 
+
+                                                   
+                    
+              
+  
+                                      
+                       
+ 
+
+// With other options, it may leave out some changes.
 var _ func(*builder.Builder, client.Object, ...builder.ForOption) (*builder.Builder) = (*builder.Builder).For                                                                                                        
                                         
                   
                     
-                                                                                               
+                                                                                                                                          
                                                 
 // EnqueueRequestForObject asks for the Tenant with the name of the Namespace.
 var _ func(*builder.Builder, client.Object, handler.EventHandler, ...builder.WatchesOption) (*builder.Builder) = (*builder.Builder).Watches                                                                                                                                                   

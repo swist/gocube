@@ -27,10 +27,11 @@ import (
 
 // Site is the part of a Website that matters here.
 pure type Site struct {
-	Wanted bool // whether it's there with an image, and nobody has deleted it
-	UID    types.UID
-	Image  string
-	Ready  int32 // what its status says
+	Wanted  bool // whether it's there with an image, and nobody has deleted it
+	UID     types.UID
+	Image   string
+	Ready   int32 // what its status says
+	Version string
 }
 
 // Deploy is the part of a Deployment that matters here.
@@ -41,7 +42,7 @@ pure type Deploy struct {
 }
 
 proof viewSite(s api.Website) Site {
-	return Site{Wanted: s.DeletionTimestamp == nil && s.Spec.Image != "", UID: s.UID, Image: s.Spec.Image, Ready: s.Status.ReadyReplicas}
+	return Site{Wanted: s.DeletionTimestamp == nil && s.Spec.Image != "", UID: s.UID, Image: s.Spec.Image, Ready: s.Status.ReadyReplicas, Version: s.ResourceVersion}
 }
 
 // controls says that one of refs is for the controller, and has this UID.
@@ -76,7 +77,8 @@ pure func ours(c State) bool { return c.There && c.Deploy.Owned }
 
 data Write {
 	Apply(owned bool, image string) // server-side apply of the Deployment
-	Status(from, ready int32)                // a merge patch for the status of the Website: if it was from, make it ready
+	Status(from, ready int32, rest bool, version string) // a merge patch for the status of the Website: if it was from, make it ready
+	Put(ready int32, seen string, rest bool, version string) // an Update of the status. seen is the version that it's for. rest: something else in it is different, too
 }
 
 // takes says whether the server does what a request asks for.
@@ -84,8 +86,10 @@ pure func takes(c State, w Write) bool {
 	switch w {
 	case Apply(owned, image):
 		return true
-	case Status(from, ready):
+	case Status(from, ready, rest, version):
 		return c.Site.Wanted
+	case Put(ready, seen, rest, version):
+		return c.Site.Wanted && (seen == "" || seen == c.Site.Version) // or somebody was faster
 	}
 }
 
@@ -98,8 +102,10 @@ pure func changed(c State, w Write) State {
 	switch w {
 	case Apply(owned, image):
 		return State{Site: c.Site, There: true, Deploy: applied(c, owned, image)}
-	case Status(from, ready):
-		return State{Site: patched(c.Site, from, ready), There: c.There, Deploy: c.Deploy}
+	case Status(from, ready, rest, version):
+		return State{Site: withReady(c.Site, kube.Pick(from == ready, c.Site.Ready, ready), rest, version), There: c.There, Deploy: c.Deploy}
+	case Put(ready, seen, rest, version):
+		return State{Site: withReady(c.Site, ready, rest, version), There: c.There, Deploy: c.Deploy}
 	}
 }
 
@@ -110,21 +116,24 @@ pure func applied(c State, owned bool, image string) Deploy {
 	return Deploy{Owned: owned, Image: image, Ready: 0}
 }
 
-pure func patched(s Site, from, ready int32) Site {
-	return Site{Wanted: s.Wanted, UID: s.UID, Image: s.Image, Ready: unless(from == ready, s.Ready, ready)}
+// withReady: if nothing is different, then the version stays.
+pure func withReady(s Site, ready int32, rest bool, version string) Site {
+	return Site{Wanted: s.Wanted, UID: s.UID, Image: s.Image, Ready: ready, Version: kube.Pick(rest || ready != s.Ready, version, s.Version)}
 }
 
-pure func unless(same bool, now, next int32) int32 {
-	if same {
-		return now
-	}
-	return next
-}
+// onlyGeneration: set this to true if For has a GenerationChangedPredicate. Then the controller doesn't hear of a change to
+// the status, and we have to assume that nobody else changes that.
+const onlyGeneration = false
 
 // heard says whether a change puts the Website in the queue: if it's to the Website, or to
 // a Deployment that has it as its owner, before or after.
 pure func heard(c, to State) bool {
-	return c.Site != to.Site || (ours(c) || ours(to)) && !same(c, to)
+	return differs(c.Site, to.Site) || (ours(c) || ours(to)) && !same(c, to)
+}
+
+// differs says whether the controller hears of a change to the Website.
+pure func differs(s, to Site) bool {
+	return s.Wanted != to.Wanted || s.UID != to.UID || s.Image != to.Image || !onlyGeneration && (s.Ready != to.Ready || s.Version != to.Version)
 }
 
 pure func same(c, to State) bool {
@@ -143,16 +152,18 @@ proof steps(c State) int {
 	return kube.StepsTo(c.Site.Wanted, c.There, Mine{c.Deploy.Owned, c.Deploy.Image, c.Site.Ready}, Mine{true, c.Site.Image, c.Deploy.Ready})
 }
 
-// anything: others can do whatever they want.
-pure func anything(from, to State) bool { return true }
+// may: others can do whatever they want. But see onlyGeneration.
+pure func may(from, to State) bool {
+	return !onlyGeneration || differs(from.Site, to.Site) || from.Site.Ready == to.Site.Ready
+}
 
 // controller is all this for kube.GetsThere, with the two proofs that it asks for.
 proof controller() kube.Model[State, Write] {
 	return kube.Model[State, Write]{
-		Takes: takes, Changed: changed, May: anything, Heard: heard, Settled: settled, Steps: steps,
+		Takes: takes, Changed: changed, May: may, Heard: heard, Settled: settled, Steps: steps,
 		Counts: func(s State) kube.StepsFit(settled(s), steps(s)) == true { return ByLogic(kube.StepsFit(settled(s), steps(s))) },
-		Quiet: func(from, to State) kube.StaysSettled(settled(from), true, heard(from, to), settled(to)) == true {
-			return ByLogic(kube.StaysSettled(settled(from), true, heard(from, to), settled(to)))
+		Quiet: func(from, to State) kube.StaysSettled(settled(from), may(from, to), heard(from, to), settled(to)) == true {
+			return ByLogic(kube.StaysSettled(settled(from), may(from, to), heard(from, to), settled(to)))
 		},
 	}
 }
@@ -164,6 +175,12 @@ proof var run kube.Run[State, types.NamespacedName]
 pure func isIt(d appsv1.Deployment, key types.NamespacedName) bool {
 	return d.Name == key.Name && d.Namespace == key.Namespace
 }
+
+// newVersion is the version that the server gives an object when it stores it.
+trusted proof newVersion(c State) string
+
+// Whether a request also changes something in the status that a Site doesn't have, such as a condition. Nobody here knows.
+trusted proof changesRest(c State) bool
 
 proof isNow(d appsv1.Deployment, now State) bool {
 	return now.There && viewDeploy(d, now.Site.UID) == now.Deploy
@@ -177,7 +194,8 @@ trusted type client.Reader interface {
 		preserves owns(obj) && owns(&run)
 		ensures kube.GoneOn(controller(), old(run), run)
 		ensures whenIs(obj, func(s *api.Website) bool { return err != nil || s.Name == key.Name && s.Namespace == key.Namespace })
-		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return err != nil || kube.Missed(run) || viewSite(*s) == run.Now.State.Site })
+		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return err != nil || kube.Missed(run) || !differs(viewSite(*s), run.Now.State.Site) })
+		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return err != nil || s.ResourceVersion != "" && (viewSite(*s) == run.Now.State.Site || !run.Good && s.ResourceVersion != run.Now.State.Site.Version) }) // a version is never used twice
 		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return !apierrors.IsNotFound(err) || kube.Missed(run) || !run.Now.State.Site.Wanted })
 		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return !run.Good || err == nil || !run.Now.State.Site.Wanted })
 		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return err != nil || isIt(*d, key) && d.ResourceVersion != "" })
@@ -244,17 +262,29 @@ trusted type client.Writer interface {
 
 // This is what Status() gives. It changes nothing but the status, and Patch for the whole object doesn't
 // change that.
+//
+// It has to show that it gets closer, or changes nothing, as if only the replicas were in there. The rest comes to rest by
+// itself: the same status again changes nothing. That's an argument, and not a proof.
 trusted type client.SubResourceWriter interface {
 	Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error
 		requires obj != nil && patch != nil && isMerge(patch) && len(opts) == 0
 		preserves owns(obj) && owns(&run)
 		requires whenIs(obj, func(d *appsv1.Deployment) bool { return false })
-		requires whenIs(obj, func(s *api.Website) bool { return !isSite(*s, run.Key) || kube.Expected(controller(), run, Status(readyIn(patch), s.Status.ReadyReplicas)) })
+		requires whenIs(obj, func(s *api.Website) bool { return !isSite(*s, run.Key) || kube.Expected(controller(), run, Status(readyIn(patch), s.Status.ReadyReplicas, false, newVersion(run.Now.State))) })
 		ensures whenIs(obj, func(s *api.Website) bool { return isSite(old(*s), run.Key) || run == old(run) })
 		ensures whenIs(obj, func(s *api.Website) bool { return !isSite(old(*s), run.Key) || kube.Reached(controller(), old(run), run) })
-		ensures whenIs(obj, func(s *api.Website) bool { return !isSite(old(*s), run.Key) || kube.Did(controller(), run, Status(readyIn(patch), old(s.Status.ReadyReplicas)), err) })
+		ensures whenIs(obj, func(s *api.Website) bool { return !isSite(old(*s), run.Key) || kube.Did(controller(), run, Status(readyIn(patch), old(s.Status.ReadyReplicas), changesRest(run.Before.State), newVersion(run.Before.State)), err) })
+		ensures whenIs(obj, func(s *api.Website) bool { return s.Name == old(s.Name) && s.Namespace == old(s.Namespace) && (!isSite(*s, run.Key) || err != nil || viewSite(*s) == run.Now.State.Site) })
+	// An Update has the version that the object was read at, so the server refuses it if that's an old one.
 	Update(ctx context.Context, obj client.Object, opts ...client.SubResourceUpdateOption) error
-		requires false
+		requires obj != nil && len(opts) == 0
+		preserves owns(obj) && owns(&run)
+		requires whenIs(obj, func(d *appsv1.Deployment) bool { return false })
+		requires whenIs(obj, func(s *api.Website) bool { return !isSite(*s, run.Key) || kube.Expected(controller(), run, Put(s.Status.ReadyReplicas, s.ResourceVersion, false, newVersion(run.Now.State))) })
+		ensures whenIs(obj, func(s *api.Website) bool { return isSite(old(*s), run.Key) || run == old(run) })
+		ensures whenIs(obj, func(s *api.Website) bool { return !isSite(old(*s), run.Key) || kube.Reached(controller(), old(run), run) })
+		ensures whenIs(obj, func(s *api.Website) bool { return !isSite(old(*s), run.Key) || kube.Did(controller(), run, Put(old(s.Status.ReadyReplicas), old(s.ResourceVersion), changesRest(run.Before.State), newVersion(run.Before.State)), err) })
+		ensures whenIs(obj, func(s *api.Website) bool { return s.Name == old(s.Name) && s.Namespace == old(s.Namespace) && (!isSite(*s, run.Key) || err != nil || viewSite(*s) == run.Now.State.Site) })
 	Create(ctx context.Context, obj client.Object, subResource client.Object, opts ...client.SubResourceCreateOption) error
 		requires false
 	...
@@ -285,12 +315,38 @@ trusted func reconcile.TerminalError(wrapped error) error
 trusted proof hearsSites(b builder.Builder) bool
 trusted proof hearsDeployments(b builder.Builder) bool
 
-// With options, it may leave out some changes.
+// lets says that a predicate lets through whatever comes, goes, is deleted or has a new spec.
+trusted proof lets(p predicate.Predicate) bool
+trusted proof allLet(p builder.Predicates) bool
+
+proof isGeneration(p predicate.Predicate) bool {
+	_, ok := p.(predicate.GenerationChangedPredicate)
+	return ok || lets(p)
+}
+
+// With Or, it's enough if one of them does. This only looks at the first two.
+trusted func predicate.Or(predicates ...predicate.Predicate) predicate.Predicate
+	ensures result != nil
+	ensures len(predicates) < 1 || !isGeneration(predicates[0]) || lets(result)
+	ensures len(predicates) < 2 || !isGeneration(predicates[1]) || lets(result)
+
+trusted func builder.WithPredicates(predicates ...predicate.Predicate) builder.Predicates
+	ensures !every(predicates, func(i int, p predicate.Predicate) bool { return isGeneration(p) }) || allLet(result)
+
+proof byGeneration(opts []builder.ForOption) bool {
+	if len(opts) != 1 {
+		return false
+	}
+	p, ok := opts[0].(builder.Predicates)
+	return ok && allLet(p)
+}
+
+// With other options, it may leave out some changes.
 trusted func (b *builder.Builder) For(object client.Object, opts ...builder.ForOption) *builder.Builder
 	requires object != nil && reads(object)
 	preserves owns(b)
 	ensures result == b
-	ensures len(opts) != 0 || whenIs(object, func(s *api.Website) bool { return hearsSites(*b) })
+	ensures len(opts) != 0 && !(onlyGeneration && byGeneration(opts)) || whenIs(object, func(s *api.Website) bool { return hearsSites(*b) })
 	ensures hearsDeployments(*b) == old(hearsDeployments(*b))
 trusted func (b *builder.Builder) Owns(object client.Object, opts ...builder.OwnsOption) *builder.Builder
 	requires object != nil && reads(object)

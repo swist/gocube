@@ -12,7 +12,7 @@ import (
 	"context"
 
 	"github.com/swist/gocube/controllers/api"
-	                                          
+	"github.com/swist/gocube/controllers/kube"
 	appsv1 "k8s.io/api/apps/v1"
 	                                              
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -30,10 +30,11 @@ import (
 
 // Site is the part of a Website that matters here.
      type Site struct {
-	Wanted bool // whether it's there with an image, and nobody has deleted it
-	UID    types.UID
-	Image  string
-	Ready  int32 // what its status says
+	Wanted  bool // whether it's there with an image, and nobody has deleted it
+	UID     types.UID
+	Image   string
+	Ready   int32 // what its status says
+	Version string
 }
 
 // Deploy is the part of a Deployment that matters here.
@@ -44,7 +45,7 @@ import (
 }
 
                                     
-                                                                                                                                      
+                                                                                                                                                                  
  
 
 // controls says that one of refs is for the controller, and has this UID.
@@ -77,9 +78,10 @@ import (
 
      func ours(c State) bool { return c.There && c.Deploy.Owned }
 
-type Write struct { tag int; c0 *struct{ f0 bool; f1 string }; c1 *struct{ f0 int32; f1 int32 } }; func Apply(x0 bool, x1 string) Write { return Write{tag: 0, c0: &struct{ f0 bool; f1 string }{x0, x1}} }; func Status(x0 int32, x1 int32) Write { return Write{tag: 1, c1: &struct{ f0 int32; f1 int32 }{x0, x1}} }            
+type Write struct { tag int; c0 *struct{ f0 bool; f1 string }; c1 *struct{ f0 int32; f1 int32; f2 bool; f3 string }; c2 *struct{ f0 int32; f1 string; f2 bool; f3 string } }; func Apply(x0 bool, x1 string) Write { return Write{tag: 0, c0: &struct{ f0 bool; f1 string }{x0, x1}} }; func Status(x0 int32, x1 int32, x2 bool, x3 string) Write { return Write{tag: 1, c1: &struct{ f0 int32; f1 int32; f2 bool; f3 string }{x0, x1, x2, x3}} }; func Put(x0 int32, x1 string, x2 bool, x3 string) Write { return Write{tag: 2, c2: &struct{ f0 int32; f1 string; f2 bool; f3 string }{x0, x1, x2, x3}} }            
                                                                        
-                                                                                                                       
+                                                                                                                                   
+                                                                                                                                                                     
  
 
 // takes says whether the server does what a request asks for.
@@ -87,8 +89,10 @@ type Write struct { tag int; c0 *struct{ f0 bool; f1 string }; c1 *struct{ f0 in
 	switch cube := w ; cube.tag {
 	case 0                   : owned := cube.c0.f0; _ = owned; image := cube.c0.f1; _ = image;
 		return true
-	case 1                   : from := cube.c1.f0; _ = from; ready := cube.c1.f1; _ = ready;
+	case 1                                  : from := cube.c1.f0; _ = from; ready := cube.c1.f1; _ = ready; rest := cube.c1.f2; _ = rest; version := cube.c1.f3; _ = version;
 		return c.Site.Wanted
+	case 2                               : ready := cube.c2.f0; _ = ready; seen := cube.c2.f1; _ = seen; rest := cube.c2.f2; _ = rest; version := cube.c2.f3; _ = version;
+		return c.Site.Wanted && (seen == "" || seen == c.Site.Version) // or somebody was faster
 	default: panic("unreachable") }
 }
 
@@ -101,8 +105,10 @@ type Write struct { tag int; c0 *struct{ f0 bool; f1 string }; c1 *struct{ f0 in
 	switch cube := w ; cube.tag {
 	case 0                   : owned := cube.c0.f0; _ = owned; image := cube.c0.f1; _ = image;
 		return State{Site: c.Site, There: true, Deploy: applied(c, owned, image)}
-	case 1                   : from := cube.c1.f0; _ = from; ready := cube.c1.f1; _ = ready;
-		return State{Site: patched(c.Site, from, ready), There: c.There, Deploy: c.Deploy}
+	case 1                                  : from := cube.c1.f0; _ = from; ready := cube.c1.f1; _ = ready; rest := cube.c1.f2; _ = rest; version := cube.c1.f3; _ = version;
+		return State{Site: withReady(c.Site, kube.Pick[int32](from == ready, c.Site.Ready, ready), rest, version), There: c.There, Deploy: c.Deploy}
+	case 2                               : ready := cube.c2.f0; _ = ready; seen := cube.c2.f1; _ = seen; rest := cube.c2.f2; _ = rest; version := cube.c2.f3; _ = version;
+		return State{Site: withReady(c.Site, ready, rest, version), There: c.There, Deploy: c.Deploy}
 	default: panic("unreachable") }
 }
 
@@ -113,21 +119,24 @@ type Write struct { tag int; c0 *struct{ f0 bool; f1 string }; c1 *struct{ f0 in
 	return Deploy{Owned: owned, Image: image, Ready: 0}
 }
 
-     func patched(s Site, from, ready int32) Site {
-	return Site{Wanted: s.Wanted, UID: s.UID, Image: s.Image, Ready: unless(from == ready, s.Ready, ready)}
+// withReady: if nothing is different, then the version stays.
+     func withReady(s Site, ready int32, rest bool, version string) Site {
+	return Site{Wanted: s.Wanted, UID: s.UID, Image: s.Image, Ready: ready, Version: kube.Pick[string](rest || ready != s.Ready, version, s.Version)}
 }
 
-     func unless(same bool, now, next int32) int32 {
-	if same {
-		return now
-	}
-	return next
-}
+// onlyGeneration: set this to true if For has a GenerationChangedPredicate. Then the controller doesn't hear of a change to
+// the status, and we have to assume that nobody else changes that.
+const onlyGeneration = false
 
 // heard says whether a change puts the Website in the queue: if it's to the Website, or to
 // a Deployment that has it as its owner, before or after.
      func heard(c, to State) bool {
-	return c.Site != to.Site || (ours(c) || ours(to)) && !same(c, to)
+	return differs(c.Site, to.Site) || (ours(c) || ours(to)) && !same(c, to)
+}
+
+// differs says whether the controller hears of a change to the Website.
+     func differs(s, to Site) bool {
+	return s.Wanted != to.Wanted || s.UID != to.UID || s.Image != to.Image || !onlyGeneration && (s.Ready != to.Ready || s.Version != to.Version)
 }
 
      func same(c, to State) bool {
@@ -146,16 +155,18 @@ type Write struct { tag int; c0 *struct{ f0 bool; f1 string }; c1 *struct{ f0 in
                                                                                                                                           
  
 
-// anything: others can do whatever they want.
-     func anything(from, to State) bool { return true }
+// may: others can do whatever they want. But see onlyGeneration.
+     func may(from, to State) bool {
+	return !onlyGeneration || differs(from.Site, to.Site) || from.Site.Ready == to.Site.Ready
+}
 
 // controller is all this for kube.GetsThere, with the two proofs that it asks for.
                                              
                                  
-                                                                                              
+                                                                                         
                                                                                                                             
-                                                                                                            
-                                                                                       
+                                                                                                                     
+                                                                                                
     
   
  
@@ -167,6 +178,12 @@ type Write struct { tag int; c0 *struct{ f0 bool; f1 string }; c1 *struct{ f0 in
      func isIt(d appsv1.Deployment, key types.NamespacedName) bool {
 	return d.Name == key.Name && d.Namespace == key.Namespace
 }
+
+// newVersion is the version that the server gives an object when it stores it.
+                                        
+
+// Whether a request also changes something in the status that a Site doesn't have, such as a condition. Nobody here knows.
+                                       
 
                                                   
                                                               
@@ -180,7 +197,8 @@ func _(a client.Reader, b interface { Get ( ctx context . Context , key client .
                                    
                                                   
                                                                                                                             
-                                                                                                                                                  
+                                                                                                                                                          
+                                                                                                                                                                                                                                                            
                                                                                                                                                           
                                                                                                                                    
                                                                                                                         
@@ -247,17 +265,29 @@ func _(a client.Writer, b interface { Patch ( ctx context . Context , obj client
 
 // This is what Status() gives. It changes nothing but the status, and Patch for the whole object doesn't
 // change that.
+//
+// It has to show that it gets closer, or changes nothing, as if only the replicas were in there. The rest comes to rest by
+// itself: the same status again changes nothing. That's an argument, and not a proof.
 func _(a client.SubResourceWriter, b interface { Patch ( ctx context . Context , obj client . Object , patch client . Patch , opts ... client . SubResourcePatchOption ) error ; Update ( ctx context . Context , obj client . Object , opts ... client . SubResourceUpdateOption ) error ; Create ( ctx context . Context , obj client . Object , subResource client . Object , opts ... client . SubResourceCreateOption ) error ; } ) { b = a }                                                  
                                                                                                                
                                                                          
                                    
                                                                         
-                                                                                                                                                                     
+                                                                                                                                                                                                       
                                                                                                        
                                                                                                                                   
-                                                                                                                                                                              
+                                                                                                                                                                                                                                           
+                                                                                                                                                                                                  
+                                                                                                         
                                                                                              
-                
+                                       
+                                   
+                                                                        
+                                                                                                                                                                                                       
+                                                                                                       
+                                                                                                                                  
+                                                                                                                                                                                                                                                
+                                                                                                                                                                                                  
                                                                                                                         
                 
     
@@ -288,12 +318,38 @@ var _ func(error) (error) = reconcile.TerminalError
                                                 
                                                       
 
-// With options, it may leave out some changes.
+// lets says that a predicate lets through whatever comes, goes, is deleted or has a new spec.
+                                              
+                                               
+
+                                                
+                                                  
+                     
+ 
+
+// With Or, it's enough if one of them does. This only looks at the first two.
+var _ func(...predicate.Predicate) (predicate.Predicate) = predicate.Or                                                                                 
+                      
+                                                                            
+                                                                            
+
+var _ func(...predicate.Predicate) (builder.Predicates) = builder.WithPredicates                                                                                          
+                                                                                                                 
+
+                                                   
+                    
+              
+  
+                                      
+                       
+ 
+
+// With other options, it may leave out some changes.
 var _ func(*builder.Builder, client.Object, ...builder.ForOption) (*builder.Builder) = (*builder.Builder).For                                                                                                        
                                         
                   
                     
-                                                                                              
+                                                                                                                                         
                                                           
 var _ func(*builder.Builder, client.Object, ...builder.OwnsOption) (*builder.Builder) = (*builder.Builder).Owns                                                                                                          
                                         

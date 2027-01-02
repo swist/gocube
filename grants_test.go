@@ -91,6 +91,26 @@ func TestGrants(t *testing.T) {
 	})
 }
 
+// onlySpec is a controller that only hears of a new spec of its Website.
+func onlySpec(t *testing.T, name string) map[string]string {
+	t.Helper()
+	files, kind := filesOf(t, name), "Website"
+	if name == "tenant" {
+		kind = "Tenant"
+	}
+	for _, c := range [][3]string{
+		{"model.cube", "const onlyGeneration = false", "const onlyGeneration = true"},
+		{"controller.cube", "For(&api." + kind + "{})", "For(&api." + kind + "{}, builder.WithPredicates(predicate.GenerationChangedPredicate{}))"},
+		{"controller.cube", "	\"sigs.k8s.io/controller-runtime/pkg/client\"\n", "	\"sigs.k8s.io/controller-runtime/pkg/builder\"\n	\"sigs.k8s.io/controller-runtime/pkg/client\"\n	\"sigs.k8s.io/controller-runtime/pkg/predicate\"\n"},
+	} {
+		if strings.Count(files[c[0]], c[1]) != 1 {
+			t.Fatalf("%s: %q isn't there once", name, c[1])
+		}
+		files[c[0]] = strings.Replace(files[c[0]], c[1], c[2], 1)
+	}
+	return files
+}
+
 // TestPredicates only listens to a Website when its generation changes. That leaves out the finalizers.
 func TestPredicates(t *testing.T) {
 	const (
@@ -100,22 +120,8 @@ func TestPredicates(t *testing.T) {
 		asks  = "Complete requires"
 		ends  = "what is ensured here"
 	)
-	with := func(name string) map[string]string {
-		files := filesOf(t, name)
-		for _, c := range [][3]string{
-			{"model.cube", "const onlyGeneration = false", "const onlyGeneration = true"},
-			{file, "For(&api.Website{})", "For(&api.Website{}, builder.WithPredicates(" + only + "))"},
-			{file, "	\"sigs.k8s.io/controller-runtime/pkg/client\"\n", "	\"sigs.k8s.io/controller-runtime/pkg/builder\"\n	\"sigs.k8s.io/controller-runtime/pkg/client\"\n	\"sigs.k8s.io/controller-runtime/pkg/predicate\"\n"},
-		} {
-			if strings.Count(files[c[0]], c[1]) != 1 {
-				t.Fatalf("%s: %q isn't there once", name, c[1])
-			}
-			files[c[0]] = strings.Replace(files[c[0]], c[1], c[2], 1)
-		}
-		return files
-	}
 	step := "		if err := r.Update(ctx, &site); err != nil {\n			return ctrl.Result{}, err\n		}\n"
-	editFiles(t, with("bucket"), []edit{
+	editFiles(t, onlySpec(t, "bucket"), []edit{
 		{"bucket", file, only, only, ""},
 		{"one of two", file, only, "predicate.Or(" + label + ", " + only + ")", ""},
 		{"both", file, only, only + ", " + label, asks},
@@ -127,9 +133,22 @@ func TestPredicates(t *testing.T) {
 		{"one step, and it comes back", file, step, step + "		return ctrl.Result{RequeueAfter: 1000}, nil\n", ""},
 	})
 	one := "		return ctrl.Result{}, r.Update(ctx, &site)\n	}\n\n	for"
-	editFiles(t, with("grants"), []edit{
+	editFiles(t, onlySpec(t, "grants"), []edit{
 		{"grants does one step", file, one, one, ends},
 		{"grants does all", file, one, step + "	}\n\n	for", ""},
+	})
+	editFiles(t, onlySpec(t, "roles"), []edit{
+		{"roles", file, only, only, ""},
+		{"roles does one step", file, step, "		return ctrl.Result{}, r.Update(ctx, &site)\n", ends},
+		{"roles takes only labels", file, only, label, asks},
+	})
+	tenants := strings.ReplaceAll(step, "&site", "&tenant")
+	editFiles(t, onlySpec(t, "tenant"), []edit{
+		{"tenant", file, only, only, ""},
+		{"tenant does one step", file, tenants, "		return ctrl.Result{}, r.Update(ctx, &tenant)\n", ends},
+		{"tenant comes back", file, tenants, tenants + "		return ctrl.Result{RequeueAfter: 1000}, nil\n", ""},
+		{"tenant takes only labels", file, only, label, asks},
+		{"tenant's model doesn't know", "model.cube", "const onlyGeneration = true", "const onlyGeneration = false", asks},
 	})
 }
 

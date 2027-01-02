@@ -35,7 +35,10 @@ type Program struct {
 	New     func(client.Client, *runtime.Scheme) func(context.Context, ctrl.Request) (ctrl.Result, error)
 	Matches func(api.Website, map[types.NamespacedName]appsv1.Deployment) bool
 	Wakes   string // "Owns" or "Watches", if it has one of those for Deployments
-	Hosts   bool   // whether it has a Deployment for each host, and not just one
+	// OnlySpec: it only hears of a Website that comes, goes or has a new spec, as with a GenerationChangedPredicate.
+	OnlySpec bool
+	Rare     bool // whether it only goes wrong in a few of thousands of runs, so that it needs more of them
+	Hosts    bool // whether it has a Deployment for each host, and not just one
 
 	// Selectors: others also make Deployments with another selector, and the server lets nobody change that.
 	Selectors bool
@@ -57,6 +60,7 @@ type cluster struct {
 	seen          map[string]int // for each kind, how far its cache is
 	last          int
 	wakes         string
+	onlySpec      bool
 	children      []types.NamespacedName // what others change
 	queued        bool
 	selectors     bool
@@ -135,7 +139,11 @@ func (c *cluster) arrive(kind string) bool {
 	switch {
 	case k.kind != kind:
 	case kind == website:
-		c.queued = true
+		was, ok1 := c.history[i-1][k].(*api.Website)
+		now, ok2 := c.history[i][k].(*api.Website)
+		if !c.onlySpec || !ok1 || !ok2 || was.UID != now.UID || (was.DeletionTimestamp == nil) != (now.DeletionTimestamp == nil) || !reflect.DeepEqual(was.Spec, now.Spec) {
+			c.queued = true
+		}
 	case c.wakes == "Watches":
 		c.queued = true
 	case c.wakes == "Same name": // EnqueueRequestForObject
@@ -573,7 +581,7 @@ func (c *cluster) run(p Program) (stopped bool) {
 // Try runs p in a cluster, first with failures and changes by others and then without. It gives an
 // error if p doesn't get to a match and stay there.
 func Try(p Program, seed uint64) (problem error) {
-	c := &cluster{r: rand.New(rand.NewPCG(seed, 1)), scheme: runtime.NewScheme(), wakes: p.Wakes, selectors: p.Selectors, history: []state{{}}, changed: []id{{}}, seen: map[string]int{}, written: func() {}}
+	c := &cluster{r: rand.New(rand.NewPCG(seed, 1)), scheme: runtime.NewScheme(), wakes: p.Wakes, onlySpec: p.OnlySpec, selectors: p.Selectors, history: []state{{}}, changed: []id{{}}, seen: map[string]int{}, written: func() {}}
 	if err := errors.Join(api.AddToScheme(c.scheme), appsv1.AddToScheme(c.scheme)); err != nil {
 		return err
 	}

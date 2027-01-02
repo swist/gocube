@@ -105,7 +105,7 @@ type Checker struct {
 	AskedAt   map[string]token.Pos // and where
 	Fulfilled map[string]bool      // which types keep the contracts of which interfaces
 	Printed   token.Pos            // where an interface is printed
-	Compares  token.Pos            // where two interfaces are compared
+	Compares  map[string]token.Pos // where two interfaces of this type are compared
 	Vars      map[string]bool      // the variables that never change, see vars.go
 	Frozen    []cell               // and what they point to
 	Ghosts    []string             // those of them that only exist in proofs, see ghosts.go
@@ -1141,7 +1141,7 @@ func (c Ctx) sameTerm(ty Value, l Term, r Expr) Term {
 	case prim && p.Op == "string":
 	case prim && isIface(ty) && (!isNil || p.Op == "error"):
 		if !isNil && !c.Spec {
-			c.comparesIfaces(r.Pos())
+			c.comparesIfaces(r.Pos(), ty)
 		}
 	case !prim && isNil && isFunc(ty):
 	case prim && isNilable(ty) && (isNil || isPointer(ty) || isChan(ty)):
