@@ -31,6 +31,30 @@ pure func AtMost(a, b int) bool { return a <= b }
 pure func Agree(a, b bool) bool { return a == b }
 `
 
+// twoWays is from lesson 41: what is true of every func for any type, and that the number of fields isn't such a func.
+const twoWays = `
+pure type Two struct { A, B bool }
+pure type Nest struct { In Two }
+pure func To(t Two) Nest { return Nest{t} }
+pure func From(n Nest) Two { return n.In }
+proof Line() Path(any, Two, Nest) { return PathFromConversion(Two, Nest, To, From, func(t Two) From(To(t)) == t { return Stay(t) }, func(n Nest) To(From(n)) == n { return Stay(n) }) }
+proof SameCount(count func[T any](a T) int, t Two) count(t) == count(Nest{t}) {
+	return func(i Interval) int {
+		return count[Line()(i)](Transport(func(j Interval) any { return Line()(j) }, 0, i, t))
+	}
+}
+pure func Mix(t Two) Two { return Two{t.A, t.A != t.B} }
+proof MixTwice(t Two) Mix(Mix(t)) == t { return SameByLogic(Mix(Mix(t)), t) }
+proof Mixed() Path(any, Two, Two) { return PathFromConversion(Two, Two, Mix, Mix, MixTwice, MixTwice) }
+proof Before() Distance(Two{false, false}, Two{true, true}) == 2 { return Stay(2) }
+proof After() Distance(Mix(Two{false, false}), Mix(Two{true, true})) == 1 { return Stay(1) }
+proof SameDistance(d func[T any](a, b T) int, a, b Two) d(a, b) == d(Mix(a), Mix(b)) {
+	return func(i Interval) int {
+		return d[Mixed()(i)](Transport(func(j Interval) any { return Mixed()(j) }, 0, i, a), Transport(func(j Interval) any { return Mixed()(j) }, 0, i, b))
+	}
+}
+`
+
 func TestFields(t *testing.T) {
 	for _, c := range []struct{ name, src, msg string }{
 		{"counts them", `proof P() Distance(Mine{true, "a", 1}, Mine{false, "a", 2}) == 2 { return Stay(2) }`, ""},
@@ -67,6 +91,10 @@ pure func From(n Nest) Two { return n.In }
 proof Line() Path(any, Two, Nest) { return PathFromConversion(Two, Nest, To, From, func(t Two) From(To(t)) == t { return Stay(t) }, func(n Nest) To(From(n)) == n { return Stay(n) }) }
 proof Count(i Interval) func(a Line()(i)) int { return AllOf }
 proof P(x Two) Path(int, 2, 1) { return func(i Interval) int { return Count(i)(Transport(func(j Interval) any { return Line()(j) }, 0, i, x)) } }`, "needs a struct"},
+		{"what every count for any type has to do", twoWays, ""},
+		{"a count that works for any type", twoWays + `proof P(t Two) int { return SameCount(One, t)(0) }`, ""},
+		{"a count of fields as one for any type", twoWays + `proof P(t Two) int { return SameCount(AllOf, t)(0) }`, "mismatch"},
+		{"a distance as one for any type", twoWays + `proof P(a, b Two) int { return SameDistance(Distance, a, b)(0) }`, "mismatch"},
 		{"handed on for a struct", `proof P() func(a Mine) int { return AllOf }`, ""},
 		{"a float handed on as comparable", `proof Same[A comparable](a, b A) bool { return a == b }
 proof P() func(a, b float64) bool { return Same }`, "needs a comparable type"},
