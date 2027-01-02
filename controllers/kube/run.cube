@@ -35,6 +35,11 @@ proof Meanwhile[S comparable, W any, K comparable](m Model[S, W], was, now Run[S
 
 // Reached: a request has arrived. Others may have been faster.
 proof Reached[S comparable, W any, K comparable](m Model[S, W], was, now Run[S, K]) bool {
+	return Arrived(m, was, now) && (!was.Alive || now.Alive)
+}
+
+// Arrived is Reached for a request that may take a finalizer off. Then the contract has to say what's left of Alive.
+proof Arrived[S comparable, W any, K comparable](m Model[S, W], was, now Run[S, K]) bool {
 	return SameRun(was, now) && mayBe(m, now.Calm, was.Now, now.Before)
 }
 

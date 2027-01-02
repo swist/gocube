@@ -97,6 +97,7 @@ case Update(held, seen, rest, version, last):
 
 - **That reads never go back.** It's true for a controller that reads from one cache. After a restart, a new cache could begin with an older copy, if it comes from an API server that is behind. The models believed this before, and now they use it once more.
 - **That only this controller takes its finalizer off**, as before.
+- `tenant` believes one thing less: that a version is never used twice. Its proof doesn't need that any more.
 - **The rest of the parent** in `roles` and `tenant`, see above.
 
 Still refused, though correct: `retry.OnError`, and two requests in one retry if the first one changes something.

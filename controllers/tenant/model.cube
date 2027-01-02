@@ -408,7 +408,6 @@ trusted type client.Reader interface {
 		ensures !run.Good || run.Calm
 		ensures whenIs(obj, func(t *api.Tenant) bool { return err != nil || t.Name == key.Name && t.ResourceVersion != "" })
 		ensures key.Name != run.Name || whenIs(obj, func(t *api.Tenant) bool { return err != nil || run.Now.Due || !differs(viewTenant(*t), run.Now.Tenant) })
-		ensures key.Name != run.Name || whenIs(obj, func(t *api.Tenant) bool { return err != nil || t.ResourceVersion != run.Now.Tenant.Version || viewTenant(*t) == run.Now.Tenant }) // a version is never used twice
 		ensures key.Name != run.Name || whenIs(obj, func(t *api.Tenant) bool { return err != nil || !has(t.Finalizers, finalizer) || t.DeletionTimestamp != nil || run.Now.Tenant.Held })
 		ensures key.Name != run.Name || whenIs(obj, func(t *api.Tenant) bool { return err != nil || t.DeletionTimestamp == nil || run.Now.Tenant.Deleting || !run.Now.Tenant.Held })
 		ensures key.Name != run.Name || whenIs(obj, func(t *api.Tenant) bool { return err != nil || t.DeletionTimestamp == nil || has(t.Finalizers, finalizer) || !run.Now.Tenant.Held }) // nobody can add one to an object that's deleted

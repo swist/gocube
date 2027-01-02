@@ -300,7 +300,7 @@ trusted type client.Writer interface {
 		requires whenIs(obj, func(s *api.Website) bool {
 			return !isIt(*s, run.Key.Site) || allowed(run, Update(has(s.Finalizers, finalizer), s.ResourceVersion, false, newVersion(run.Now.State), isLast(run.Now.State)))
 		})
-		ensures whenIs(obj, func(s *api.Website) bool { return isIt(*s, run.Key.Site) && kube.Reached(controller(), old(run), run) || !isIt(*s, run.Key.Site) && run == old(run) })
+		ensures whenIs(obj, func(s *api.Website) bool { return isIt(*s, run.Key.Site) && kube.Arrived(controller(), old(run), run) || !isIt(*s, run.Key.Site) && run == old(run) })
 		ensures whenIs(obj, func(s *api.Website) bool { return s.Name == old(s.Name) && s.Namespace == old(s.Namespace) })
 		ensures whenIs(obj, func(s *api.Website) bool {
 			return !isIt(*s, run.Key.Site) || kube.Did(controller(), run, Update(old(has(s.Finalizers, finalizer)), old(s.ResourceVersion), changesRest(run.Before.State), newVersion(run.Before.State), isLast(run.Before.State)), err)

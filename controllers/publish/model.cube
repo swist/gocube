@@ -290,7 +290,7 @@ trusted type client.Writer interface {
 		requires whenIs(obj, func(s *api.Website) bool {
 			return !isIt(*s, run.Key) || allowed(run, update(*s, run.Now.State))
 		})
-		ensures whenIs(obj, func(s *api.Website) bool { return isIt(*s, run.Key) && kube.Reached(controller(), old(run), run) || !isIt(*s, run.Key) && run == old(run) })
+		ensures whenIs(obj, func(s *api.Website) bool { return isIt(*s, run.Key) && kube.Arrived(controller(), old(run), run) || !isIt(*s, run.Key) && run == old(run) })
 		ensures whenIs(obj, func(s *api.Website) bool { return s.Name == old(s.Name) && s.Namespace == old(s.Namespace) })
 		ensures whenIs(obj, func(s *api.Website) bool {
 			return !isIt(*s, run.Key) || kube.Did(controller(), run, update(old(*s), run.Before.State), err)
@@ -304,7 +304,7 @@ trusted type client.Writer interface {
 		requires obj != nil && patch != nil && isMerge(patch) && len(opts) == 0
 		preserves owns(obj) && owns(&run)
 		requires whenIs(obj, func(s *api.Website) bool { return !isIt(*s, run.Key) || allowed(run, merge(*s, patch, run.Now.State)) })
-		ensures whenIs(obj, func(s *api.Website) bool { return isIt(*s, run.Key) && kube.Reached(controller(), old(run), run) || !isIt(*s, run.Key) && run == old(run) })
+		ensures whenIs(obj, func(s *api.Website) bool { return isIt(*s, run.Key) && kube.Arrived(controller(), old(run), run) || !isIt(*s, run.Key) && run == old(run) })
 		ensures whenIs(obj, func(s *api.Website) bool { return s.Name == old(s.Name) && s.Namespace == old(s.Namespace) })
 		ensures whenIs(obj, func(s *api.Website) bool { return !isIt(*s, run.Key) || kube.Did(controller(), run, merge(old(*s), patch, run.Before.State), err) })
 		ensures whenIs(obj, func(s *api.Website) bool { return !isIt(*s, run.Key) || !apierrors.IsNotFound(err) || !run.Before.State.Site.There })

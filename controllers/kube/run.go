@@ -38,6 +38,11 @@ package kube
 
 // Reached: a request has arrived. Others may have been faster.
                                                                                           
+                                                         
+ 
+
+// Arrived is Reached for a request that may take a finalizer off. Then the contract has to say what's left of Alive.
+                                                                                          
                                                                     
  
 

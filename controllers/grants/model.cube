@@ -317,7 +317,7 @@ trusted type client.Writer interface {
 		requires whenIs(obj, func(s *api.Website) bool {
 			return !isIt(*s, run.Key.Site) || allowed(run, update(*s, run.Now.State))
 		})
-		ensures whenIs(obj, func(s *api.Website) bool { return isIt(*s, run.Key.Site) && kube.Reached(controller(), old(run), run) || !isIt(*s, run.Key.Site) && run == old(run) })
+		ensures whenIs(obj, func(s *api.Website) bool { return isIt(*s, run.Key.Site) && kube.Arrived(controller(), old(run), run) || !isIt(*s, run.Key.Site) && run == old(run) })
 		ensures whenIs(obj, func(s *api.Website) bool { return s.Name == old(s.Name) && s.Namespace == old(s.Namespace) })
 		ensures whenIs(obj, func(s *api.Website) bool {
 			return !isIt(*s, run.Key.Site) || kube.Did(controller(), run, update(old(*s), run.Before.State), err)
