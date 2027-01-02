@@ -120,7 +120,7 @@ The first is induction over time: `safe` holds at the start, and no event breaks
 
 - **One `Update` of a child in each run**, and then return. For `Create` and `Delete` that's fine.
 - **Your own way to change a label or an annotation in every run**, also if it's the same each time. Check first whether it's different.
-- **Predicates** other than `GenerationChangedPredicate`. For that one, set `onlyGeneration` in the model of `bucket`, `publish` or `grants`.
+- **Predicates** other than `GenerationChangedPredicate`. That one is fine in `website` and `hosts`. In `bucket`, `publish` and `grants`, set `onlyGeneration` in the model.
 - **Requests that the model has nothing about.** Often another controller here has them.
 
 One that looks correct and isn't: `client.MergeFrom` for one of two finalizers. [Lesson 40](../LESSON-40.md) says why.
@@ -133,7 +133,7 @@ One that looks correct and isn't: `client.MergeFrom` for one of two finalizers. 
 | has two finalizers, or uses patches for them | [`publish`](publish) |
 | finds its children by their labels, or uses `DeleteAllOf` | [`grants`](grants) |
 | has a fixed number of children without an owner | [`roles`](roles) |
-| has one child | [`website`](website) |
+| has one child, with `Update`, a merge patch or `CreateOrPatch` | [`website`](website) |
 | has a list of children, and deletes the ones that are too many | [`hosts`](hosts) |
 | uses server-side apply, or writes a status | [`rollout`](rollout) |
 | waits until something is really gone | [`tenant`](tenant) |

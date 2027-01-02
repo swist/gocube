@@ -13,7 +13,7 @@ import (
 	"context"
 
 	                                         
-	                                          
+	"github.com/swist/gocube/controllers/kube"
 	appsv1 "k8s.io/api/apps/v1"
 	                                              
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -88,9 +88,10 @@ import (
 
      func ours(c State) bool { return c.There && c.Deploy.Owned }
 
-type Write struct { tag int; c0 *struct{ f0 Deploy; f1 string }; c1 *struct{ f0 Deploy; f1 string; f2 string } }; func Create(x0 Deploy, x1 string) Write { return Write{tag: 0, c0: &struct{ f0 Deploy; f1 string }{x0, x1}} }; func Update(x0 Deploy, x1 string, x2 string) Write { return Write{tag: 1, c1: &struct{ f0 Deploy; f1 string; f2 string }{x0, x1, x2}} }; func Delete() Write { return Write{tag: 2} }            
+type Write struct { tag int; c0 *struct{ f0 Deploy; f1 string }; c1 *struct{ f0 Deploy; f1 string; f2 string }; c2 *struct{ f0 Deploy; f1 Deploy; f2 bool; f3 bool; f4 bool; f5 string } }; func Create(x0 Deploy, x1 string) Write { return Write{tag: 0, c0: &struct{ f0 Deploy; f1 string }{x0, x1}} }; func Update(x0 Deploy, x1 string, x2 string) Write { return Write{tag: 1, c1: &struct{ f0 Deploy; f1 string; f2 string }{x0, x1, x2}} }; func Merge(x0 Deploy, x1 Deploy, x2 bool, x3 bool, x4 bool, x5 string) Write { return Write{tag: 2, c2: &struct{ f0 Deploy; f1 Deploy; f2 bool; f3 bool; f4 bool; f5 string }{x0, x1, x2, x3, x4, x5}} }; func Delete() Write { return Write{tag: 3} }            
                                  
                                        
+                                                                                                                             
          
  
 
@@ -101,7 +102,9 @@ type Write struct { tag int; c0 *struct{ f0 Deploy; f1 string }; c1 *struct{ f0 
 		return !c.There // or the name is taken
 	case 1                        : d := cube.c1.f0; _ = d; seen := cube.c1.f1; _ = seen; version := cube.c1.f2; _ = version;
 		return c.There && (seen == "" || seen == c.Version) // or somebody was faster
-	case 2        :
+	case 2                                                         : from := cube.c2.f0; _ = from; d := cube.c2.f1; _ = d; moreOwners := cube.c2.f2; _ = moreOwners; moreContainers := cube.c2.f3; _ = moreContainers; rest := cube.c2.f4; _ = rest; version := cube.c2.f5; _ = version;
+		return c.There
+	case 3        :
 		return c.There
 	default: panic("unreachable") }
 }
@@ -113,9 +116,20 @@ type Write struct { tag int; c0 *struct{ f0 Deploy; f1 string }; c1 *struct{ f0 
 		return State{Site: c.Site, There: true, Deploy: d, Version: version}
 	case 1                        : d := cube.c1.f0; _ = d; seen := cube.c1.f1; _ = seen; version := cube.c1.f2; _ = version;
 		return State{Site: c.Site, There: true, Deploy: d, Version: version}
-	case 2        :
+	case 2                                                         : from := cube.c2.f0; _ = from; d := cube.c2.f1; _ = d; moreOwners := cube.c2.f2; _ = moreOwners; moreContainers := cube.c2.f3; _ = moreContainers; rest := cube.c2.f4; _ = rest; version := cube.c2.f5; _ = version;
+		return State{Site: c.Site, There: true, Deploy: merged(c.Deploy, from, d, moreOwners, moreContainers), Version: kube.Pick[string](rest || merged(c.Deploy, from, d, moreOwners, moreContainers) != c.Deploy, version, c.Version)}
+	case 3        :
 		return State{Site: c.Site, There: false, Deploy: c.Deploy, Version: c.Version}
 	default: panic("unreachable") }
+}
+
+// merged is a Deployment after a merge patch. What is the same in from and d isn't in the patch, so it stays. But owners and
+// containers are lists, and a patch has all of a list or nothing. moreOwners and moreContainers: something else in there is different.
+     func merged(now, from, d Deploy, moreOwners, moreContainers bool) Deploy {
+	return Deploy{
+		Owned: kube.Pick[bool](moreOwners || from.Owned != d.Owned, d.Owned, now.Owned),
+		Image: kube.Pick[string](moreContainers || from.Image != d.Image, d.Image, now.Image),
+	}
 }
 
 // heard says whether a change puts the Website in the queue: if it's to the Website, or to
@@ -128,13 +142,16 @@ type Write struct { tag int; c0 *struct{ f0 Deploy; f1 string }; c1 *struct{ f0 
 	return c.There == to.There && c.Version == to.Version && c.Deploy == to.Deploy
 }
 
-// steps is how far there is to go. One request is enough here.
+// steps is how far there is to go. One request can be enough. But a merge patch that was made from an old Deployment may only
+// put some of it right, so this counts what is wrong.
      func steps(c State) int {
-	if settled(c) {
-		return 0
+	if settled(c) || !c.There || !c.Site.Host {
+		return one(!settled(c))
 	}
-	return 1
+	return one(!c.Deploy.Owned) + one(c.Deploy.Image != c.Site.Image)
 }
+
+     func one(yes bool) int { return kube.Pick[int](yes, 1, 0) }
 
 // anything: others can do whatever they want.
      func anything(from, to State) bool { return true }
@@ -168,6 +185,29 @@ type Write struct { tag int; c0 *struct{ f0 Deploy; f1 string }; c1 *struct{ f0 
 
 // newVersion is the version that the server gives an object when it stores it.
                                         
+
+// These say what a patch was made from, and what nobody here knows of it.
+                                          
+                                                           
+                                             
+                                                 
+                                                       
+
+// rest: it changes something that a Deploy doesn't have, such as a label.
+                                                                            
+                                                                                                                     
+ 
+
+var _ func(*appsv1.Deployment) (*appsv1.Deployment) = (*appsv1.Deployment).DeepCopy                                                                   
+                                               
+                                                                                                               
+                                                                                                                                    
+
+// The copy that it gets may not change any more, because it looks at that later.
+var _ func(client.Object) (client.Patch) = client.MergeFrom                                                              
+                                                  
+                                         
+                                                                                                                                                
 
                                                   
                                                                                                   
@@ -231,7 +271,7 @@ func _(a client.Reader, b interface { Get ( ctx context . Context , key client .
                                                                                                                      
 
 // Each request has to bring us closer and break no match, unless it's about another object. A request to change or
-// delete the Website, a Patch and a DeleteAllOf aren't in this model, so no code here may send one.
+// delete the Website and a DeleteAllOf aren't in this model, so no code here may send one.
 func _(a client.Writer, b interface { Create ( ctx context . Context , obj client . Object , opts ... client . CreateOption ) error ; Update ( ctx context . Context , obj client . Object , opts ... client . UpdateOption ) error ; Delete ( ctx context . Context , obj client . Object , opts ... client . DeleteOption ) error ; Patch ( ctx context . Context , obj client . Object , patch client . Patch , opts ... client . PatchOption ) error ; DeleteAllOf ( ctx context . Context , obj client . Object , opts ... client . DeleteAllOfOption ) error ; } ) { b = a }                                       
                                                                                   
                      
@@ -273,8 +313,17 @@ func _(a client.Writer, b interface { Create ( ctx context . Context , obj clien
                                                                                                                                                                                           
                                                                                                                                                         
                                                               
+                                                                                                                             
+                                                                                              
                                                                                                     
-                
+                                                                         
+                                   
+                                                                  
+                                                                                                                                                                       
+                                                                                                                 
+                                                                                                                                            
+                                                                                                                                                                                                                  
+                                 
                                                                                             
                 
     
@@ -329,6 +378,35 @@ var _ func(context.Context, client.Client, client.Object, controllerutil.MutateF
                       
  
 
+// The same with a merge patch. It would also send a patch for the status, but none of this is about that.
+var _ func(context.Context, client.Client, client.Object, controllerutil.MutateFn) (controllerutil.OperationResult, error) = controllerutil.CreateOrPatch                                                                                                                                                                        
+                                       
+                                             
+                                 
+                          
+   
+                             
+                          
+   
+                           
+                       
+  
+                                    
+           
+                                                  
+  
+                                              
+                                        
+                            
+                         
+  
+                                                                   
+                         
+  
+                                
+                      
+ 
+
 var _ func(metav1.Object, metav1.Object) (bool) = metav1.IsControlledBy                                                                                
                                                                   
                                                   
@@ -345,12 +423,38 @@ var _ func(error) (error) = reconcile.TerminalError
                                                 
                                                       
 
-// With options, it may leave out some changes.
+// lets says that a predicate lets through whatever comes, goes, is deleted or has a new spec.
+                                              
+                                               
+
+                                                
+                                                  
+                     
+ 
+
+// With Or, it's enough if one of them does. This only looks at the first two.
+var _ func(...predicate.Predicate) (predicate.Predicate) = predicate.Or                                                                                 
+                      
+                                                                            
+                                                                            
+
+var _ func(...predicate.Predicate) (builder.Predicates) = builder.WithPredicates                                                                                          
+                                                                                                                 
+
+                                                   
+                    
+              
+  
+                                      
+                       
+ 
+
+// With other options, it may leave out some changes.
 var _ func(*builder.Builder, client.Object, ...builder.ForOption) (*builder.Builder) = (*builder.Builder).For                                                                                                        
                                         
                   
                     
-                                                                                              
+                                                                                                                     
                                                           
 var _ func(*builder.Builder, client.Object, ...builder.OwnsOption) (*builder.Builder) = (*builder.Builder).Owns                                                                                                          
                                         

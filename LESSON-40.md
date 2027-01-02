@@ -2,7 +2,7 @@
 
 ```sh
 cd controllers
-gocube build ./kube ./bucket ./publish ./grants
+gocube build ./kube ./bucket ./publish ./grants ./hosts ./website
 ```
 
 gocube refused a few common ways to write a controller, though nothing is wrong with them. These go through now:
@@ -12,8 +12,9 @@ gocube refused a few common ways to write a controller, though nothing is wrong 
 | one step in each run: add the finalizer, return, and go on when the update starts the next run | [`bucket`](controllers/bucket) and all others with a finalizer |
 | an `Update` in every run, also if nothing is different | `bucket` |
 | `Patch` with `client.MergeFrom`, for finalizers | `bucket`, [`publish`](controllers/publish) |
+| `Patch` with `client.MergeFrom` for a child, and `CreateOrPatch` | [`website`](controllers/website), [`hosts`](controllers/hosts) |
 | two finalizers of your own | `publish` |
-| only listening to changes of the spec, with `GenerationChangedPredicate` | set `onlyGeneration` in the model of one of these three |
+| only listening to changes of the spec, with `GenerationChangedPredicate` | `website` and `hosts`. For `bucket`, `publish` and `grants`, set `onlyGeneration` in the model |
 | one child in each run: delete one, return, and go on when that starts the next run | [`hosts`](controllers/hosts), `grants` |
 | children found by their labels, with `List` and `DeleteAllOf` | [`grants`](controllers/grants) |
 
@@ -80,7 +81,7 @@ if controllerutil.AddFinalizer(&site, finalizer) {
 
 The controller adds its finalizer, hears nothing, and never makes the bucket. It's `kube.Wakes` that can't be proved here. Do both in one run, or come back with `RequeueAfter`.
 
-For the predicate, set `const onlyGeneration = true` in `model.cube`. If you forget that, `Complete` is refused. `predicate.Or` with another one is fine too, if this one is one of the first two. Any other predicate is refused, because the model doesn't know what it leaves out.
+`website` and `hosts` have no finalizer, and only look at the spec, so there the predicate is just fine. For the others, set `const onlyGeneration = true` in `model.cube`. If you forget that, `Complete` is refused. `predicate.Or` with another one is fine too, if this one is one of the first two. Any other predicate is refused, because the model doesn't know what it leaves out.
 
 ## A patch can take off somebody else's finalizer
 
@@ -115,6 +116,38 @@ client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
 ```
 
 Adding both in one patch is fine too. That's what `publish` does.
+
+## Patches for a child
+
+```go
+_, err := controllerutil.CreateOrPatch(ctx, r.Client, deploy, func() error {
+	deploy.Spec.Replicas = &replicas
+	deploy.Spec.Template.Spec.Containers = containers
+	return ctrl.SetControllerReference(&site, deploy, r.Scheme)
+})
+```
+
+A merge patch only has what is different from the object that you read. If the cache was old, that can be too little:
+
+1. The Deployment has the image `web:2`, but the cache still shows `web:1` and one replica.
+2. The Website wants `web:1` and three replicas. The patch says "three replicas", and nothing about the image, because that looks right already.
+3. Now there are three replicas of `web:2`.
+
+It was refused at first, because the model said that one request does it all. But nothing is wrong with it: the replicas are right now, and the controller will hear of the change to `web:2` and run again. So `steps` in these two models counts what is wrong:
+
+```go
+return one(!c.Deploy.Owned) + one(c.Deploy.Image != c.Site.Image) + one(!c.Deploy.Scaled || c.Deploy.Replicas != c.Site.Replicas)
+```
+
+Here it goes from 2 to 1, and that's closer. In Lean this would be the `termination_by` again, and the change is only a better number.
+
+This one is refused. It copies the object after the change, so there's never anything in the patch:
+
+```go
+deploy.Spec.Replicas = &replicas
+before := deploy.DeepCopy()
+return ctrl.Result{}, r.Patch(ctx, &deploy, client.MergeFrom(before)) // refused
+```
 
 ## Old versions
 
@@ -170,6 +203,7 @@ It's only like that for `Create` and `Delete`. An `Update` could go on forever, 
 ## What isn't proved, and what is trusted
 
 - **That the other children come to rest** is an argument, and not a proof. It uses that the same proof goes for each of them. gocube doesn't check the step from one child to all of them.
+- **A patch that also changes something else**, such as a label, only has to get closer with the parts that the model knows. The rest comes to rest because the same patch again changes nothing. If your code writes a new label each time, gocube doesn't notice. Nor does it for the status, if the func for `CreateOrPatch` changes that.
 - **`object.cube` is believed**, and so is what the predicate leaves out: when the server takes an Update or a merge patch, and that nothing happens if nothing is different. If a write only changes the order of the finalizers, then it says that nothing happens, which isn't quite true.
 - **Others leave your labels alone**, and don't make ClusterRoles with your names. If somebody takes the labels off, then `grants` leaves that one behind.
 - **The finalizers of others.** A merge patch without a lock can take those off as well. gocube only looks at yours.
@@ -177,12 +211,13 @@ It's only like that for `Create` and `Delete`. An `Update` could go on forever, 
 Still refused, though correct:
 
 - **Both finalizers off in one run, with two patches without a lock.** The first patch could reach a new Website with the same name. With a lock on the first one, it goes through.
-- **Predicates, and an `Update` in every run, in the other controllers.** Their models don't use `object.cube` yet.
+- **Predicates in `roles`, `rollout` and `tenant`**, and in `roles` and `tenant` also an `Update` of the parent in every run. Their models don't use `object.cube` yet.
 
-It's slower: `publish` takes 50 seconds, because of all the ways in which two finalizers can be on or off. `grants` takes 25, and `bucket` 5.
+It's slower: `publish` takes 50 seconds, because of all the ways in which two finalizers can be on or off. `grants` takes 25, and `bucket` 5. With the patches in their models, `hosts` went from 15 to 35, and `website` from 4 to 11.
 
 ## Does it work?
 
 - `bucket` has 12 new variants, and `publish` and `grants` have 20 together. Another ten have the predicate. Twelve stop after one child. 20 of these 54 are fine and go through. The others are wrong, or the ones from above, and are refused.
 - `kube` is broken in four new places, such as a run that counts as helpful when it starts. All of them are refused.
-- The simulated cluster from [lesson 26](LESSON-26.md) doesn't have these controllers, so nobody has checked the new models from outside.
+- The simulated cluster from [lesson 26](LESSON-26.md) ran five controllers with merge patches and `CreateOrPatch`, with failures and old caches. The two that gocube accepts got there. The three that it refuses didn't.
+- That cluster doesn't have `bucket`, `publish` and `grants`, so nobody has checked those models from outside.

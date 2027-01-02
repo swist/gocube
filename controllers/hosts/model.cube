@@ -88,6 +88,7 @@ pure func ours(c State) bool { return c.There && c.Deploy.Owned }
 data Write {
 	Create(d Deploy, version string)
 	Update(d Deploy, seen, version string)
+	Merge(from, d Deploy, moreOwners, moreContainers, rest bool, version string) // a merge patch: it has what is different in d
 	Delete()
 }
 
@@ -98,6 +99,8 @@ pure func takes(c State, w Write) bool {
 		return !c.There // or the name is taken
 	case Update(d, seen, version):
 		return c.There && (seen == "" || seen == c.Version) // or somebody was faster
+	case Merge(from, d, moreOwners, moreContainers, rest, version):
+		return c.There
 	case Delete():
 		return c.There
 	}
@@ -110,8 +113,19 @@ pure func changed(c State, w Write) State {
 		return State{Site: c.Site, There: true, Deploy: d, Version: version}
 	case Update(d, seen, version):
 		return State{Site: c.Site, There: true, Deploy: d, Version: version}
+	case Merge(from, d, moreOwners, moreContainers, rest, version):
+		return State{Site: c.Site, There: true, Deploy: merged(c.Deploy, from, d, moreOwners, moreContainers), Version: kube.Pick(rest || merged(c.Deploy, from, d, moreOwners, moreContainers) != c.Deploy, version, c.Version)}
 	case Delete():
 		return State{Site: c.Site, There: false, Deploy: c.Deploy, Version: c.Version}
+	}
+}
+
+// merged is a Deployment after a merge patch. What is the same in from and d isn't in the patch, so it stays. But owners and
+// containers are lists, and a patch has all of a list or nothing. moreOwners and moreContainers: something else in there is different.
+pure func merged(now, from, d Deploy, moreOwners, moreContainers bool) Deploy {
+	return Deploy{
+		Owned: kube.Pick(moreOwners || from.Owned != d.Owned, d.Owned, now.Owned),
+		Image: kube.Pick(moreContainers || from.Image != d.Image, d.Image, now.Image),
 	}
 }
 
@@ -125,13 +139,16 @@ pure func same(c, to State) bool {
 	return c.There == to.There && c.Version == to.Version && c.Deploy == to.Deploy
 }
 
-// steps is how far there is to go. One request is enough here.
+// steps is how far there is to go. One request can be enough. But a merge patch that was made from an old Deployment may only
+// put some of it right, so this counts what is wrong.
 pure func steps(c State) int {
-	if settled(c) {
-		return 0
+	if settled(c) || !c.There || !c.Site.Host {
+		return one(!settled(c))
 	}
-	return 1
+	return one(!c.Deploy.Owned) + one(c.Deploy.Image != c.Site.Image)
 }
+
+pure func one(yes bool) int { return kube.Pick(yes, 1, 0) }
 
 // anything: others can do whatever they want.
 pure func anything(from, to State) bool { return true }
@@ -165,6 +182,29 @@ pure func isIt(d appsv1.Deployment, key types.NamespacedName) bool {
 
 // newVersion is the version that the server gives an object when it stores it.
 trusted proof newVersion(c State) string
+
+// These say what a patch was made from, and what nobody here knows of it.
+trusted proof isMerge(p client.Patch) bool
+trusted proof wasIn(p client.Patch, owner types.UID) Deploy
+trusted proof moreOwners(p client.Patch) bool
+trusted proof moreContainers(p client.Patch) bool
+trusted proof changesRest(p client.Patch, c State) bool
+
+// rest: it changes something that a Deploy doesn't have, such as a label.
+proof merge(d appsv1.Deployment, p client.Patch, c State, rest bool) Write {
+	return Merge(wasIn(p, c.Site.UID), viewDeploy(d, c.Site.UID), moreOwners(p), moreContainers(p), rest, newVersion(c))
+}
+
+trusted func (in *appsv1.Deployment) DeepCopy() *appsv1.Deployment
+	requires in != nil && reads(in) && reads(&run)
+	ensures owns(result) && viewDeploy(*result, run.Now.State.Site.UID) == viewDeploy(*in, run.Now.State.Site.UID)
+	ensures isIt(*result, types.NamespacedName{Namespace: in.Namespace, Name: in.Name}) && result.ResourceVersion == in.ResourceVersion
+
+// The copy that it gets may not change any more, because it looks at that later.
+trusted func client.MergeFrom(obj client.Object) client.Patch
+	requires obj != nil && frozen(obj) && reads(&run)
+	ensures result != nil && isMerge(result)
+	ensures whenIs(obj, func(d *appsv1.Deployment) bool { return wasIn(result, run.Now.State.Site.UID) == viewDeploy(*d, run.Now.State.Site.UID) })
 
 proof isNow(d appsv1.Deployment, now State) bool {
 	return now.There && viewDeploy(d, now.Site.UID) == now.Deploy && d.ResourceVersion == now.Version
@@ -228,7 +268,7 @@ pure func lists(opts []client.ListOption, namespace string) bool {
 proof mayDelete(r kube.Run[State, Names]) bool { return r.Now.Due || !r.Now.State.There || r.Now.State.Deploy.Owned }
 
 // Each request has to bring us closer and break no match, unless it's about another object. A request to change or
-// delete the Website, a Patch and a DeleteAllOf aren't in this model, so no code here may send one.
+// delete the Website and a DeleteAllOf aren't in this model, so no code here may send one.
 trusted type client.Writer interface {
 	Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error
 		requires obj != nil
@@ -270,8 +310,17 @@ trusted type client.Writer interface {
 		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return !isIt(*d, old(run.Key.Child)) || kube.Reached(controller(), old(run), run) && kube.Did(controller(), run, Delete(), err) })
 		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return !isIt(*d, old(run.Key.Child)) || !apierrors.IsNotFound(err) || !run.Before.State.There })
 		ensures !run.Good || err == nil || apierrors.IsNotFound(err)
+	// It has to show that it gets closer, or changes nothing, as if there was nothing else in the patch. Anything else comes to
+	// rest by itself: the same patch again changes nothing. That's an argument, and not a proof.
 	Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error
-		requires false
+		requires obj != nil && patch != nil && isMerge(patch) && len(opts) == 0
+		preserves owns(obj) && owns(&run)
+		requires whenIs(obj, func(s *api.Website) bool { return false })
+		requires whenIs(obj, func(d *appsv1.Deployment) bool { return !isIt(*d, run.Key.Child) || kube.Expected(controller(), run, merge(*d, patch, run.Now.State, false)) })
+		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return isIt(old(*d), run.Key.Child) || run == old(run) })
+		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return !isIt(old(*d), run.Key.Child) || kube.Reached(controller(), old(run), run) })
+		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return !isIt(old(*d), run.Key.Child) || kube.Did(controller(), run, merge(old(*d), patch, run.Before.State, changesRest(patch, run.Before.State)), err) })
+		ensures !run.Good || err == nil
 	DeleteAllOf(ctx context.Context, obj client.Object, opts ...client.DeleteAllOfOption) error
 		requires false
 	...
@@ -326,6 +375,35 @@ trusted func controllerutil.CreateOrUpdate(ctx context.Context, c client.Client,
 	return "updated", err
 }
 
+// The same with a merge patch. It would also send a patch for the status, but none of this is about that.
+trusted func controllerutil.CreateOrPatch(ctx context.Context, c client.Client, obj client.Object, f controllerutil.MutateFn) (controllerutil.OperationResult, error) {
+	key := client.ObjectKeyFromObject(obj)
+	if err := c.Get(ctx, key, obj); err != nil {
+		if !apierrors.IsNotFound(err) {
+			return "unchanged", err
+		}
+		if err := f(); err != nil {
+			return "unchanged", err
+		}
+		err := c.Create(ctx, obj)
+		return "created", err
+	}
+	d, ours := obj.(*appsv1.Deployment)
+	if !ours {
+		panic("this model only has it for a Deployment")
+	}
+	was := viewDeploy(*d, run.Now.State.Site.UID)
+	patch := client.MergeFrom(d.DeepCopy())
+	if err := f(); err != nil {
+		return "unchanged", err
+	}
+	if asItWas(was) && viewDeploy(*d, run.Now.State.Site.UID) == was {
+		return "unchanged", nil
+	}
+	err := c.Patch(ctx, obj, patch)
+	return "updated", err
+}
+
 trusted func metav1.IsControlledBy(obj metav1.Object, owner metav1.Object) bool
 	requires obj != nil && owner != nil && reads(obj) && reads(owner)
 	ensures whenIs(owner, func(s *api.Website) bool {
@@ -342,12 +420,38 @@ trusted func reconcile.TerminalError(wrapped error) error
 trusted proof hearsSites(b builder.Builder) bool
 trusted proof hearsDeployments(b builder.Builder) bool
 
-// With options, it may leave out some changes.
+// lets says that a predicate lets through whatever comes, goes, is deleted or has a new spec.
+trusted proof lets(p predicate.Predicate) bool
+trusted proof allLet(p builder.Predicates) bool
+
+proof isGeneration(p predicate.Predicate) bool {
+	_, ok := p.(predicate.GenerationChangedPredicate)
+	return ok || lets(p)
+}
+
+// With Or, it's enough if one of them does. This only looks at the first two.
+trusted func predicate.Or(predicates ...predicate.Predicate) predicate.Predicate
+	ensures result != nil
+	ensures len(predicates) < 1 || !isGeneration(predicates[0]) || lets(result)
+	ensures len(predicates) < 2 || !isGeneration(predicates[1]) || lets(result)
+
+trusted func builder.WithPredicates(predicates ...predicate.Predicate) builder.Predicates
+	ensures !every(predicates, func(i int, p predicate.Predicate) bool { return isGeneration(p) }) || allLet(result)
+
+proof byGeneration(opts []builder.ForOption) bool {
+	if len(opts) != 1 {
+		return false
+	}
+	p, ok := opts[0].(builder.Predicates)
+	return ok && allLet(p)
+}
+
+// With other options, it may leave out some changes.
 trusted func (b *builder.Builder) For(object client.Object, opts ...builder.ForOption) *builder.Builder
 	requires object != nil && reads(object)
 	preserves owns(b)
 	ensures result == b
-	ensures len(opts) != 0 || whenIs(object, func(s *api.Website) bool { return hearsSites(*b) })
+	ensures len(opts) != 0 && !byGeneration(opts) || whenIs(object, func(s *api.Website) bool { return hearsSites(*b) })
 	ensures hearsDeployments(*b) == old(hearsDeployments(*b))
 trusted func (b *builder.Builder) Owns(object client.Object, opts ...builder.OwnsOption) *builder.Builder
 	requires object != nil && reads(object)

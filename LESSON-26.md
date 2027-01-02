@@ -146,7 +146,7 @@ It now takes more work, and some things aren't covered any more:
 - **Each controller has a model.** For a new one, copy the package that is closest and change what is different. That's 300 to 460 lines, most of them about what a request does to your types. The queue, the runs and the proof about time are shared ([lesson 36](LESSON-36.md)).
 - **A type that isn't in the model has to be added** before a controller may change it.
 - **Loops need invariants that you write**, see [lesson 27](LESSON-27.md). `settles` found those itself.
-- **Not in any model yet**: `CreateOrPatch`, `DeleteAllOf`, `Update` for a status, a merge patch for a whole object, lists by label, several finalizers, one delete per run, and the retry helpers. You can add what a contract says about each of them in your `model.cube`, without changing gocube.
+- **Not in any model yet**: `Update` for a status, and the retry helpers. ([Lesson 40](LESSON-40.md) has `CreateOrPatch`, `DeleteAllOf`, merge patches, lists by label, several finalizers and one delete per run.) You can add what a contract says about each of them in your `model.cube`, without changing gocube.
 - **The errors are longer**, as above.
 
 ## Does it work?
