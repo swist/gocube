@@ -60,7 +60,7 @@ For `steps`, start with the number of fields that are wrong. `kube.StepsTo` and 
 proof steps(c State) int { return kube.StepsTo(c.Site.Wanted, c.There, c.Deploy, goal(c.Site)) }
 ```
 
-Only give them the fields that your controller sets. If your controller has to delete something before it can go on, then write your own count. [Lesson 41](../LESSON-41.md) says why.
+Only give them the fields that your controller sets. If a field can't be changed, so that your controller has to delete the object and make a new one, then use `kube.StepsToNew` ([lesson 42](../LESSON-42.md)).
 
 These go into two records, `controller()` and `guard()`, at the end of [the first half of `model.cube`](bucket/model.cube). Each record has a few small proofs next to the funcs, and most are one line of `ByLogic`. For example, `Quiet` says that if others break it, the controller hears of that.
 
@@ -129,7 +129,7 @@ The first is induction over time: `safe` holds at the start, and no event breaks
 - **`CreateOrUpdate` for one child in each run**, and then return. For `Create` and `Delete` that's fine. For `Update` it's fine in `hosts`, if you check first that something is wrong. [Lesson 40](../LESSON-40.md) says why.
 - **Your own way to change a label or an annotation in every run**, also if it's the same each time. Check first whether it's different.
 - **Predicates** other than `GenerationChangedPredicate`. That one is fine in `website` and `hosts`. In `bucket`, `publish` and `grants`, set `onlyGeneration` in the model.
-- **Deleting a child to make a new one**, for example because a field can't be changed. With the distance as `steps` that looks like a step back. See [lesson 41](../LESSON-41.md).
+- **Deleting a child to make a new one, if an update would do.** For fields that can't be changed it's fine, with `kube.StepsToNew` and the UID in the `Delete`. See [lesson 42](../LESSON-42.md).
 - **Requests that the model has nothing about.** Often another controller here has them.
 
 One that looks correct and isn't: `client.MergeFrom` for one of two finalizers. [Lesson 40](../LESSON-40.md) says why.
@@ -144,5 +144,6 @@ One that looks correct and isn't: `client.MergeFrom` for one of two finalizers. 
 | has a fixed number of children without an owner | [`roles`](roles) |
 | has one child, with `Update`, a merge patch or `CreateOrPatch` | [`website`](website) |
 | has a list of children, and deletes the ones that are too many | [`hosts`](hosts) |
+| has a child with fields that can't be changed | [`replace`](replace) |
 | uses server-side apply, or writes a status | [`rollout`](rollout) |
 | waits until something is really gone | [`tenant`](tenant) |

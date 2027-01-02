@@ -1,0 +1,328 @@
+package replace
+
+// model.cube: what this package believes about Kubernetes. If a proof about the controller is right and
+// the controller isn't, then look here.
+//
+// It's like the one of website. But here the server doesn't let anybody change the selector of a Deployment, which is what
+// it really does. So if that is wrong, then the Deployment has to go, and a new one has to come.
+
+import (
+	"context"
+
+	"github.com/swist/gocube/controllers/api"
+	"github.com/swist/gocube/controllers/kube"
+	appsv1 "k8s.io/api/apps/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+)
+
+// ---- What the proof sees of an object
+
+// Site is the part of a Website that matters here.
+pure type Site struct {
+	Wanted   bool // whether it's there, and nobody has deleted it
+	UID      types.UID
+	Replicas int32
+	Image    string
+}
+
+// Deploy is the part of a Deployment that matters here.
+pure type Deploy struct {
+	Owned    bool // whether the Website is its controller
+	Scaled   bool // whether it says how many replicas
+	Replicas int32
+	Image    string // "" if there isn't exactly one container
+}
+
+// fits says whether a Deployment has the selector that the controller gives it.
+pure func fits(d appsv1.Deployment) bool { return d.Spec.Selector != nil && d.Spec.Selector.MatchLabels["app"] == d.Name }
+
+// fitting says the same for a UID. The selector of a Deployment never changes, so whoever knows the UID knows the
+// selector, also if everything else is out of date.
+trusted proof fitting(uid types.UID) bool
+
+pure func viewSite(s api.Website) Site {
+	return Site{Wanted: s.DeletionTimestamp == nil, UID: s.UID, Replicas: wanted(s), Image: s.Spec.Image}
+}
+
+pure func wanted(s api.Website) int32 {
+	if s.Spec.Replicas == nil {
+		return 1
+	}
+	return *s.Spec.Replicas
+}
+
+// controls says that one of refs is for the controller, and has this UID.
+trusted proof controls(refs []metav1.OwnerReference, uid types.UID) bool
+
+proof viewDeploy(d appsv1.Deployment, owner types.UID) Deploy {
+	return Deploy{Owned: controls(d.OwnerReferences, owner), Scaled: d.Spec.Replicas != nil, Replicas: replicasOf(d), Image: imageOf(d)}
+}
+
+pure func replicasOf(d appsv1.Deployment) int32 {
+	if d.Spec.Replicas == nil {
+		return 0
+	}
+	return *d.Spec.Replicas
+}
+
+pure func imageOf(d appsv1.Deployment) string {
+	if len(d.Spec.Template.Spec.Containers) != 1 {
+		return ""
+	}
+	return d.Spec.Template.Spec.Containers[0].Image
+}
+
+// ---- The cluster
+
+pure type State struct {
+	Site    Site
+	There   bool // whether there's a Deployment
+	UID     types.UID
+	Deploy  Deploy
+	Version string
+}
+
+// matches is what the controller is for. Read this one first.
+proof matches(c State) bool {
+	return !c.Site.Wanted ||
+		c.There && fitting(c.UID) && c.Deploy.Scaled && c.Deploy.Replicas == c.Site.Replicas && c.Deploy.Image == c.Site.Image
+}
+
+// settled is a match that the controller hears about if somebody breaks it.
+proof settled(c State) bool { return matches(c) && (!c.Site.Wanted || c.Deploy.Owned) }
+
+pure func ours(c State) bool { return c.There && c.Deploy.Owned }
+
+data Write {
+	Create(d Deploy, uid types.UID, version string)
+	Update(d Deploy, fits bool, seen, version string)
+	Delete(uid types.UID, seen string) // only the one with this UID and this version. "" is any
+}
+
+// takes says whether the server does what a request asks for.
+proof takes(c State, w Write) bool {
+	switch w {
+	case Create(d, uid, version):
+		return !c.There // or the name is taken
+	case Update(d, fits, seen, version):
+		return c.There && (seen == "" || seen == c.Version) && fits == fitting(c.UID) // or somebody was faster, or the selector is another one
+	case Delete(uid, seen):
+		return c.There && (uid == "" || uid == c.UID) && (seen == "" || seen == c.Version)
+	}
+}
+
+// changed is what there is after that.
+pure func changed(c State, w Write) State {
+	switch w {
+	case Create(d, uid, version):
+		return State{Site: c.Site, There: true, UID: uid, Deploy: d, Version: version}
+	case Update(d, fits, seen, version):
+		return State{Site: c.Site, There: true, UID: c.UID, Deploy: d, Version: version}
+	case Delete(uid, seen):
+		return State{Site: c.Site, There: false, UID: c.UID, Deploy: c.Deploy, Version: c.Version}
+	}
+}
+
+// heard says whether a change puts the Website in the queue: if it's to the Website, or to
+// a Deployment that has it as its owner, before or after.
+pure func heard(c, to State) bool {
+	return c.Site != to.Site || (ours(c) || ours(to)) && !same(c, to)
+}
+
+pure func same(c, to State) bool {
+	return c.There == to.There && c.UID == to.UID && c.Version == to.Version && c.Deploy == to.Deploy
+}
+
+// goal is how the Deployment should be.
+pure func goal(s Site) Deploy { return Deploy{Owned: true, Scaled: true, Replicas: s.Replicas, Image: s.Image} }
+
+// steps is how far there is to go: the number of fields of the Deployment that are wrong. With a wrong selector, it's
+// further than without a Deployment.
+proof steps(c State) int { return kube.StepsToNew(c.Site.Wanted, c.There, fitting(c.UID), c.Deploy, goal(c.Site)) }
+
+// anything: others can do whatever they want.
+pure func anything(from, to State) bool { return true }
+
+// controller is all this for kube.GetsThere, with the two proofs that it asks for.
+proof controller() kube.Model[State, Write] {
+	return kube.Model[State, Write]{
+		Takes: takes, Changed: changed, May: anything, Heard: heard, Settled: settled, Steps: steps,
+		Counts: func(s State) kube.StepsFit(settled(s), steps(s)) == true { return ByLogic(kube.StepsFit(settled(s), steps(s))) },
+		Quiet: func(from, to State) kube.StaysSettled(settled(from), true, heard(from, to), settled(to)) == true {
+			return ByLogic(kube.StaysSettled(settled(from), true, heard(from, to), settled(to)))
+		},
+	}
+}
+
+// ---- One run
+
+proof var run kube.Run[State, types.NamespacedName]
+
+pure func isIt(d appsv1.Deployment, key types.NamespacedName) bool {
+	return d.Name == key.Name && d.Namespace == key.Namespace
+}
+
+// newVersion is the version that the server gives an object when it stores it.
+trusted proof newVersion(c State) string
+
+// newUID is the UID that the server gives a new Deployment.
+trusted proof newUID(c State, fits bool) types.UID
+	ensures fitting(result) == fits && result != ""
+
+// These are what a Delete asks for, or "".
+proof uidIn(opts []client.DeleteOption) types.UID {
+	if len(opts) == 0 {
+		return ""
+	}
+	p, ok := opts[0].(client.Preconditions)
+	if !ok || p.UID == nil {
+		return ""
+	}
+	return *p.UID
+}
+
+proof versionIn(opts []client.DeleteOption) string {
+	if len(opts) == 0 {
+		return ""
+	}
+	p, ok := opts[0].(client.Preconditions)
+	if !ok || p.ResourceVersion == nil {
+		return ""
+	}
+	return *p.ResourceVersion
+}
+
+proof isNow(d appsv1.Deployment, now State) bool {
+	return now.There && d.UID == now.UID && viewDeploy(d, now.Site.UID) == now.Deploy && d.ResourceVersion == now.Version
+}
+
+trusted type client.Reader interface {
+	// If it isn't what there is now, then somebody has changed it since, and the controller will hear of
+	// that if the Website is or was the owner.
+	Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error
+		requires obj != nil
+		preserves owns(obj) && owns(&run)
+		ensures kube.GoneOn(controller(), old(run), run)
+		ensures whenIs(obj, func(s *api.Website) bool { return err != nil || s.Name == key.Name && s.Namespace == key.Namespace })
+		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return err != nil || kube.Missed(run) || viewSite(*s) == run.Now.State.Site })
+		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return !apierrors.IsNotFound(err) || kube.Missed(run) || !run.Now.State.Site.Wanted })
+		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return !run.Good || err == nil || !run.Now.State.Site.Wanted })
+		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return err != nil || isIt(*d, key) && d.ResourceVersion != "" && d.UID != "" && fits(*d) == fitting(d.UID) })
+		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return !apierrors.IsNotFound(err) || d.Name == old(d.Name) && d.Namespace == old(d.Namespace) })
+		ensures key != run.Key || whenIs(obj, func(d *appsv1.Deployment) bool { return err != nil || run.Now.Due || isNow(*d, run.Now.State) || !controls(d.OwnerReferences, run.Now.State.Site.UID) && !ours(run.Now.State) })
+		ensures key != run.Key || whenIs(obj, func(d *appsv1.Deployment) bool { return !apierrors.IsNotFound(err) || run.Now.Due || !ours(run.Now.State) })
+		ensures key != run.Key || whenIs(obj, func(d *appsv1.Deployment) bool { return !run.Good || err == nil && isNow(*d, run.Now.State) || !run.Now.State.There && apierrors.IsNotFound(err) })
+	...
+}
+
+// Each request has to keep what kept says, unless it's about another object. A request to change or
+// delete the Website and a DeleteAllOf aren't in this model, so no code here may send one.
+trusted type client.Writer interface {
+	Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error
+		requires obj != nil
+		preserves owns(obj) && owns(&run)
+		requires whenIs(obj, func(s *api.Website) bool { return false })
+		requires whenIs(obj, func(d *appsv1.Deployment) bool {
+			return !isIt(*d, run.Key) || kube.Allowed(controller(), run, Create(viewDeploy(*d, run.Now.State.Site.UID), newUID(run.Now.State, fits(*d)), newVersion(run.Now.State)))
+		})
+		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return isIt(old(*d), run.Key) || run == old(run) })
+		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return !isIt(old(*d), run.Key) || kube.Reached(controller(), old(run), run) })
+		ensures whenIs(obj, func(d *appsv1.Deployment) bool {
+			return !isIt(old(*d), run.Key) || kube.Did(controller(), run, Create(viewDeploy(old(*d), run.Before.State.Site.UID), newUID(run.Before.State, fits(old(*d))), newVersion(run.Before.State)), err)
+		})
+		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return !isIt(old(*d), run.Key) || !run.Good || !run.Before.State.There || apierrors.IsAlreadyExists(err) })
+	Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error
+		requires obj != nil
+		preserves owns(obj) && owns(&run)
+		requires whenIs(obj, func(s *api.Website) bool { return false })
+		requires whenIs(obj, func(d *appsv1.Deployment) bool {
+			return !isIt(*d, run.Key) || kube.Allowed(controller(), run, Update(viewDeploy(*d, run.Now.State.Site.UID), fits(*d), d.ResourceVersion, newVersion(run.Now.State)))
+		})
+		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return isIt(old(*d), run.Key) || run == old(run) })
+		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return !isIt(old(*d), run.Key) || kube.Reached(controller(), old(run), run) })
+		ensures whenIs(obj, func(d *appsv1.Deployment) bool {
+			return !isIt(old(*d), run.Key) || kube.Did(controller(), run, Update(viewDeploy(old(*d), run.Before.State.Site.UID), fits(old(*d)), old(d.ResourceVersion), newVersion(run.Before.State)), err)
+		})
+	// What belongs to the Deployment goes later, and nobody here waits for that.
+	Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error
+		requires obj != nil && reads(obj) && len(opts) <= 1
+		preserves owns(&run)
+		requires whenIs(obj, func(s *api.Website) bool { return false })
+		requires whenIs(obj, func(d *appsv1.Deployment) bool { return !isIt(*d, run.Key) || kube.Allowed(controller(), run, Delete(uidIn(opts), versionIn(opts))) })
+		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return isIt(*d, run.Key) || run == old(run) })
+		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return !isIt(*d, run.Key) || kube.Reached(controller(), old(run), run) && kube.Did(controller(), run, Delete(old(uidIn(opts)), old(versionIn(opts))), err) })
+	Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error
+		requires false
+	DeleteAllOf(ctx context.Context, obj client.Object, opts ...client.DeleteAllOfOption) error
+		requires false
+	...
+}
+
+// It fails if somebody else is the controller of this object, so a run in which it does isn't a good one.
+trusted func ctrl.SetControllerReference(owner, controlled metav1.Object, scheme *runtime.Scheme, opts ...controllerutil.OwnerReferenceOption) error
+	requires owner != nil && controlled != nil && scheme != nil
+	requires reads(owner) && reads(&run)
+	preserves owns(controlled)
+	ensures !run.Good || err == nil
+	ensures whenIs(controlled, func(d *appsv1.Deployment) bool {
+		return fits(*d) == old(fits(*d)) && d.UID == old(d.UID) && replicasOf(*d) == old(replicasOf(*d)) && (d.Spec.Replicas == nil) == old(d.Spec.Replicas == nil) && imageOf(*d) == old(imageOf(*d)) && d.Name == old(d.Name) && d.Namespace == old(d.Namespace) && d.ResourceVersion == old(d.ResourceVersion)
+	})
+	ensures err != nil || whenIs(owner, func(s *api.Website) bool {
+		return whenIs(controlled, func(d *appsv1.Deployment) bool { return controls(d.OwnerReferences, s.UID) })
+	})
+
+trusted func metav1.IsControlledBy(obj metav1.Object, owner metav1.Object) bool
+	requires obj != nil && owner != nil && reads(obj) && reads(owner)
+	ensures whenIs(owner, func(s *api.Website) bool {
+		return whenIs(obj, func(d *appsv1.Deployment) bool { return result == controls(d.OwnerReferences, s.UID) })
+	})
+
+// After any other error, the controller tries again.
+trusted func reconcile.TerminalError(wrapped error) error
+	requires false
+
+// ---- What the manager listens to
+
+// These say what puts a Website in the queue: a change to one, and a change to a Deployment of one.
+trusted proof hearsSites(b builder.Builder) bool
+trusted proof hearsDeployments(b builder.Builder) bool
+
+// With other options, it may leave out some changes.
+trusted func (b *builder.Builder) For(object client.Object, opts ...builder.ForOption) *builder.Builder
+	requires object != nil && reads(object)
+	preserves owns(b)
+	ensures result == b
+	ensures len(opts) != 0 || whenIs(object, func(s *api.Website) bool { return hearsSites(*b) })
+	ensures hearsDeployments(*b) == old(hearsDeployments(*b))
+trusted func (b *builder.Builder) Owns(object client.Object, opts ...builder.OwnsOption) *builder.Builder
+	requires object != nil && reads(object)
+	preserves owns(b)
+	ensures result == b
+	ensures len(opts) != 0 || whenIs(object, func(d *appsv1.Deployment) bool { return hearsDeployments(*b) })
+	ensures hearsSites(*b) == old(hearsSites(*b))
+trusted func (b *builder.Builder) WithEventFilter(p predicate.Predicate) *builder.Builder
+	requires false
+
+// Complete asks for a Reconcile with this contract. It calls that for one Website after the other, and run
+// is about the one that it calls it for.
+trusted type reconcile.Reconciler interface {
+	Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error)
+		preserves owns(&run)
+		requires run.Key == req.NamespacedName
+		ensures kube.Kept(controller(), run.Now, kube.Ends(run.Good, err != nil || result.RequeueAfter > 0))
+		ensures kube.Wakes(controller(), run.Now, kube.Ends(run.Good, err != nil || result.RequeueAfter > 0))
+}
+trusted func (b *builder.Builder) Complete(r reconcile.Reconciler) error
+	requires r != nil
+	preserves owns(&run)
+	requires owns(b) && hearsSites(*b) && hearsDeployments(*b)
+	ensures owns(b)

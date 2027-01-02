@@ -36,6 +36,9 @@ type Program struct {
 	Matches func(api.Website, map[types.NamespacedName]appsv1.Deployment) bool
 	Wakes   string // "Owns" or "Watches", if it has one of those for Deployments
 	Hosts   bool   // whether it has a Deployment for each host, and not just one
+
+	// Selectors: others also make Deployments with another selector, and the server lets nobody change that.
+	Selectors bool
 }
 
 type id struct {
@@ -56,6 +59,7 @@ type cluster struct {
 	wakes         string
 	children      []types.NamespacedName // what others change
 	queued        bool
+	selectors     bool
 
 	failing, others bool   // whether requests fail and runs stop, and others change things
 	written         func() // called after each write
@@ -203,6 +207,9 @@ func (c *cluster) other() {
 			d.Labels = map[string]string{"app": me.Name}
 		}
 		d.Spec.Replicas = c.number()
+		if c.selectors {
+			d.Spec.Selector = &metav1.LabelSelector{MatchLabels: map[string]string{"app": []string{me.Name, "old"}[c.r.IntN(2)]}}
+		}
 		c.create(d)
 	case what == 3:
 		c.remove(child)
@@ -243,6 +250,9 @@ func (c *cluster) show() string {
 	}
 	for _, key := range c.children {
 		if d, ok := c.now()[id{deployment, key}].(*appsv1.Deployment); ok {
+			if c.selectors && d.Spec.Selector != nil {
+				s += " " + d.Spec.Selector.MatchLabels["app"]
+			}
 			s += fmt.Sprintf(", %s has %s image %q ready %d owners %d", key.Name, n(d.Spec.Replicas), images(d), d.Status.ReadyReplicas, len(d.OwnerReferences))
 		}
 	}
@@ -407,8 +417,16 @@ func (c *cluster) Create(_ context.Context, o client.Object, _ ...client.CreateO
 	})
 }
 
-func (c *cluster) Delete(_ context.Context, o client.Object, _ ...client.DeleteOption) error {
-	return c.change("delete", o, func(k id, _ client.Object) error { c.remove(k); return nil })
+func (c *cluster) Delete(_ context.Context, o client.Object, opts ...client.DeleteOption) error {
+	var options client.DeleteOptions
+	options.ApplyOptions(opts)
+	return c.change("delete", o, func(k id, have client.Object) error {
+		if p := options.Preconditions; p != nil && (p.UID != nil && *p.UID != have.GetUID() || p.ResourceVersion != nil && *p.ResourceVersion != have.GetResourceVersion()) {
+			return apierrors.NewConflict(schema.GroupResource{Resource: k.kind}, k.key.Name, errors.New("it's another one"))
+		}
+		c.remove(k)
+		return nil
+	})
 }
 
 // DeleteAllOf is one request, but it deletes one after the other, and may stop halfway.
@@ -434,10 +452,18 @@ func (c *cluster) DeleteAllOf(_ context.Context, o client.Object, opts ...client
 func (c *cluster) Update(_ context.Context, o client.Object, _ ...client.UpdateOption) error {
 	return c.change("update", o, func(k id, have client.Object) error {
 		next := o.DeepCopyObject().(client.Object)
+		if c.newSelector(have, next) {
+			return errors.New("the selector can't be changed")
+		}
 		clearStatus(next, have)
 		c.store(k, have, next, o)
 		return nil
 	})
+}
+
+func (c *cluster) newSelector(have, next client.Object) bool {
+	d, ok := have.(*appsv1.Deployment)
+	return ok && c.selectors && !reflect.DeepEqual(d.Spec.Selector, next.(*appsv1.Deployment).Spec.Selector)
 }
 
 func (c *cluster) store(k id, have, next, o client.Object) {
@@ -547,7 +573,7 @@ func (c *cluster) run(p Program) (stopped bool) {
 // Try runs p in a cluster, first with failures and changes by others and then without. It gives an
 // error if p doesn't get to a match and stay there.
 func Try(p Program, seed uint64) (problem error) {
-	c := &cluster{r: rand.New(rand.NewPCG(seed, 1)), scheme: runtime.NewScheme(), wakes: p.Wakes, history: []state{{}}, changed: []id{{}}, seen: map[string]int{}, written: func() {}}
+	c := &cluster{r: rand.New(rand.NewPCG(seed, 1)), scheme: runtime.NewScheme(), wakes: p.Wakes, selectors: p.Selectors, history: []state{{}}, changed: []id{{}}, seen: map[string]int{}, written: func() {}}
 	if err := errors.Join(api.AddToScheme(c.scheme), appsv1.AddToScheme(c.scheme)); err != nil {
 		return err
 	}
