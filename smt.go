@@ -20,7 +20,9 @@ import (
 	"cmp"
 	"fmt"
 	"math/big"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -159,7 +161,7 @@ func (q *question) claim(v smtNode) {
 	if b, ok := q.opposite[v]; ok && q.claimed[b.name] || v == no { // there's no need to ask Z3
 		q.wrong = true
 	}
-	fmt.Fprintf(&q.body, "(assert %s)\n", v.name)
+	q.body.WriteString("(assert " + v.name + ")\n")
 }
 
 // say claims something that is written out.
@@ -167,13 +169,17 @@ func (q *question) say(format string, args ...any) { q.claim(q.def('B', format, 
 
 // def gives an expression a name.
 func (q *question) def(sort byte, format string, args ...any) smtNode {
-	text := fmt.Sprintf(format, args...)
+	return q.named(sort, fmt.Sprintf(format, args...))
+}
+
+// named is def for a text that is written out already.
+func (q *question) named(sort byte, text string) smtNode {
 	if n, ok := q.nodes[text]; ok {
 		return n
 	}
-	n := smtNode{fmt.Sprintf("e%d", len(q.nodes)), sort}
+	n := smtNode{"e" + strconv.Itoa(len(q.nodes)), sort}
 	q.nodes[text] = n
-	fmt.Fprintf(&q.head, "(define-fun %s () %s %s)\n", n.name, sortNames[sort], text)
+	q.head.WriteString("(define-fun " + n.name + " () " + sortNames[sort] + " " + text + ")\n")
 	return n
 }
 
@@ -194,12 +200,13 @@ func (q *question) call(sort byte, fn string, args ...smtNode) smtNode {
 	if len(args) == 0 {
 		return q.constant(sort, "f "+fn)
 	}
-	var in, with strings.Builder
+	in := make([]byte, 0, 64)
+	size := 0
 	for _, a := range args {
-		in.WriteByte(a.sort)
-		with.WriteString(" " + a.name)
+		in = append(in, a.sort)
+		size += 1 + len(a.name)
 	}
-	key := fmt.Sprintf("fn %s %c %s", in.String(), sort, fn)
+	key := "fn " + string(in) + " " + string(sort) + " " + fn
 	f, ok := q.nodes[key]
 	if !ok {
 		f = smtNode{fmt.Sprintf("f%d", len(q.nodes)), sort}
@@ -210,7 +217,12 @@ func (q *question) call(sort byte, fn string, args ...smtNode) smtNode {
 		}
 		fmt.Fprintf(&q.head, "(declare-fun %s (%s) %s)\n", f.name, strings.Join(sorts, " "), sortNames[sort])
 	}
-	return q.def(sort, "(%s%s)", f.name, with.String())
+	text := make([]byte, 0, size+len(f.name)+2)
+	text = append(append(text, '('), f.name...)
+	for _, a := range args {
+		text = append(append(text, ' '), a.name...)
+	}
+	return q.named(sort, string(append(text, ')')))
 }
 
 func (q *question) not(a smtNode) smtNode {
@@ -237,7 +249,7 @@ func (q *question) and(a, b smtNode) smtNode {
 	case b == yes:
 		return a
 	}
-	c := q.def('B', "(and %s %s)", a, b)
+	c := q.named('B', "(and "+a.name+" "+b.name+")")
 	q.halves[c] = [2]smtNode{a, b}
 	return c
 }
@@ -251,7 +263,7 @@ func (q *question) implies(a, b smtNode) smtNode {
 	case a == no || b == yes:
 		return yes
 	}
-	return q.def('B', "(=> %s %s)", a, b)
+	return q.named('B', "(=> "+a.name+" "+b.name+")")
 }
 
 func (q *question) same(a, b smtNode) smtNode {
@@ -261,7 +273,7 @@ func (q *question) same(a, b smtNode) smtNode {
 	if a.name > b.name {
 		a, b = b, a
 	}
-	return q.def('B', "(= %s %s)", a, b)
+	return q.named('B', "(= "+a.name+" "+b.name+")")
 }
 
 func (q *question) pick(c, a, b smtNode) smtNode {
@@ -271,7 +283,7 @@ func (q *question) pick(c, a, b smtNode) smtNode {
 	case c == no:
 		return b
 	}
-	return q.def(a.sort, "(ite %s %s %s)", c, a, b)
+	return q.named(a.sort, "(ite "+c.name+" "+a.name+" "+b.name+")")
 }
 
 // under is where and what, unless nothing can be said there.
@@ -720,7 +732,7 @@ func (q *question) of(n smtNode) smtNode { // a number as a value
 func (q *question) value(v Value, where smtNode) smtNode {
 	switch v := v.(type) {
 	case VVar:
-		return q.constant('U', fmt.Sprintf("var %d", v.Level))
+		return q.constant('U', "var "+strconv.Itoa(v.Level))
 	case VLit:
 		return q.literal(v)
 	case VIf:
@@ -774,15 +786,15 @@ func (q *question) value(v Value, where smtNode) smtNode {
 	return x
 }
 
-func sameKind(a, b Value) bool { return fmt.Sprintf("%T", a) == fmt.Sprintf("%T", b) }
+func sameKind(a, b Value) bool { return reflect.TypeOf(a) == reflect.TypeOf(b) }
 
 func (q *question) field(d *Data, k int, x smtNode) smtNode {
-	return q.call('U', fmt.Sprintf("field %d of %d", k, q.place(d)), x)
+	return q.call('U', "field "+strconv.Itoa(k)+" of "+strconv.Itoa(q.place(d)), x)
 }
 
 // structure says that a struct meets what its type requires, wherever it's there.
 func (q *question) structure(v VElim, x, where smtNode) {
-	there := q.constant('B', fmt.Sprintf("there %d %s", q.place(v.D), x.name))
+	there := q.constant('B', "there "+strconv.Itoa(q.place(v.D))+" "+x.name)
 	q.claimUnder(where, there)
 	if where == nowhere || !q.once("struct "+there.name) {
 		return

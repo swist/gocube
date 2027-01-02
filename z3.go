@@ -10,6 +10,7 @@ package main
 
 import (
 	"bufio"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"os"
@@ -29,6 +30,10 @@ type solver struct {
 	in  io.WriteCloser
 	out *bufio.Reader
 	log io.Writer // all that is sent, if GOCUBE_Z3_LOG names a file
+
+	// Many questions come up twice, because a loop or a func is often looked at more than once. These are
+	// the hashes of those that had an answer. The text has all that Z3 knows, so the same text has the same answer.
+	answers map[[sha256.Size]byte]bool
 }
 
 var z3 solver
@@ -79,6 +84,19 @@ func (z *solver) start() error {
 func (z *solver) contradicts(text string) bool {
 	z.Lock()
 	defer z.Unlock()
+	hash := sha256.Sum256([]byte(text))
+	if answer, ok := z.answers[hash]; ok {
+		return answer
+	}
+	answer := z.decides(text)
+	if z.answers == nil {
+		z.answers = map[[sha256.Size]byte]bool{}
+	}
+	z.answers[hash] = answer
+	return answer
+}
+
+func (z *solver) decides(text string) bool {
 	if z.in == nil {
 		if err := z.start(); err != nil {
 			panic(err)
