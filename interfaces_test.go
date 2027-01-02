@@ -38,6 +38,7 @@ func TestInterfaces(t *testing.T) {
 	for _, src := range []string{
 		`checked func F() { p := &P{X: 1}; use(p); fmt.Println(p.X); assert p.X == 1 }`,
 		`checked func F() { p := &P{X: 1}; use(p); go use(p); use(p) }`,
+		`checked func F() { p := &P{X: 1}; for i := 0; i < 2; i++ { use(p) } }`,
 		`checked func F() { q := &Q{}; b := make([]byte, 3); n, _ := fill(q, b); q.N = 3; fmt.Println(n) }`,
 		`checked func F() { use(NewC()) }`,
 		`checked func F() { c := NewC(); use(c); go use(c); c.M() }`,
@@ -93,8 +94,7 @@ func TestInterfaces(t *testing.T) {
 		{`pure type D struct { X int }; checked func F() { var v any = D{1}; s := v.(P) }`, `can't prove that this is a P. Otherwise this panics, and wit`},
 		{`pure type G int; checked func F() { var v any = G(1); _, ok := v.(int); assert ok }`, `can't prove this`},
 		{`checked func F() { var s Sized = P{X: -1}; assert s.Size() >= 0 }`, `P can't be used as Sized, because its method Size doesn't ke`},
-		{`checked func F() { p := &P{X: 1}; for i := 0; i < 2; i++ { p.X = i; use(p) } }`, `can't prove that the next round of this loop still holds p`},
-		{`checked func F() { p := &P{X: 1}; for i := 0; i < 2; i++ { use(p) } }`, `can't prove that the next round of this loop still holds p`},
+		{`checked func F() { p := &P{X: 1}; for i := 0; i < 2; i++ { p.X = i; use(p) } }`, `can't write to p any more: it was put in an interface on lin`},
 		{`checked func F() { xs := []any{1}; xs[0] = &P{}; p := xs[0].(*P); p.X = 3 }`, `can't write to p any more: it was put in an interface on lin`},
 		{`checked func F() { p := &P{}; xs := []any{p}; p.X = 3; fmt.Println(xs) }`, `can't write to p any more: it was put in an interface on lin`},
 		{`checked func F() { p := &P{}; m := map[string]any{"a": p}; p.X = 3; fmt.Println(m) }`, `can't write to p any more: it was put in an interface on lin`},
@@ -357,6 +357,22 @@ func TestGenericMethods(t *testing.T) {
 			t.Errorf("accepted: %s", c[0])
 		} else if !strings.Contains(err.Error(), c[1]) {
 			t.Errorf("wrong error: %s\n%v", c[0], err)
+		}
+	}
+}
+
+// TestFreezesInLoop: each round puts the same pointer in an interface. Nobody may write to it from then on.
+func TestFreezesInLoop(t *testing.T) {
+	head := "package p\nimport \"fmt\"\n"
+	for src, want := range map[string]string{
+		`checked func F() int { n := 3; p := &n; for i := 0; i < 3; i++ { var v any = p; fmt.Println(v) }; assert *p == 3; return *p }`: "",
+		`checked func F() { n := 3; p := &n; for i := 0; i < 3; i++ { *p = i; var v any = p; fmt.Println(v) } }`:                        "can't write to n any more: it was put in an interface on line 3",
+		`checked func F() { n := 3; p := &n; for i := 0; i < 3; i++ { var v any = p; fmt.Println(v) }; *p = 4 }`:                        "can't write to n any more: it was put in an interface on line 3",
+		`checked func F(p *int) preserves owns(p) { for i := 0; i < 3; i++ { var v any = p; fmt.Println(v) } }`:                         "can't prove what is ensured here: owns(p)",
+	} {
+		err := goCheck(head + src)
+		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Errorf("%s\n%v", src, err)
 		}
 	}
 }

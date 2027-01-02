@@ -143,7 +143,8 @@ Still refused, though correct:
 
 - `Status().Update` with options, and for a Website in the other models. They have no status.
 - In `roles` and `tenant`, an `Update` of the parent in every run.
-- The retry helpers, such as `retry.RetryOnConflict`.
+
+[Lesson 44](LESSON-44.md) has `retry.RetryOnConflict`.
 
 ## Does it work?
 

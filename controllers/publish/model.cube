@@ -13,6 +13,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -291,6 +293,7 @@ trusted type client.Writer interface {
 		ensures whenIs(obj, func(s *api.Website) bool {
 			return !isIt(*s, run.Key) || kube.Did(controller(), run, update(old(*s), run.Before.State), err)
 		})
+		ensures whenIs(obj, func(s *api.Website) bool { return !isIt(*s, run.Key) || !apierrors.IsNotFound(err) || !run.Before.State.Site.There })
 		ensures whenIs(obj, func(s *api.Website) bool { return !isIt(*s, run.Key) || err != nil || held(s.Finalizers) == run.Now.State.Site.Mine && (!run.Now.State.Site.There || viewSite(*s) == run.Now.State.Site) }) // it's what the server has now
 	Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error
 		requires false
@@ -301,6 +304,7 @@ trusted type client.Writer interface {
 		ensures whenIs(obj, func(s *api.Website) bool { return isIt(*s, run.Key) && kube.Reached(controller(), old(run), run) || !isIt(*s, run.Key) && run == old(run) })
 		ensures whenIs(obj, func(s *api.Website) bool { return s.Name == old(s.Name) && s.Namespace == old(s.Namespace) })
 		ensures whenIs(obj, func(s *api.Website) bool { return !isIt(*s, run.Key) || kube.Did(controller(), run, merge(old(*s), patch, run.Before.State), err) })
+		ensures whenIs(obj, func(s *api.Website) bool { return !isIt(*s, run.Key) || !apierrors.IsNotFound(err) || !run.Before.State.Site.There })
 		ensures whenIs(obj, func(s *api.Website) bool { return !isIt(*s, run.Key) || err != nil || held(s.Finalizers) == run.Now.State.Site.Mine && (!run.Now.State.Site.There || viewSite(*s) == run.Now.State.Site) })
 	DeleteAllOf(ctx context.Context, obj client.Object, opts ...client.DeleteAllOfOption) error
 		requires false
@@ -379,6 +383,26 @@ pure type Records interface {
 		ensures ownerOf(name) == run.Key || run == old(run)
 		ensures ownerOf(name) != run.Key || kube.Reached(controller(), old(run), run)
 		ensures ownerOf(name) != run.Key || kube.Did(controller(), run, Remove(false), err)
+}
+
+// ---- Retry
+
+trusted var retry.DefaultRetry wait.Backoff ensures retry.DefaultRetry.Steps > 0
+trusted var retry.DefaultBackoff wait.Backoff ensures retry.DefaultBackoff.Steps > 0
+
+// RetryOnConflict calls fn until there's no conflict, but not forever. In a good run, there is none. As long as there is one,
+// fn hasn't changed anything here. That's so if it sends one request.
+trusted func retry.RetryOnConflict(backoff wait.Backoff, fn func() error) error {
+	assert backoff.Steps > 0
+	was := run
+	for i := 1; i < backoff.Steps; i++
+		invariant 1 <= i && (i == 1 || !run.Good) && kube.GoneOn(controller(), was, run)
+	{
+		if err := fn(); !apierrors.IsConflict(err) {
+			return err
+		}
+	}
+	return fn()
 }
 
 // ---- What the manager listens to

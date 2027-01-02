@@ -1032,12 +1032,12 @@ func (c Ctx) viewsInLoop(s *For, drop map[dropped]bool) Ctx {
 		return &out
 	}
 	for i, l := range c.Locals {
-		if l.View != nil && drop[dropped{s, l.ID, -4}] {
+		if l.View != nil && drop[dropped{loop: s, cell: l.ID, i: -4}] {
 			c.Locals[i].View = dead(l.View)
 		}
 	}
 	for i, p := range c.Views {
-		if drop[dropped{s, -1 - i, -4}] {
+		if drop[dropped{loop: s, cell: -1 - i, i: -4}] {
 			c.Views[i].view = dead(p.view)
 		}
 	}
@@ -1081,7 +1081,7 @@ func (c Ctx) sameViews(s *For, top Ctx, ids []int) {
 			}
 		}
 		if was != is {
-			panic(dropped{s, id, -4})
+			panic(dropped{loop: s, cell: id, i: -4})
 		}
 	}
 	for i, p := range top.Views {
@@ -1097,7 +1097,7 @@ func (c Ctx) sameViews(s *For, top Ctx, ids []int) {
 		k := c.current(l.ID)
 		same(l.ID, l.View, c.Locals[k].View)
 		if k != i && l.View == nil && !equal(c.level(), top.Env[i], c.Env[k]) {
-			panic(dropped{s, l.ID, -3})
+			panic(dropped{loop: s, cell: l.ID, i: -3})
 		}
 	}
 }

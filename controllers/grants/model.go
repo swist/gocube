@@ -17,6 +17,8 @@ import (
 	                                              
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -321,6 +323,7 @@ func _(a client.Writer, b interface { Create ( ctx context . Context , obj clien
                                                  
                                                                                                         
     
+                                                                                                                                                 
                                                                                                                                                                                                                                                                                                                                     
                                                                                   
                                    
@@ -373,6 +376,26 @@ var _ func(*metav1.Time) (bool) = (*metav1.Time).IsZero
 // After any other error, the controller tries again.
 var _ func(error) (error) = reconcile.TerminalError                                                          
                
+
+// ---- Retry
+
+var _ wait.Backoff = retry.DefaultRetry                                                                                 
+var _ wait.Backoff = retry.DefaultBackoff                                                                                     
+
+// RetryOnConflict calls fn until there's no conflict, but not forever. In a good run, there is none. As long as there is one,
+// fn hasn't changed anything here. That's so if it sends one request.
+var _ func(wait.Backoff, func() error) (error) = retry.RetryOnConflict                                                                                  
+                         
+           
+                                   
+                                                                                  
+  
+                                              
+             
+   
+  
+            
+ 
 
 // ---- What the manager listens to
 

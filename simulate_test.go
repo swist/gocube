@@ -13,6 +13,11 @@ import (
 // Lesson 42 has the other two.
 var unseen = map[string]bool{"CreateOrUpdate for another name": true, "replace, deletes it for another image too": true, "replace, with the version alone": true}
 
+var (
+	retriedStatus      = retried(readAgain + "	" + statusSet + "		return r.Status().Update(ctx, &site)\n")
+	retriedIfDifferent = retried(readAgain + "		if site.Status.ReadyReplicas == deploy.Status.ReadyReplicas {\n			return nil\n		}\n	" + statusSet + "		return r.Status().Update(ctx, &site)\n")
+)
+
 // statusLoops are other ways to write the status in controllers/rollout, see TestRollout and TestRolloutPredicate. The ones with
 // onlySpec have a GenerationChangedPredicate.
 var statusLoops = []struct {
@@ -27,6 +32,9 @@ var statusLoops = []struct {
 	{"rollout, the predicate and Update if it's different", statusPatch, statusUpdate, true, false},
 	{"rollout, the predicate and a patch in every run", statusSame, "", true, false},
 	{"rollout, the predicate and Update in every run", statusBefore + statusPatch, statusSet + statusUpdate, true, true},
+	{"rollout, tries again", statusBefore + statusPatch, "	return ctrl.Result{}, client.IgnoreNotFound(" + retriedStatus + ")\n", false, true},
+	{"rollout, the predicate, and tries again", statusBefore + statusPatch, "	return ctrl.Result{}, " + retriedStatus + "\n", true, true},
+	{"rollout, the predicate, and tries again if it's different", statusBefore + statusPatch, "	return ctrl.Result{}, " + retriedIfDifferent + "\n", true, false},
 }
 
 // hostLoops are other ways to write controllers/hosts. model says whether gocube accepts it, see TestOneChild, TestOneUpdate
@@ -114,6 +122,9 @@ func TestSimulate(t *testing.T) {
 		text := strings.Replace(string(rollout), c.from, c.to, 1)
 		if c.from != "" && !strings.Contains(c.to, "before") {
 			text = strings.Replace(text, "	before := site.DeepCopy()\n"+statusSet+statusUpdate, statusSet+statusUpdate, 1)
+		}
+		if strings.Contains(text, "retry.") {
+			text = strings.Replace(text, "	ctrl \"sigs", "	\"k8s.io/client-go/util/retry\"\n	ctrl \"sigs", 1)
 		}
 		if err := os.WriteFile(filepath.Join(dir, pkg, "controller.go"), []byte(strings.Replace(text, "package rollout", "package "+pkg, 1)), 0o644); err != nil {
 			t.Fatal(err)
@@ -214,6 +225,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 // USES
@@ -276,6 +288,7 @@ func try(name string, p simulate.Program) {
 }
 
 func main() {
+	retry.DefaultRetry.Duration = 0 // nobody has to wait here
 	try("website", simulate.Program{Wakes: "Owns", Matches: website1, New: func(c client.Client, s *runtime.Scheme) reconcile { return (&website.Reconciler{Client: c, Scheme: s}).Reconcile }})
 	try("rollout", simulate.Program{Wakes: "Owns", Matches: rollout1, New: func(c client.Client, s *runtime.Scheme) reconcile { return (&rollout.Reconciler{Client: c, Scheme: s}).Reconcile }})
 	try("hosts", simulate.Program{Wakes: "Owns", Hosts: true, Matches: hosts1, New: func(c client.Client, s *runtime.Scheme) reconcile { return (&hosts.Reconciler{Client: c, Scheme: s}).Reconcile }})
