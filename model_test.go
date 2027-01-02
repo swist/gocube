@@ -565,7 +565,7 @@ func TestWebsiteMistakes(t *testing.T) {
 		"the owner doesn't matter":                 {"model.cube", "return matches(c) && (!c.Site.Wanted || c.Deploy.Owned)", "return matches(c)"},
 		"it also has to do more":                   {"model.cube", "c.There && c.Deploy.Scaled &&", "c.There && c.Version == \"1\" && c.Deploy.Scaled &&"},
 		"a Website from the cache can be anything": {"model.cube", "return err != nil || kube.Missed(run) || viewSite(*s) == run.Now.State.Site })", "return true })"},
-		"it's settled at once":                     {"model.cube", "\t\treturn one(!settled(c))\n", "\t\treturn 0\n"},
+		"it's settled at once":                     {"model.cube", "{ return kube.StepsTo(c.Site.Wanted, c.There, c.Deploy, goal(c.Site)) }", "{ return 0 }"},
 		"Reconcile promises too much":              {"controller.cube", "Ends(run.Good, err != nil || result.RequeueAfter > 0))\n	ensures", "Ends(true, err != nil || result.RequeueAfter > 0))\n	ensures"},
 		"it doesn't look at Deployments":           {"controller.cube", "		Owns(&appsv1.Deployment{}).\n", ""},
 		"it looks at others":                       {"controller.cube", "		Owns(&appsv1.Deployment{}).\n", "		Owns(&corev1.Pod{}).\n"},

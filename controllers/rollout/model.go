@@ -134,16 +134,17 @@ type Write struct { tag int; c0 *struct{ f0 bool; f1 string }; c1 *struct{ f0 in
 	return c.There == to.There && c.Deploy == to.Deploy
 }
 
-// steps is how far there is to go. Each one is a request: first the Deployment, and then the status.
-     func steps(c State) int {
-	if settled(c) {
-		return 0
-	}
-	if ours(c) && c.Deploy.Image == c.Site.Image {
-		return 1
-	}
-	return 2
+// Mine is what the controller sets: two fields of the Deployment, and the status of the Website.
+     type Mine struct {
+	Owned bool
+	Image string
+	Ready int32
 }
+
+// steps is how far there is to go: how much of that is wrong.
+                          
+                                                                                                                                          
+ 
 
 // anything: others can do whatever they want.
      func anything(from, to State) bool { return true }

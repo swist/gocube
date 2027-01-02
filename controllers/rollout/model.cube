@@ -131,15 +131,16 @@ pure func same(c, to State) bool {
 	return c.There == to.There && c.Deploy == to.Deploy
 }
 
-// steps is how far there is to go. Each one is a request: first the Deployment, and then the status.
-pure func steps(c State) int {
-	if settled(c) {
-		return 0
-	}
-	if ours(c) && c.Deploy.Image == c.Site.Image {
-		return 1
-	}
-	return 2
+// Mine is what the controller sets: two fields of the Deployment, and the status of the Website.
+pure type Mine struct {
+	Owned bool
+	Image string
+	Ready int32
+}
+
+// steps is how far there is to go: how much of that is wrong.
+proof steps(c State) int {
+	return kube.StepsTo(c.Site.Wanted, c.There, Mine{c.Deploy.Owned, c.Deploy.Image, c.Site.Ready}, Mine{true, c.Site.Image, c.Deploy.Ready})
 }
 
 // anything: others can do whatever they want.

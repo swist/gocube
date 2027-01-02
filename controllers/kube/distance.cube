@@ -1,0 +1,34 @@
+package kube
+
+// distance.cube: how far an object is from what it should be, as the number of fields that are wrong. That's the
+// Hamming distance of the two.
+//
+// T should only have the fields that the controller sets. What the server fills in, or somebody else, would never be
+// right, and then the distance never gets to 0.
+
+proof wrongField[A comparable](is, should A) int {
+	if is == should {
+		return 0
+	}
+	return 1
+}
+
+proof missingField[A any](should A) int { return 1 }
+
+// Distance is how many fields of is aren't as in should.
+proof Distance[T struct](is, should T) int { return SumFields(wrongField, is, should) }
+
+// StepsTo is a good first choice for the Steps of a Model. Nothing is left to do if the object isn't needed. If it
+// isn't there, then all of its fields are missing.
+//
+// It fits a controller that creates an object, updates it or patches it. If one has to delete it first and make a new one,
+// then the distance goes up on the way, and the model needs a count of its own.
+proof StepsTo[T struct](needed, there bool, is, should T) int {
+	if !needed {
+		return 0
+	}
+	if !there {
+		return SumFields(missingField, should)
+	}
+	return Distance(is, should)
+}

@@ -399,8 +399,11 @@ func (c Ctx) instantiate(e Expr, t Term, got, want Value) (Term, Value) {
 		return t, base
 	}
 	c.writeOut(e, head, us, given)
+	ty := base
 	for _, u := range us {
-		t = TApp{t, c.quote(u.answer)}
+		pi := ty.(VPi)
+		c.fulfilsBound(e.Pos(), u.answer, pi.Dom.(VUniv).Bound)
+		t, ty = TApp{t, c.quote(u.answer)}, pi.Cod(u.answer)
 	}
 	return t, us.into(base)
 }

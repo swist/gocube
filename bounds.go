@@ -27,6 +27,9 @@ func boundOf(e Expr) string {
 		if e.Name == comparable {
 			return comparable
 		}
+		if e.Name == aStruct {
+			return aStruct
+		}
 	case *Sel:
 		if x, ok := e.X.(*Ident); ok && x.Name+"."+e.Name == ordered {
 			return ordered
@@ -50,7 +53,13 @@ func (c Ctx) bound(ty Value) string {
 
 // fulfilsBound checks that a type can be used for a parameter with a bound.
 func (c Ctx) fulfilsBound(at token.Pos, ty Value, bound string) {
-	if bound == "" || c.bound(ty) == bound {
+	if bound == "" || c.bound(ty) == bound || bound == comparable && c.bound(ty) == aStruct {
+		return
+	}
+	if bound == aStruct {
+		if why := c.whyNoFields(ty); why != "" {
+			fail(at, "%s can't be used where this needs a struct: %s", c.show(ty), why)
+		}
 		return
 	}
 	p, prim := ty.(VPrim)
