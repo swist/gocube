@@ -47,6 +47,15 @@ func TestRetryStatus(t *testing.T) {
 
 // TestRetryFinalizer puts a finalizer on and takes it off, and tries again after a conflict.
 func TestRetryFinalizer(t *testing.T) {
+	for _, name := range []string{"bucket", "roles", "tenant"} {
+		files := withRetry(t, name)
+		files["controller.cube"] = strings.Replace(files["controller.cube"], "	\"context\"\n", "	\"context\"\n	\"errors\"\n", 1)
+		files["controller.cube"] += "\nvar errUnused = errors.New(\"\")\n"
+		editFiles(t, files, finalizerEdits(name))
+	}
+}
+
+func finalizerEdits(name string) []edit {
 	const (
 		file   = "controller.cube"
 		ends   = "what is ensured here"
@@ -61,34 +70,29 @@ func TestRetryFinalizer(t *testing.T) {
 		missing = "		if controllerutil.AddFinalizer(&site, finalizer) {\n			return r.Update(ctx, &site)\n		}\n		return nil\n"
 		alive   = "		if site.DeletionTimestamp != nil {\n			return errors.New(\"somebody has deleted it\")\n		}\n"
 	)
-	for _, name := range []string{"bucket", "roles", "tenant"} {
-		files := withRetry(t, name)
-		files["controller.cube"] = strings.Replace(files["controller.cube"], "	\"context\"\n", "	\"context\"\n	\"errors\"\n", 1)
-		files["controller.cube"] += "\nvar errUnused = errors.New(\"\")\n"
-		edits := []edit{
-			{"adds it", file, add, "	if err := " + retried(readAgain+on+put) + failed, ""},
-			{"adds it in every run", file, add, on + "		if err := r.Update(ctx, &site)" + failed, ""},
-			{"adds it if it's missing", file, add, "	if err := " + retried(readAgain+missing) + failed, ""},
-			{"ignores the error", file, add, "	_ = " + retried(readAgain+missing) + "\n", "requires"},
-			{"takes it off", file, remove, "		return ctrl.Result{}, client.IgnoreNotFound(" + retried(readAgain+off+put) + ")\n", ""},
-			{"takes it off and ignores the error", file, remove, "		_ = " + retried(readAgain+off+put) + "\n		return ctrl.Result{}, nil\n", ends},
-		}
-		if name == "bucket" { // the others are slower
-			edits = append(edits,
-				edit{"adds it if it's missing, and fails if somebody has deleted it", file, add, "	if err := " + retried(readAgain+alive+missing) + failed, ""},
-				edit{"adds it without reading again", file, add, "	if err := " + retried(on+put) + failed, "client.Writer.Update requires"},
-				edit{"takes it off, or fails", file, remove, "		return ctrl.Result{}, " + retried(readAgain+off+put) + "\n", ""},
-				edit{"takes it off without reading again", file, remove, "		return ctrl.Result{}, " + retried(off+put) + "\n", ends},
-			)
-		}
-		for i := range edits {
-			edits[i].name = name + " " + edits[i].name
-			if name == "tenant" {
-				edits[i].from, edits[i].to = strings.ReplaceAll(edits[i].from, "site", "tenant"), strings.ReplaceAll(edits[i].to, "site", "tenant")
-			}
-		}
-		editFiles(t, files, edits)
+	edits := []edit{
+		{"adds it", file, add, "	if err := " + retried(readAgain+on+put) + failed, ""},
+		{"adds it in every run", file, add, on + "		if err := r.Update(ctx, &site)" + failed, ""},
+		{"adds it if it's missing", file, add, "	if err := " + retried(readAgain+missing) + failed, ""},
+		{"ignores the error", file, add, "	_ = " + retried(readAgain+missing) + "\n", "requires"},
+		{"takes it off", file, remove, "		return ctrl.Result{}, client.IgnoreNotFound(" + retried(readAgain+off+put) + ")\n", ""},
+		{"takes it off and ignores the error", file, remove, "		_ = " + retried(readAgain+off+put) + "\n		return ctrl.Result{}, nil\n", ends},
 	}
+	if name == "bucket" { // the others are slower
+		edits = append(edits,
+			edit{"adds it if it's missing, and fails if somebody has deleted it", file, add, "	if err := " + retried(readAgain+alive+missing) + failed, ""},
+			edit{"adds it without reading again", file, add, "	if err := " + retried(on+put) + failed, "client.Writer.Update requires"},
+			edit{"takes it off, or fails", file, remove, "		return ctrl.Result{}, " + retried(readAgain+off+put) + "\n", ""},
+			edit{"takes it off without reading again", file, remove, "		return ctrl.Result{}, " + retried(off+put) + "\n", ends},
+		)
+	}
+	for i := range edits {
+		edits[i].name = name + " " + edits[i].name
+		if name == "tenant" {
+			edits[i].from, edits[i].to = strings.ReplaceAll(edits[i].from, "site", "tenant"), strings.ReplaceAll(edits[i].to, "site", "tenant")
+		}
+	}
+	return edits
 }
 
 // TestReadsAlive: if a run has read that the Website isn't deleted, and then reads that the finalizer is on, then it's on. But

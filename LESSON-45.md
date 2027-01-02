@@ -103,4 +103,13 @@ Still refused, though correct: `retry.OnError`, and two requests in one retry if
 
 ## Does it work?
 
-There are 23 variants of `bucket`, `roles` and `tenant` that add the finalizer or take it off, with a retry and without. The right ones go through. The ones that ignore an error are refused. So is a proof that believes the cache after the run has taken the finalizer off itself. The simulated cluster doesn't have these three controllers yet, so nobody has checked their models from outside.
+There are 23 variants of `bucket`, `roles` and `tenant` that add the finalizer or take it off, with a retry and without. The right ones go through. The ones that ignore an error are refused. So is a proof that believes the cache after the run has taken the finalizer off itself.
+
+The simulated cluster from [lesson 26](LESSON-26.md) has `bucket` now, with a service for the buckets, somebody who deletes the Website and makes a new one, and finalizers of others. At no time may there be a bucket without a finalizer that says so. 30 variants ran there, each up to 6,000 times with failures, crashes and late caches:
+
+| | gets there, leaves nothing behind | goes wrong |
+|---|---|---|
+| gocube accepts it | 14 | 0 |
+| gocube refuses it | 3 | 13 |
+
+The three are harmless: the same label in every run, and two retries that don't read the object again. `roles` and `tenant` aren't in that cluster yet, and neither are `publish` and `grants`.

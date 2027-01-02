@@ -62,7 +62,9 @@ func editFiles(t *testing.T, files map[string]string, edits []edit) {
 }
 
 // TestBucket has other ways to write the controller for a bucket, which isn't in the cluster.
-func TestBucket(t *testing.T) {
+func TestBucket(t *testing.T) { editPackage(t, "bucket", bucketEdits()) }
+
+func bucketEdits() []edit {
 	const (
 		file   = "controller.cube"
 		ends   = "what is ensured here"
@@ -81,7 +83,7 @@ func TestBucket(t *testing.T) {
 		takeOff = "		controllerutil.RemoveFinalizer(&site, finalizer)\n"
 		patch   = "		return ctrl.Result{}, r.Patch(ctx, &site, client.MergeFrom(before))\n"
 	)
-	editPackage(t, "bucket", []edit{
+	return []edit{
 		{"makes it first", file, add + last, "	if err := r.Buckets.Create(ctx, bucket); err != nil {\n		return ctrl.Result{}, err\n	}\n" + add + "	return ctrl.Result{}, nil\n", "  requires ownerOf(name) != run.Key || allowed(run, Make())"},
 		{"never deletes it", file, remove, "", "client.Writer.Update requires"},
 		{"ignores an error of Delete", file, remove, "		_ = r.Buckets.Delete(ctx, bucket)\n", "client.Writer.Update requires"},
@@ -117,7 +119,7 @@ checked func (r *Reconciler) make(ctx context.Context, name string) error
 		{"copied too late", file, takeOff + off, takeOff + "		before := site.DeepCopy()\n" + patch, ends},
 		{"a patch before it's deleted", file, remove + takeOff + off, "		before := site.DeepCopy()\n" + takeOff + strings.Replace(patch, "return ctrl.Result{}, r.Patch(ctx, &site, client.MergeFrom(before))", "if err := r.Patch(ctx, &site, client.MergeFrom(before)); err != nil {\n			return ctrl.Result{}, err\n		}\n		return ctrl.Result{}, r.Buckets.Delete(ctx, bucket)", 1), "client.Writer.Patch requires"},
 		{"doesn't look at Websites", file, "For(&api.Website{}).", "", "Complete requires"},
-	})
+	}
 }
 
 // TestBucketMistakes breaks the model or the proofs in one place each.

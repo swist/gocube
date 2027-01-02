@@ -252,4 +252,4 @@ It's slower. `publish` takes 25 seconds, because of all the ways in which two fi
 - `bucket` has 12 new variants, and `publish` and `grants` have 20 together. Another ten have the predicate. Twelve stop after one child. 20 of these 54 are fine and go through. The others are wrong, or the ones from above, and are refused.
 - `kube` is broken in four new places, such as a run that counts as helpful when it starts. All of them are refused.
 - The simulated cluster from [lesson 26](LESSON-26.md) ran five controllers with merge patches and `CreateOrPatch`, with failures and old caches. The two that gocube accepts got there. The three that it refuses didn't.
-- That cluster doesn't have `bucket`, `publish` and `grants`, so nobody has checked those models from outside.
+- That cluster doesn't have `publish` and `grants`, so nobody has checked those models from outside. It has `bucket` since [lesson 45](LESSON-45.md).

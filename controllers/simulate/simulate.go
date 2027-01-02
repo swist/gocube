@@ -40,6 +40,10 @@ type Program struct {
 	Rare     bool // whether it only goes wrong in a few of thousands of runs, so that it needs more of them
 	Hosts    bool // whether it has a Deployment for each host, and not just one
 
+	// Buckets: it has a finalizer and a bucket, see BucketsOf, instead of a Deployment. Finalizer is the name.
+	Buckets   bool
+	Finalizer string
+
 	// Selectors: others also make Deployments with another selector, and the server lets nobody change that.
 	Selectors bool
 }
@@ -64,6 +68,9 @@ type cluster struct {
 	children      []types.NamespacedName // what others change
 	queued        bool
 	selectors     bool
+	finalizer     string // if there's a bucket
+	bucket        bool   // whether it's there
+	leaks         string // what has left it behind
 
 	failing, others bool   // whether requests fail and runs stop, and others change things
 	written         func() // called after each write
@@ -106,6 +113,70 @@ func (c *cluster) put(k id, o client.Object) {
 		next[k] = o
 	}
 	c.history, c.changed = append(c.history, next), append(c.changed, k)
+	c.leak("the finalizer came off")
+}
+
+// leak notes if there's a bucket that nobody will delete: there's no finalizer that says so.
+func (c *cluster) leak(what string) {
+	if !c.bucket || c.leaks != "" {
+		return
+	}
+	if site := c.now()[id{website, me}]; site == nil || !slices.Contains(site.GetFinalizers(), c.finalizer) {
+		c.leaks = what
+		c.say("leaks: %s", what)
+	}
+}
+
+// Buckets is a service outside of the cluster with one bucket in it.
+type Buckets struct{ c *cluster }
+
+// BucketsOf gives the service that belongs to the cluster of a client.
+func BucketsOf(c client.Client) Buckets { return Buckets{c.(*cluster)} }
+
+func (b Buckets) Create(_ context.Context, name string) error { return b.set(name, true) }
+func (b Buckets) Delete(_ context.Context, name string) error { return b.set(name, false) }
+
+// set may fail before it has done something, or after.
+func (b Buckets) set(name string, there bool) error {
+	c := b.c
+	c.step()
+	err := c.fails()
+	if err == nil || c.chance(2) {
+		if name == me.Namespace+"."+me.Name { // as in bucketOf
+			c.bucket = there
+		}
+		c.say("bucket %q %v: %v: %s", name, there, err, c.show())
+		c.leak("the bucket came before the finalizer")
+		c.written()
+	}
+	c.step()
+	return err
+}
+
+// otherOnWebsite is what others do if there's a bucket. They leave the finalizer of the controller alone.
+func (c *cluster) otherOnWebsite() {
+	k := id{website, me}
+	site, _ := c.now()[k].(*api.Website)
+	const theirs = "example.com/theirs"
+	switch what := c.r.IntN(6); {
+	case site == nil:
+		c.create(&api.Website{ObjectMeta: metav1.ObjectMeta{Namespace: me.Namespace, Name: me.Name}, Spec: api.WebsiteSpec{Image: c.image()}})
+	case what < 2:
+		c.remove(k)
+	case what == 2:
+		site = site.DeepCopy()
+		site.Spec.Image = c.image()
+		c.put(k, site)
+	case what == 3 && site.DeletionTimestamp == nil && !slices.Contains(site.Finalizers, theirs):
+		site = site.DeepCopy()
+		site.Finalizers = append(site.Finalizers, theirs)
+		c.put(k, site)
+	default:
+		next := site.DeepCopy()
+		next.Finalizers = slices.DeleteFunc(next.Finalizers, func(f string) bool { return f == theirs })
+		c.store(k, site, next, next.DeepCopy())
+	}
+	c.say("others: %s", c.show())
 }
 
 // remove is what the server does if somebody deletes an object. It stays while it has finalizers.
@@ -195,6 +266,10 @@ func (c *cluster) image() string { return []string{"", "web:1", "web:2", "web:3"
 
 // other is a change by somebody else.
 func (c *cluster) other() {
+	if c.finalizer != "" {
+		c.otherOnWebsite()
+		return
+	}
 	site, _ := c.now()[id{website, me}].(*api.Website)
 	child := id{deployment, c.children[c.r.IntN(len(c.children))]}
 	d, _ := c.now()[child].(*appsv1.Deployment)
@@ -248,6 +323,12 @@ func (c *cluster) show() string {
 		return strconv.Itoa(int(*p))
 	}
 	s := "no site"
+	if c.finalizer != "" {
+		if o := c.now()[id{website, me}]; o != nil {
+			s = fmt.Sprintf("site %s version %s deleted %v %v", o.GetUID(), o.GetResourceVersion(), o.GetDeletionTimestamp() != nil, o.GetFinalizers())
+		}
+		return fmt.Sprintf("%s, bucket %v", s, c.bucket)
+	}
 	if o, ok := c.now()[id{website, me}].(*api.Website); ok {
 		s = fmt.Sprintf("site %s image %q ready %d", n(o.Spec.Replicas), o.Spec.Image, o.Status.ReadyReplicas)
 	}
@@ -287,6 +368,12 @@ func (c *cluster) hosts() (hosts []string) {
 
 func (c *cluster) matches(p Program) bool {
 	site, ok := c.now()[id{website, me}].(*api.Website)
+	if p.Buckets {
+		if !ok || site.DeletionTimestamp != nil {
+			return !c.bucket && (!ok || !slices.Contains(site.Finalizers, c.finalizer))
+		}
+		return c.bucket && slices.Contains(site.Finalizers, c.finalizer)
+	}
 	return ok && p.Matches(*site.DeepCopy(), c.deployments())
 }
 
@@ -581,11 +668,14 @@ func (c *cluster) run(p Program) (stopped bool) {
 // Try runs p in a cluster, first with failures and changes by others and then without. It gives an
 // error if p doesn't get to a match and stay there.
 func Try(p Program, seed uint64) (problem error) {
-	c := &cluster{r: rand.New(rand.NewPCG(seed, 1)), scheme: runtime.NewScheme(), wakes: p.Wakes, onlySpec: p.OnlySpec, selectors: p.Selectors, history: []state{{}}, changed: []id{{}}, seen: map[string]int{}, written: func() {}}
+	c := &cluster{r: rand.New(rand.NewPCG(seed, 1)), scheme: runtime.NewScheme(), wakes: p.Wakes, onlySpec: p.OnlySpec, selectors: p.Selectors, finalizer: p.Finalizer, history: []state{{}}, changed: []id{{}}, seen: map[string]int{}, written: func() {}}
 	if err := errors.Join(api.AddToScheme(c.scheme), appsv1.AddToScheme(c.scheme)); err != nil {
 		return err
 	}
 	defer func() {
+		if problem == nil && c.leaks != "" {
+			problem = errors.New(c.leaks)
+		}
 		if problem != nil {
 			problem = fmt.Errorf("seed %d: %w\n%s", seed, problem, joined(c.log))
 		}
@@ -602,7 +692,7 @@ func Try(p Program, seed uint64) (problem error) {
 	for range c.r.IntN(25) {
 		c.step1(p)
 	}
-	for c.now()[id{website, me}] == nil {
+	for c.now()[id{website, me}] == nil && !p.Buckets {
 		c.other()
 	}
 
