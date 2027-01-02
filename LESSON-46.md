@@ -1,4 +1,4 @@
-# Lesson 45: does the code do what the paper says?
+# Lesson 46: does the code do what the paper says?
 
 ```sh
 cd papers
