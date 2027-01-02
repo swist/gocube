@@ -30,7 +30,19 @@ proof IsBusy[S any](c World[S]) bool { return c.Running }
 
 proof SameState[S comparable](a, b World[S]) bool { return a.State == b.State }
 
-proof left[S comparable, W any](m Model[S, W], c World[S]) int { return m.Steps(c.State) }
+// left is the countdown. Each step counts twice, and a run that has helped still has to end: that's one more.
+// So it goes down when a request helps, and again when that run ends.
+proof left[S comparable, W any](m Model[S, W], c World[S]) int { return leftOf(m.Steps(c.State), c.Helped) }
+
+pure func leftOf(steps int, helped bool) int {
+	if steps <= 0 {
+		return 0
+	}
+	if helped {
+		return 2*steps + 1
+	}
+	return 2 * steps
+}
 
 // comes: a good run ends right now, or there's nothing left to do.
 proof comes[S, W any](c World[S], e Event[S, W]) bool { return idleOr(c.Due, c.Running, IsGood(e)) }

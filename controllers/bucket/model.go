@@ -12,7 +12,7 @@ import (
 	"context"
 
 	"github.com/swist/gocube/controllers/api"
-	                                          
+	"github.com/swist/gocube/controllers/kube"
 	                                              
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -25,15 +25,8 @@ import (
 
 // ---- The world
 
-     type Site struct {
-	There    bool
-	Deleting bool // whether somebody has deleted it. It stays until all finalizers are off
-	Held     bool // whether our finalizer is on
-	Version  string
-}
-
      type State struct {
-	Site   Site
+	Site   kube.Object[bool] // the Website. Mine says whether our finalizer is on
 	Bucket bool // whether there's a bucket
 }
 
@@ -44,39 +37,46 @@ import (
 		return true
 	}
 	if c.Site.Deleting {
-		return !c.Site.Held
+		return !c.Site.Mine
 	}
-	return c.Site.Held && c.Bucket
+	return c.Site.Mine && c.Bucket
 }
 
 // safe says that no bucket is left behind: if there's one, then the finalizer is on.
-     func safe(c State) bool { return c.Site.Held || !c.Bucket }
+     func safe(c State) bool { return c.Site.Mine || !c.Bucket }
 
-type Write struct { tag int; c0 *struct{ f0 bool; f1 string; f2 string; f3 bool } }; func Update(x0 bool, x1 string, x2 string, x3 bool) Write { return Write{tag: 0, c0: &struct{ f0 bool; f1 string; f2 string; f3 bool }{x0, x1, x2, x3}} }; func Make() Write { return Write{tag: 1} }; func Remove() Write { return Write{tag: 2} }            
-                                                                                                        
-                                                                                          
-                                                                                           
+// A patch with a list of finalizers replaces the whole list. One without leaves it as it is.
+// seen is the version that the request is for.
+type Write struct { tag int; c0 *struct{ f0 bool; f1 string; f2 string; f3 int; f4 int; f5 bool }; c1 *struct{ f0 bool; f1 bool; f2 string; f3 bool; f4 string; f5 int; f6 int; f7 bool } }; func Update(x0 bool, x1 string, x2 string, x3 int, x4 int, x5 bool) Write { return Write{tag: 0, c0: &struct{ f0 bool; f1 string; f2 string; f3 int; f4 int; f5 bool }{x0, x1, x2, x3, x4, x5}} }; func Merge(x0 bool, x1 bool, x2 string, x3 bool, x4 string, x5 int, x6 int, x7 bool) Write { return Write{tag: 1, c1: &struct{ f0 bool; f1 bool; f2 string; f3 bool; f4 string; f5 int; f6 int; f7 bool }{x0, x1, x2, x3, x4, x5, x6, x7}} }; func Make() Write { return Write{tag: 2} }; func Remove() Write { return Write{tag: 3} }            
+                                                                                                                          
+                                                                                                                                                                                         
+                                                 
+                                                  
  
 
 // takes says whether a request does what it asks for.
      func takes(c State, w Write) bool {
 	switch cube := w ; cube.tag {
-	case 0                                 : held := cube.c0.f0; _ = held; seen := cube.c0.f1; _ = seen; version := cube.c0.f2; _ = version; last := cube.c0.f3; _ = last;
-		return c.Site.There && (seen == "" || seen == c.Site.Version) && (c.Site.Held || !held || !c.Site.Deleting)
-	case 1      :
+	case 0                                                  : held := cube.c0.f0; _ = held; others := cube.c0.f1; _ = others; content := cube.c0.f2; _ = content; seen := cube.c0.f3; _ = seen; version := cube.c0.f4; _ = version; last := cube.c0.f5; _ = last;
+		return kube.Accepts[bool](c.Site, seen, held && !c.Site.Mine)
+	case 1                                                                 : lists := cube.c1.f0; _ = lists; held := cube.c1.f1; _ = held; others := cube.c1.f2; _ = others; changes := cube.c1.f3; _ = changes; content := cube.c1.f4; _ = content; seen := cube.c1.f5; _ = seen; version := cube.c1.f6; _ = version; last := cube.c1.f7; _ = last;
+		return kube.Accepts[bool](c.Site, seen, lists && held && !c.Site.Mine)
+	case 2      :
 		return true
-	case 2        :
+	case 3        :
 		return true
 	default: panic("unreachable") }
 }
 
      func changed(c State, w Write) State {
 	switch cube := w ; cube.tag {
-	case 0                                 : held := cube.c0.f0; _ = held; seen := cube.c0.f1; _ = seen; version := cube.c0.f2; _ = version; last := cube.c0.f3; _ = last;
-		return State{Site: Site{There: held || !c.Site.Deleting || !last, Deleting: c.Site.Deleting, Held: held, Version: version}, Bucket: c.Bucket}
-	case 1      :
+	case 0                                                  : held := cube.c0.f0; _ = held; others := cube.c0.f1; _ = others; content := cube.c0.f2; _ = content; seen := cube.c0.f3; _ = seen; version := cube.c0.f4; _ = version; last := cube.c0.f5; _ = last;
+		return State{Site: kube.Written[bool](c.Site, held, others, content, version, !held && last), Bucket: c.Bucket}
+	case 1                                                                 : lists := cube.c1.f0; _ = lists; held := cube.c1.f1; _ = held; others := cube.c1.f2; _ = others; changes := cube.c1.f3; _ = changes; content := cube.c1.f4; _ = content; seen := cube.c1.f5; _ = seen; version := cube.c1.f6; _ = version; last := cube.c1.f7; _ = last;
+		return State{Site: kube.Written[bool](c.Site, kube.Pick[bool](lists, held, c.Site.Mine), kube.Pick[string](lists, others, c.Site.Others), kube.Pick[string](changes, content, c.Site.Content), version, !kube.Pick[bool](lists, held, c.Site.Mine) && last), Bucket: c.Bucket}
+	case 2      :
 		return State{Site: c.Site, Bucket: true}
-	case 2        :
+	case 3        :
 		return State{Site: c.Site, Bucket: false}
 	default: panic("unreachable") }
 }
@@ -84,7 +84,7 @@ type Write struct { tag int; c0 *struct{ f0 bool; f1 string; f2 string; f3 bool 
 // may is what somebody else can do. They can make, change and delete the Website. We assume that they
 // don't touch our finalizer, and that nobody else touches the bucket.
      func may(c, to State) bool {
-	return c.Site.Held == to.Site.Held && (!c.Site.Held || to.Site.There && (!c.Site.Deleting || to.Site.Deleting)) && c.Bucket == to.Bucket
+	return c.Site.Mine == to.Site.Mine && c.Site.Version <= to.Site.Version && (!c.Site.Mine || to.Site.There && (!c.Site.Deleting || to.Site.Deleting)) && c.Bucket == to.Bucket
 }
 
 // The controller hears of a change to the Website, and never of one to the bucket.
@@ -96,11 +96,13 @@ type Write struct { tag int; c0 *struct{ f0 bool; f1 string; f2 string; f3 bool 
 // a bucket, and the bucket is gone before the finalizer comes off.
      func fine(c State, w Write) bool {
 	switch cube := w ; cube.tag {
-	case 0                                 : held := cube.c0.f0; _ = held; seen := cube.c0.f1; _ = seen; version := cube.c0.f2; _ = version; last := cube.c0.f3; _ = last;
-		return held || !c.Bucket && (c.Site.Deleting || !c.Site.Held)
-	case 1      :
-		return c.Site.Held
-	case 2        :
+	case 0                                                  : held := cube.c0.f0; _ = held; others := cube.c0.f1; _ = others; content := cube.c0.f2; _ = content; seen := cube.c0.f3; _ = seen; version := cube.c0.f4; _ = version; last := cube.c0.f5; _ = last;
+		return kube.TooOld[bool](c.Site, seen) || held || !c.Bucket && (c.Site.Deleting || !c.Site.Mine)
+	case 1                                                                 : lists := cube.c1.f0; _ = lists; held := cube.c1.f1; _ = held; others := cube.c1.f2; _ = others; changes := cube.c1.f3; _ = changes; content := cube.c1.f4; _ = content; seen := cube.c1.f5; _ = seen; version := cube.c1.f6; _ = version; last := cube.c1.f7; _ = last;
+		return kube.TooOld[bool](c.Site, seen) || !lists || held || !c.Bucket && (c.Site.Deleting || !c.Site.Mine)
+	case 2      :
+		return c.Site.Mine
+	case 3        :
 		return true
 	default: panic("unreachable") }
 }
@@ -110,7 +112,7 @@ type Write struct { tag int; c0 *struct{ f0 bool; f1 string; f2 string; f3 bool 
 	if settled(c) {
 		return 0
 	}
-	if c.Site.Deleting && c.Bucket || !c.Site.Held {
+	if c.Site.Deleting && c.Bucket || !c.Site.Mine {
 		return 2 // the bucket has to go before the finalizer comes off, or the finalizer has to go on before the bucket
 	}
 	return 1
@@ -133,8 +135,10 @@ type Write struct { tag int; c0 *struct{ f0 bool; f1 string; f2 string; f3 bool 
                          
                                                                                                                  
              
-                                          
-                                                                                                                                                                                         
+                                                           
+                                                                                                                                                                                                                                            
+                                                                          
+                                                                                                                                                                                                                                                                                         
                
                                                                                                         
                  
@@ -146,8 +150,10 @@ type Write struct { tag int; c0 *struct{ f0 bool; f1 string; f2 string; f3 bool 
     
                                                                                                                 
              
-                                          
-                                                                                                                                                   
+                                                           
+                                                                                                                                                                                     
+                                                                          
+                                                                                                                                                                                                                   
                
                                                                                              
                  
@@ -159,6 +165,7 @@ type Write struct { tag int; c0 *struct{ f0 bool; f1 string; f2 string; f3 bool 
 
 // allowed is what each request has to keep.
                                                                                                                                         
+
 // ---- One run
 
                                                    
@@ -168,11 +175,21 @@ const finalizer = "example.com/bucket"
 // has says whether a finalizer is in a list.
                                                         
 
-                                    
-                                                                                                                               
+// othersIn stands for the finalizers that aren't ours, and contentOf for all of a Website but its finalizers and its
+// version.
+                                                  
+                                             
+
+                                                 
+                                                                                                                                                                                                           
  
 
+// timeOf says when an object got its version. Nobody can read that from a version, but a later one is always larger, also
+// if somebody makes an object with the same name again. It's 0 for no version.
+                                        
+
 // Nobody knows these before the server answers.
+                                     
                                         
                                   
 
@@ -183,16 +200,56 @@ func _(a client.Reader, b interface { Get ( ctx context . Context , key client .
                      
                                    
                                                                          
-                                                                                                                                                       
+                                                                                                                            
                                                                                                                                              
-                                                                                                                                                                                                                  
+                                                                                                                                                                                                                                               
                                                                                                                                                                                   
                                                                                                                                                                                  
-                                                                                                                                                                    
+                                                                                                                                                                                                                           
                                                                                                                                                     
                                                                                                                                                                                                      
     
  
+
+// These say what a patch was made from: the finalizers, all of the object, and the version if it asks for that.
+                                          
+                                         
+                                             
+                                              
+                                        
+
+// update and merge are requests as a Write. A patch only has what is different from the object that it was made from.
+                                            
+                                                                                                                                       
+ 
+
+                                                           
+                                                                                                                                                                                                                                         
+ 
+
+var _ func(*api.Website) (*api.Website) = (*api.Website).DeepCopy                                                       
+                                
+                                                           
+                                                                                    
+
+                                                  
+                                                                                                                          
+ 
+
+// The copy that it gets may not change any more, because it looks at that later.
+var _ func(client.Object) (client.Patch) = client.MergeFrom                                                              
+                                   
+                                                                
+                                                                             
+var _ func(client.Object, ...client.MergeFromOption) (client.Patch) = client.MergeFromWithOptions                                                                                                         
+                                   
+                      
+                                                                                                                                                                                     
+
+     func isLock(o client.MergeFromOption) bool {
+	_, ok := o.(client.MergeFromWithOptimisticLock)
+	return ok
+}
 
 // A request that isn't in this model says requires false, so no code here may send it.
 func _(a client.Writer, b interface { Create ( ctx context . Context , obj client . Object , opts ... client . CreateOption ) error ; Update ( ctx context . Context , obj client . Object , opts ... client . UpdateOption ) error ; Delete ( ctx context . Context , obj client . Object , opts ... client . DeleteOption ) error ; Patch ( ctx context . Context , obj client . Object , patch client . Patch , opts ... client . PatchOption ) error ; DeleteAllOf ( ctx context . Context , obj client . Object , opts ... client . DeleteAllOfOption ) error ; } ) { b = a }                                       
@@ -202,17 +259,24 @@ func _(a client.Writer, b interface { Create ( ctx context . Context , obj clien
                      
                                    
                                                   
-                                                                                                                                                       
+                                                                       
     
                                                                                                                                                                    
                                                                                                                     
                                                  
-                                                                                                                                                                                           
+                                                                                                   
     
+                                                                                                                                                                                                                                                            
                                                                                   
                 
                                                                                                     
-                
+                                                                         
+                                   
+                                                                                                                                
+                                                                                                                                                                   
+                                                                                                                    
+                                                                                                                                                           
+                                                                                                                                                                                                                            
                                                                                             
                 
     
@@ -228,11 +292,13 @@ var _ func(client.Object, string) (bool) = controllerutil.AddFinalizer
                   
                   
                                                                                                                           
+                                                                                                                                                                                                                                                                        
                                                                                                                                                                                                                    
 var _ func(client.Object, string) (bool) = controllerutil.RemoveFinalizer                                                                                         
                   
                   
                                                                                                                             
+                                                                                                                                                                                                                                                                        
                                                                                                                                                                                                                    
 
 // The server never sets a DeletionTimestamp to the year 1.

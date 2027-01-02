@@ -21,7 +21,7 @@ func Watch(log []Seen) (still int, err error) {
 			continue
 		}
 		n, m := steps(now.Now), steps(next.Now)
-		if !follows(n, acts(now.Now, now.What), m) {
+		if !Follows(n, acts(now.Now, now.What), m) {
 			return still, fmt.Errorf("event %d: there were %d steps left, and then %d", i, n, m)
 		}
 		if still++; m < n || m == 0 {

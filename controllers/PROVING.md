@@ -5,7 +5,7 @@ Two questions about a controller:
 - **Correct**: is there something that must never happen, and can it? For example, a bucket that stays behind after its Website is gone.
 - **Live**: does it get there in the end? Requests fail, the program crashes, caches are old. After all that, is the cluster how it should be, and does it stay like that?
 
-The example is [`bucket`](bucket). It keeps one bucket for each Website, and has a finalizer so that it can delete the bucket first. The controller is 59 lines, and what it believes about Kubernetes is 297.
+The example is [`bucket`](bucket). It keeps one bucket for each Website, and has a finalizer so that it can delete the bucket first. The controller is 59 lines, and what it believes about Kubernetes is 363.
 
 ```sh
 cd controllers
@@ -18,7 +18,7 @@ Only the part that matters for this controller, for one Website:
 
 ```go
 pure type State struct {
-	Site   Site // There, Deleting, Held (our finalizer is on), Version
+	Site   kube.Object[bool] // There, Deleting, Mine (our finalizer is on), Version and so on
 	Bucket bool // whether there's a bucket
 }
 ```
@@ -34,13 +34,13 @@ pure func settled(c State) bool {
 		return true
 	}
 	if c.Site.Deleting {
-		return !c.Site.Held
+		return !c.Site.Mine
 	}
-	return c.Site.Held && c.Bucket
+	return c.Site.Mine && c.Bucket
 }
 
 // correct: this holds at every time
-pure func safe(c State) bool { return c.Site.Held || !c.Bucket }
+pure func safe(c State) bool { return c.Site.Mine || !c.Bucket }
 ```
 
 ## 3. Say what can happen
@@ -73,7 +73,7 @@ checked func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	ensures kube.Wakes(controller(), run.Now, kube.Ends(run.Good, err != nil || result.RequeueAfter > 0))
 ```
 
-- `Kept`: if nothing failed in this run, then it's settled at the end.
+- `Kept`: if nothing failed in this run, then it's settled at the end, or closer than before.
 - `Wakes`: if it isn't settled, then another run will come. So it returned an error, asked for one, or something has changed that it hears of.
 
 The body is ordinary Go. The contracts of the client ask for the rest at each request: that it's `fine`, and that it makes `steps` smaller or changes nothing.
@@ -84,7 +84,7 @@ Take the finalizer off without deleting the bucket:
 
 ```
 controller.cube:39:27: can't prove what client.Writer.Update requires
-    line  model.cube:201  requires whenIs(obj, func(s *api.Website) bool {
+    line  model.cube:258  requires whenIs(obj, func(s *api.Website) bool {
 ```
 
 That's `fine`, the correct half. Now delete it, but return `nil` if that fails:
@@ -107,7 +107,7 @@ You prove something about single runs and single requests. The step to "from som
 | `kube.AlwaysSafe(controller(), guard(), ...)` | it never happens | `∀ t, safe (at t)` | none |
 | `kube.GetsThere(controller(), ...)` | it gets there, and stays | `∃ t, ∀ u, t ≤ u → settled (at u)` | none |
 
-The first is induction over time: `safe` holds at the start, and no event breaks it. The second counts down. As long as it isn't settled, another run comes (`Wakes`), no request goes back, and a good run ends at zero (`Kept`). A number can't go down forever. [Lesson 33](../LESSON-33.md) and [lesson 36](../LESSON-36.md) have the details.
+The first is induction over time: `safe` holds at the start, and no event breaks it. The second counts down. As long as it isn't settled, another run comes (`Wakes`), no request goes back, and a good run gets closer or ends at zero (`Kept`). A number can't go down forever. [Lesson 33](../LESSON-33.md) and [lesson 36](../LESSON-36.md) have the details.
 
 ## What's assumed
 
@@ -118,16 +118,21 @@ The first is induction over time: `safe` holds at the start, and no event breaks
 
 ## Correct code that is refused
 
-- **One step in each run**: add the finalizer, return, and do the rest when the update starts the next run. `Kept` wants a good run to finish the job. Do both in one run, as `bucket` does.
-- **An update in every run**, also when nothing is different.
-- **Requests that no model has yet**: `DeleteAllOf`, a list by label, a second finalizer of your own.
+- **One child in each run**, such as one `Delete` and then return. Do all of them in one run.
+- **Your own way to change a label or an annotation in every run**, also if it's the same each time. Check first whether it's different.
+- **Predicates** that leave out some changes, such as `GenerationChangedPredicate`.
+- **Requests that the model has nothing about.** Often another controller here has them.
+
+One that looks correct and isn't: `client.MergeFrom` for one of two finalizers. [Lesson 40](../LESSON-40.md) says why.
 
 ## Which one to copy
 
 | Yours | Start from |
 |---|---|
 | has a finalizer, and deletes something outside of the cluster | [`bucket`](bucket) |
-| deletes children that have no owner | [`roles`](roles) |
+| has two finalizers, or uses patches for them | [`publish`](publish) |
+| finds its children by their labels, or uses `DeleteAllOf` | [`grants`](grants) |
+| has a fixed number of children without an owner | [`roles`](roles) |
 | has one child | [`website`](website) |
 | has a list of children, and deletes the ones that are too many | [`hosts`](hosts) |
 | uses server-side apply, or writes a status | [`rollout`](rollout) |
