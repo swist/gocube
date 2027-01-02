@@ -35,3 +35,15 @@ package kube
   
                             
  
+
+// StepsToNew is for an object with fields that can't be changed after it's made. fits says whether those are right. If
+// they aren't, then that is further away than having no object at all, whatever the other fields are. So a Delete brings
+// it closer.
+//
+// It's a pair, first fits and then the rest, written as one number.
+                                                                        
+                              
+                                                                   
+  
+                                          
+ 

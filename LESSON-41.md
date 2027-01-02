@@ -253,7 +253,7 @@ The distance doesn't say which of the two comes off first, and it doesn't have t
 
 - **`tenant` keeps its own count.** It deletes a Namespace, waits until it's gone, and makes a new one. That's stages, and not fields.
 - **`roles` keeps its own count too**, but only because of the time. With the distance it also passes, and takes twice as long.
-- **Deleting a child to make a new one is refused**, though it's correct and sometimes the only way, because Kubernetes doesn't let you change some fields. One wrong field becomes four missing ones, and the distance goes up. You need a count where that one field weighs more than all the others together.
+- **Deleting a child to make a new one is refused**, though it's correct and sometimes the only way, because Kubernetes doesn't let you change some fields. One wrong field becomes four missing ones, and the distance goes up. You need a count where that one field weighs more than all the others together, and [lesson 42](LESSON-42.md) has one.
 - **Repairing one field and breaking another one is refused.** The distance stays the same. Usually that's a mistake.
 - **A struct inside of the struct counts as one field.** So do two things that always change together, if you put them in one.
 - **No slices, maps, funcs or floats** in such a struct, and no struct from a package that gocube only knows from outside, because it may have fields that nobody mentioned.

@@ -9,8 +9,9 @@ import (
 	"testing"
 )
 
-// unseen has what the cluster doesn't show: its only Website is called web, so that a fixed name is right.
-var unseen = map[string]bool{"CreateOrUpdate for another name": true}
+// unseen has what is refused and still gets there. The cluster's only Website is called web, so that a fixed name is right.
+// Lesson 42 has the other two.
+var unseen = map[string]bool{"CreateOrUpdate for another name": true, "replace, deletes it for another image too": true, "replace, with the version alone": true}
 
 // hostLoops are other ways to write controllers/hosts. model says whether gocube accepts it, see TestOneChild, TestOneUpdate
 // and TestMergePatch.
@@ -48,6 +49,7 @@ func TestSimulate(t *testing.T) {
 	whole := string(src)
 	from, to := strings.Index(whole, "\tvar deploy appsv1.Deployment\n"), strings.Index(whole, "// SetupWithManager")
 	uses, list := "", ""
+	good := map[string]bool{"hosts": true, "rollout": true, "website": true}
 	for i, c := range websites {
 		if c.body == "" {
 			continue // that is the one in the directory
@@ -92,6 +94,29 @@ func TestSimulate(t *testing.T) {
 		uses += fmt.Sprintf("\t\"github.com/swist/gocube/controllers/%s/%s\"\n", filepath.Base(dir), pkg)
 		list += fmt.Sprintf("\ttry(%q, simulate.Program{Wakes: \"Owns\", Hosts: true, Matches: hosts1, New: func(c client.Client, s *runtime.Scheme) reconcile { return (&%s.Reconciler{Client: c, Scheme: s}).Reconcile }})\n", c.name, pkg)
 	}
+	files := map[string]string{"controller.cube": "controllers/replace/controller.go"}
+	for i, c := range replaceLoops(t) {
+		if c.file != "controller.cube" || c.from == "" {
+			continue // it isn't about the controller
+		}
+		src, err := os.ReadFile(files[c.file])
+		if err != nil {
+			t.Fatal(err)
+		}
+		pkg := fmt.Sprint("r", i)
+		if err := os.MkdirAll(filepath.Join(dir, pkg), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Count(string(src), c.from) != 1 {
+			t.Fatalf("%q is there %d times", c.from, strings.Count(string(src), c.from))
+		}
+		if err := os.WriteFile(filepath.Join(dir, pkg, "controller.go"), []byte(strings.NewReplacer("package replace", "package "+pkg, c.from, c.to).Replace(string(src))), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		uses += fmt.Sprintf("\t\"github.com/swist/gocube/controllers/%s/%s\"\n", filepath.Base(dir), pkg)
+		list += fmt.Sprintf("\ttry(%q, simulate.Program{Wakes: \"Owns\", Selectors: true, Matches: replace1, New: func(c client.Client, s *runtime.Scheme) reconcile { return (&%s.Reconciler{Client: c, Scheme: s}).Reconcile }})\n", "replace, "+c.name, pkg)
+		good["replace, "+c.name] = c.want == ""
+	}
 	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte(strings.NewReplacer("// USES\n", uses, "// LIST\n", list).Replace(simulateMain)), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +126,6 @@ func TestSimulate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%.3000s", err, out)
 	}
-	good := map[string]bool{"hosts": true, "rollout": true, "website": true}
 	for _, c := range websites {
 		if c.body != "" {
 			good[c.name] = c.model
@@ -169,6 +193,11 @@ func website1(site api.Website, all deployments) bool {
 		want = *site.Spec.Replicas
 	}
 	return ok && d.Spec.Replicas != nil && *d.Spec.Replicas == want && has(d, site.Spec.Image) && metav1.IsControlledBy(&d, &site)
+}
+
+func replace1(site api.Website, all deployments) bool {
+	d := all[client.ObjectKeyFromObject(&site)]
+	return website1(site, all) && d.Spec.Selector != nil && d.Spec.Selector.MatchLabels["app"] == site.Name
 }
 
 func rollout1(site api.Website, all deployments) bool {
