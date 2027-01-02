@@ -109,7 +109,7 @@ The simulated cluster from [lesson 26](LESSON-26.md) has `bucket` now, with a se
 
 | | gets there, leaves nothing behind | goes wrong |
 |---|---|---|
-| gocube accepts it | 14 | 0 |
-| gocube refuses it | 3 | 13 |
+| gocube accepts it | 12 | 0 |
+| gocube refuses it | 3 | 15 |
 
 The three are harmless: the same label in every run, and two retries that don't read the object again. `roles` and `tenant` aren't in that cluster yet, and neither are `publish` and `grants`.
