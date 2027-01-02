@@ -168,3 +168,57 @@ func TestOneChild(t *testing.T) {
 		))
 	})
 }
+
+// These are a loop for hosts that makes or changes one Deployment and leaves the others to the next run.
+const (
+	oneChange = `		deploy.Spec.Template.Spec.Containers = []corev1.Container{{Name: "web", Image: site.Spec.Image}}
+		if err := ctrl.SetControllerReference(&site, deploy, r.Scheme); err != nil {
+			return ctrl.Result{}, err
+		}
+`
+	oneGet = `		deploy := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: site.Name + "-" + host, Namespace: site.Namespace}}
+		err := r.Get(ctx, client.ObjectKeyFromObject(deploy), deploy)
+		if err != nil && !apierrors.IsNotFound(err) {
+			return ctrl.Result{}, err
+		}
+		missing := err != nil
+`
+	oneSkip = `		if cs := deploy.Spec.Template.Spec.Containers; !missing && metav1.IsControlledBy(deploy, &site) && len(cs) == 1 && cs[0].Image == site.Spec.Image {
+			continue
+		}
+`
+	oneCreate = `		if missing {
+			return ctrl.Result{}, r.Create(ctx, deploy)
+		}
+`
+	oneSend = "		return ctrl.Result{}, r.Update(ctx, deploy)\n"
+)
+
+// oneUpdate puts that loop into controllers/hosts/controller.cube, or the .go file that comes from it.
+func oneUpdate(src string) string {
+	i := strings.Index(src, "\t\tdeploy := &appsv1.Deployment{")
+	j := i + strings.Index(src[i:], "\t}\n\tvar all")
+	loop := oneGet + oneSkip + oneChange + oneCreate + oneSend
+	src = strings.Replace(src[:i]+loop+src[j:], "	\"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil\"\n", "", 1)
+	return strings.Replace(src, "import (\n", "import (\n\tapierrors \"k8s.io/apimachinery/pkg/api/errors\"\n", 1)
+}
+
+// TestOneUpdate makes or changes one Deployment in each run, and leaves the others to the next one.
+func TestOneUpdate(t *testing.T) {
+	const (
+		file = "controller.cube"
+		ends = "what is ensured here"
+	)
+	files := filesOf(t, "hosts")
+	files[file] = oneUpdate(files[file])
+	editFiles(t, files, []edit{
+		{"one of them", file, oneSkip, oneSkip, ""},
+		{"without a look", file, oneSkip, "", ends},
+		{"looks only at the owner", file, oneSkip, strings.Replace(oneSkip, "; !missing && metav1.IsControlledBy(deploy, &site) && len(cs) == 1 && cs[0].Image == site.Spec.Image", "; !missing && metav1.IsControlledBy(deploy, &site) && len(cs) >= 0", 1), "keeps this invariant"},
+		{"looks for more", file, oneSkip, strings.Replace(oneSkip, "!missing &&", "!missing && deploy.Labels[\"seen\"] != \"\" &&", 1), ends},
+		{"ignores the error", file, oneSend, "		_ = r.Update(ctx, deploy)\n		return ctrl.Result{}, nil\n", ends},
+		{"does nothing", file, oneSend, "		return ctrl.Result{}, nil\n", ends},
+		{"another image", file, oneChange, strings.Replace(oneChange, "site.Spec.Image", "\"nginx\"", 1), "can't prove"},
+		{"comes back after an Update", file, oneSend, "		if err := r.Update(ctx, deploy); err != nil {\n			return ctrl.Result{}, err\n		}\n		return ctrl.Result{RequeueAfter: 1}, nil\n", ""},
+	})
+}

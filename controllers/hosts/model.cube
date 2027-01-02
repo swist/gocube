@@ -37,7 +37,8 @@ pure type Site struct {
 // Deploy is the part of a Deployment that matters here.
 pure type Deploy struct {
 	Owned bool   // whether the Website is its controller
-	Image string // "" if there isn't exactly one container
+	One   bool   // whether it has exactly one container
+	Image string // "" if it doesn't
 }
 
 proof isHost(s api.Website, name string) bool {
@@ -52,7 +53,7 @@ proof viewSite(s api.Website, child types.NamespacedName) Site {
 trusted proof controls(refs []metav1.OwnerReference, uid types.UID) bool
 
 proof viewDeploy(d appsv1.Deployment, owner types.UID) Deploy {
-	return Deploy{Owned: controls(d.OwnerReferences, owner), Image: imageOf(d)}
+	return Deploy{Owned: controls(d.OwnerReferences, owner), One: len(d.Spec.Template.Spec.Containers) == 1, Image: imageOf(d)}
 }
 
 pure func imageOf(d appsv1.Deployment) string {
@@ -78,10 +79,12 @@ pure func settled(c State) bool {
 		return true
 	}
 	if c.Site.Host {
-		return ours(c) && c.Deploy.Image == c.Site.Image
+		return c.There && right(c.Deploy, c.Site)
 	}
 	return !ours(c)
 }
+
+pure func right(d Deploy, site Site) bool { return d.Owned && d.One && d.Image == site.Image }
 
 pure func ours(c State) bool { return c.There && c.Deploy.Owned }
 
@@ -125,7 +128,8 @@ pure func changed(c State, w Write) State {
 pure func merged(now, from, d Deploy, moreOwners, moreContainers bool) Deploy {
 	return Deploy{
 		Owned: kube.Pick(moreOwners || from.Owned != d.Owned, d.Owned, now.Owned),
-		Image: kube.Pick(moreContainers || from.Image != d.Image, d.Image, now.Image),
+		One:   kube.Pick(moreContainers || from.One != d.One || from.Image != d.Image, d.One, now.One),
+		Image: kube.Pick(moreContainers || from.One != d.One || from.Image != d.Image, d.Image, now.Image),
 	}
 }
 
@@ -145,7 +149,7 @@ pure func steps(c State) int {
 	if settled(c) || !c.There || !c.Site.Host {
 		return one(!settled(c))
 	}
-	return one(!c.Deploy.Owned) + one(c.Deploy.Image != c.Site.Image)
+	return one(!c.Deploy.Owned) + one(!c.Deploy.One || c.Deploy.Image != c.Site.Image)
 }
 
 pure func one(yes bool) int { return kube.Pick(yes, 1, 0) }
@@ -214,6 +218,24 @@ proof isNow(d appsv1.Deployment, now State) bool {
 // will hear of that. In a good run, there is one.
 trusted proof listed(names Names, name string) bool
 
+// hostIn says that another name is that of a host too. viewAt is what a version of a Deployment looks like. A version never
+// changes, so an Update that the server took was made from what there was.
+trusted proof hostIn(names Names, name string) bool
+trusted proof viewAt(name, version string, owner types.UID) Deploy
+
+// stirred is the same run after a request about another child. heard: that starts another run.
+proof stirred(r kube.Run[State, Names], heard bool) kube.Run[State, Names] {
+	return kube.Run[State, Names]{
+		Now:    kube.World[State]{State: r.Now.State, Due: r.Now.Due || heard, Running: r.Now.Running, Helped: r.Now.Helped},
+		Before: r.Before, Key: r.Key, Calm: r.Calm, Good: r.Good,
+	}
+}
+
+// helpsOther: it puts the Deployment of another host right that was wrong before.
+proof helpsOther(r kube.Run[State, Names], name, namespace string, wasRight bool, d Deploy) bool {
+	return namespace == r.Key.Child.Namespace && hostIn(r.Key, name) && !wasRight && right(d, r.Now.State.Site)
+}
+
 trusted type client.Reader interface {
 	// If it isn't what there is now, then somebody has changed it since, and the controller will hear of
 	// that if the Website is or was the owner.
@@ -225,7 +247,9 @@ trusted type client.Reader interface {
 		ensures key != run.Key.Site || whenIs(obj, func(s *api.Website) bool { return err != nil || kube.Missed(run) || viewSite(*s, run.Key.Child) == run.Now.State.Site })
 		ensures key != run.Key.Site || whenIs(obj, func(s *api.Website) bool { return !apierrors.IsNotFound(err) || kube.Missed(run) || !run.Now.State.Site.Wanted })
 		ensures key != run.Key.Site || whenIs(obj, func(s *api.Website) bool { return !run.Good || err == nil || !run.Now.State.Site.Wanted })
+		ensures key != run.Key.Site || whenIs(obj, func(s *api.Website) bool { return !run.Good || err != nil || every(s.Spec.Hosts, func(i int, host string) bool { return hostIn(run.Key, s.Name + "-" + host) }) })
 		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return err != nil || isIt(*d, key) && d.ResourceVersion != "" })
+		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return err != nil || key.Namespace != run.Key.Child.Namespace || viewDeploy(*d, run.Now.State.Site.UID) == viewAt(key.Name, d.ResourceVersion, run.Now.State.Site.UID) })
 		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return !apierrors.IsNotFound(err) || d.Name == old(d.Name) && d.Namespace == old(d.Namespace) })
 		ensures key != run.Key.Child || whenIs(obj, func(d *appsv1.Deployment) bool { return err != nil || run.Now.Due || isNow(*d, run.Now.State) || !controls(d.OwnerReferences, run.Now.State.Site.UID) && !ours(run.Now.State) })
 		ensures key != run.Key.Child || whenIs(obj, func(d *appsv1.Deployment) bool { return !apierrors.IsNotFound(err) || run.Now.Due || !ours(run.Now.State) })
@@ -277,7 +301,8 @@ trusted type client.Writer interface {
 		requires whenIs(obj, func(d *appsv1.Deployment) bool {
 			return !isIt(*d, run.Key.Child) || kube.Expected(controller(), run, Create(viewDeploy(*d, run.Now.State.Site.UID), newVersion(run.Now.State)))
 		})
-		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return isIt(old(*d), run.Key.Child) || run == old(run) })
+		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return isIt(old(*d), run.Key.Child) || run == stirred(old(run), err == nil && old(d.Namespace) == run.Key.Child.Namespace && controls(old(d.OwnerReferences), run.Now.State.Site.UID)) })
+		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return isIt(old(*d), run.Key.Child) || !run.Good || !helpsOther(run, old(d.Name), old(d.Namespace), false, viewDeploy(old(*d), run.Now.State.Site.UID)) })
 		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return !isIt(old(*d), run.Key.Child) || kube.Reached(controller(), old(run), run) })
 		ensures whenIs(obj, func(d *appsv1.Deployment) bool {
 			return !isIt(old(*d), run.Key.Child) || kube.Did(controller(), run, Create(viewDeploy(old(*d), run.Before.State.Site.UID), newVersion(run.Before.State)), err)
@@ -290,7 +315,12 @@ trusted type client.Writer interface {
 		requires whenIs(obj, func(d *appsv1.Deployment) bool {
 			return !isIt(*d, run.Key.Child) || kube.Expected(controller(), run, Update(viewDeploy(*d, run.Now.State.Site.UID), d.ResourceVersion, newVersion(run.Now.State)))
 		})
-		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return isIt(old(*d), run.Key.Child) || run == old(run) })
+		ensures whenIs(obj, func(d *appsv1.Deployment) bool {
+			return isIt(old(*d), run.Key.Child) || run == stirred(old(run), err == nil && old(d.Namespace) == run.Key.Child.Namespace && controls(old(d.OwnerReferences), run.Now.State.Site.UID) && old(d.ResourceVersion) != "" && viewAt(old(d.Name), old(d.ResourceVersion), run.Now.State.Site.UID) != viewDeploy(old(*d), run.Now.State.Site.UID))
+		})
+		ensures whenIs(obj, func(d *appsv1.Deployment) bool {
+			return isIt(old(*d), run.Key.Child) || !run.Good || old(d.ResourceVersion) == "" || !helpsOther(run, old(d.Name), old(d.Namespace), right(viewAt(old(d.Name), old(d.ResourceVersion), run.Now.State.Site.UID), run.Now.State.Site), viewDeploy(old(*d), run.Now.State.Site.UID))
+		})
 		ensures whenIs(obj, func(d *appsv1.Deployment) bool { return !isIt(old(*d), run.Key.Child) || kube.Reached(controller(), old(run), run) })
 		ensures whenIs(obj, func(d *appsv1.Deployment) bool {
 			return !isIt(old(*d), run.Key.Child) || kube.Did(controller(), run, Update(viewDeploy(old(*d), run.Before.State.Site.UID), old(d.ResourceVersion), newVersion(run.Before.State)), err)
@@ -333,7 +363,7 @@ trusted func ctrl.SetControllerReference(owner, controlled metav1.Object, scheme
 	preserves owns(controlled)
 	ensures !run.Good || err == nil
 	ensures whenIs(controlled, func(d *appsv1.Deployment) bool {
-		return imageOf(*d) == old(imageOf(*d)) && d.Name == old(d.Name) && d.Namespace == old(d.Namespace) && d.ResourceVersion == old(d.ResourceVersion)
+		return (len(d.Spec.Template.Spec.Containers) == 1) == old(len(d.Spec.Template.Spec.Containers) == 1) && imageOf(*d) == old(imageOf(*d)) && d.Name == old(d.Name) && d.Namespace == old(d.Namespace) && d.ResourceVersion == old(d.ResourceVersion)
 	})
 	ensures err != nil || whenIs(owner, func(s *api.Website) bool {
 		return whenIs(controlled, func(d *appsv1.Deployment) bool { return controls(d.OwnerReferences, s.UID) })
