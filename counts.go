@@ -550,7 +550,7 @@ func (c Ctx) sameCounts(s *For, base []cell, forgot map[int]bool) {
 			continue
 		}
 		if i := c.find(m.Ptr); i >= 0 && !c.proves(prim("==", c.Held[i].Val, m.Val)) {
-			panic(dropped{s, m.ID, -1})
+			panic(dropped{loop: s, cell: m.ID, i: -1})
 		}
 	}
 }
@@ -696,7 +696,7 @@ func (top Ctx) didRun(s *For, c Ctx, ids []int, drop map[dropped]bool) Ctx {
 		top = top.hidden("a goroutine"+top.onLine(r.at)+" was started", vBool)
 		b := top.Env[top.level()-1]
 		top = top.ran(r.at, b)
-		if first != nil && !drop[dropped{s, -1, int(r.at)}] {
+		if first != nil && !drop[dropped{loop: s, cell: -1, i: int(r.at)}] {
 			top = top.assume(either(first, b), true)
 		}
 	}
@@ -709,7 +709,7 @@ func (c Ctx) stillRan(s *For, drop map[dropped]bool) {
 		if !r.many || r.at < s.At || r.at > s.Body.End || !r.matters() {
 			continue
 		}
-		if d := (dropped{s, -1, int(r.at)}); !drop[d] && (c.Ran[r.at] == nil || !c.proves(c.Ran[r.at])) {
+		if d := (dropped{loop: s, cell: -1, i: int(r.at)}); !drop[d] && (c.Ran[r.at] == nil || !c.proves(c.Ran[r.at])) {
 			panic(d)
 		}
 	}

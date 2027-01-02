@@ -230,7 +230,7 @@ func (i counter) says(c Ctx) (all []Value) {
 	return all
 }
 
-func (i counter) dropped(n int) dropped { return dropped{i.loop, i.id, -10 - n} }
+func (i counter) dropped(n int) dropped { return dropped{loop: i.loop, cell: i.id, i: -10 - n} }
 
 func (i counter) assume(c Ctx, drop map[dropped]bool) Ctx {
 	for n, v := range i.says(c) {
@@ -255,7 +255,7 @@ func (i counter) changed(c Ctx, drop map[dropped]bool) (all droppedAll) {
 // rows is about a slice of slices. If a loop only writes to elements of those, as in
 // grid[y][x] = 1, then each of them keeps its length. It's taken for that first, as steady does.
 func (c Ctx) rows(s *For, l Local, before Value, drop map[dropped]bool) Ctx {
-	if !hasRows(l.Type) || !keepsLength(s, l.Name) || drop[dropped{s, l.ID, rowsKeep}] {
+	if !hasRows(l.Type) || !keepsLength(s, l.Name) || drop[dropped{loop: s, cell: l.ID, i: rowsKeep}] {
 		return c
 	}
 	now := c.Env[c.level()-1]
@@ -277,7 +277,7 @@ func hasRows(ty Value) bool { return isSlice(ty) && isSlice(ty.(VPrim).Args[0]) 
 func (c Ctx) rowsChanged(s *For, ids []int, top Ctx, drop map[dropped]bool) (all droppedAll) {
 	for _, id := range ids {
 		l := top.Locals[top.current(id)]
-		d := dropped{s, id, rowsKeep}
+		d := dropped{loop: s, cell: id, i: rowsKeep}
 		if !hasRows(l.Type) || !keepsLength(s, l.Name) || drop[d] {
 			continue
 		}

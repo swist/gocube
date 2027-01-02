@@ -15,6 +15,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -297,6 +299,7 @@ trusted type client.Writer interface {
 		ensures whenIs(obj, func(s *api.Website) bool {
 			return !isIt(*s, run.Key.Site) || kube.Did(controller(), run, Update(old(has(s.Finalizers, finalizer)), old(s.ResourceVersion), newVersion(run.Before.State), isLast(run.Before.State)), err)
 		})
+		ensures whenIs(obj, func(s *api.Website) bool { return !isIt(*s, run.Key.Site) || !apierrors.IsNotFound(err) || !run.Before.State.Site.There })
 		requires whenIs(obj, func(r *rbacv1.ClusterRole) bool { return !isRole(r.Name, run) || expected(run, Change(siteOf(r.Labels) == run.Key.Site, r.ResourceVersion, newVersion(run.Now.State))) })
 		ensures whenIs(obj, func(r *rbacv1.ClusterRole) bool { return ownerOf(old(r.Name)) != old(run.Key.Site) || !run.Good || err == nil })
 		ensures whenIs(obj, func(r *rbacv1.ClusterRole) bool { return old(isRole(r.Name, run)) || run == old(run) })
@@ -404,6 +407,26 @@ trusted func controllerutil.CreateOrUpdate(ctx context.Context, c client.Client,
 	}
 	err := c.Update(ctx, obj)
 	return "updated", err
+}
+
+// ---- Retry
+
+trusted var retry.DefaultRetry wait.Backoff ensures retry.DefaultRetry.Steps > 0
+trusted var retry.DefaultBackoff wait.Backoff ensures retry.DefaultBackoff.Steps > 0
+
+// RetryOnConflict calls fn until there's no conflict, but not forever. In a good run, there is none. As long as there is one,
+// fn hasn't changed anything here. That's so if it sends one request.
+trusted func retry.RetryOnConflict(backoff wait.Backoff, fn func() error) error {
+	assert backoff.Steps > 0
+	was := run
+	for i := 1; i < backoff.Steps; i++
+		invariant 1 <= i && (i == 1 || !run.Good) && kube.GoneOn(controller(), was, run)
+	{
+		if err := fn(); !apierrors.IsConflict(err) {
+			return err
+		}
+	}
+	return fn()
 }
 
 // ---- What the manager listens to

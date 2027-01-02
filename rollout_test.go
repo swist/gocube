@@ -65,11 +65,16 @@ const (
 // TestRolloutPredicate has the same controller, but it only hears of a new spec. So it doesn't hear of its own status, and what
 // it reads of that can be old. Then it may look as if nothing was left to do.
 func TestRolloutPredicate(t *testing.T) {
-	editFiles(t, onlySpec(t, "rollout"), []edit{
+	only := onlySpec(t, "rollout")
+	only["controller.cube"] = strings.Replace(only["controller.cube"], "	ctrl \"sigs", "	\"k8s.io/client-go/util/retry\"\n	ctrl \"sigs", 1)
+	only["controller.cube"] += "\nvar _ = retry.DefaultRetry\n"
+	editFiles(t, only, []edit{
 		{"as it is", "controller.cube", statusBefore + statusPatch, statusBefore + statusPatch, "what is ensured here"},
 		{"Update if it's different", "controller.cube", statusPatch, statusUpdate, "what is ensured here"},
 		{"Update in every run", "controller.cube", statusBefore + statusPatch, statusSet + statusUpdate, ""},
 		{"a patch in every run", "controller.cube", statusSame, "", "what is ensured here"},
+		{"tries again", "controller.cube", statusBefore + statusPatch, "	return ctrl.Result{}, " + retriedStatus + "\n", ""},
+		{"tries again if it's different", "controller.cube", statusBefore + statusPatch, "	return ctrl.Result{}, " + retriedIfDifferent + "\n", "what is ensured here"},
 	})
 	// A GenerationChangedPredicate has funcs in it, so Go panics here. The model compares two options of a Patch, where one can't be.
 	files := onlySpec(t, "rollout")

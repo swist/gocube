@@ -3,6 +3,8 @@
 //line run.cube:1:1
 package kube
 
+                                                     
+
 // run.cube: what one call of Reconcile has to do with. The contracts of the client are about this.
 
 // Run is one run. No code can see it. K says what the run is about: often that's the name of an object.
@@ -26,6 +28,13 @@ package kube
                                                                                             
  
 
+// Meanwhile is GoneOn for any number of times in a row. If others change something and then change it back, then a model may
+// not allow that as one change. But if the controller hears of it, then there will be another run, and it doesn't matter.
+                                                                                            
+                                                                                                                                            
+                                                                                                                
+ 
+
 // Reached: a request has arrived. Others may have been faster.
                                                                                           
                                                                     
@@ -37,7 +46,8 @@ package kube
                                                                                                                                           
  
 
-// Did is what a request did. An error can also mean that only the answer got lost.
+// Did is what a request did. An error can also mean that only the answer got lost. But a conflict is an answer: the server
+// says that it did nothing.
                                                                                           
                                    
                                                   
@@ -45,7 +55,7 @@ package kube
                 
                                                           
   
-                                                                                                       
+                                                                                                                                     
  
 
                                                                                                                               

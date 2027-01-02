@@ -2210,7 +2210,10 @@ func (c Ctx) ownerLoop(s *For, after func(Ctx) Term) Term {
 type dropped struct {
 	loop    *For
 	cell, i int
+	at      token.Pos // where a round freezes the cell, if i is frozenInside
 }
+
+const frozenInside = -5 // a round puts it in an interface
 
 // joined says that a round leaves goroutines running. It's thrown to start again, with
 // those there from the beginning: they may be from earlier rounds.
@@ -2309,6 +2312,14 @@ func (c Ctx) mayBeChecked(f *Sel) bool {
 }
 
 func (c Ctx) rounds(s *For, drop map[dropped]bool, after func(Ctx) Term) Term {
+	// What a round puts in an interface stays there. So it's as if that happened before the loop.
+	for _, m := range c.Held {
+		for d := range drop {
+			if d.loop == s && d.cell == m.ID && d.i == frozenInside {
+				c = c.freeze(d.at, m.Ptr, m.Type, "an interface")
+			}
+		}
+	}
 	top := c
 	ids := c.changes(s)
 	c.sameChannel(s, ids)
@@ -2341,7 +2352,7 @@ func (c Ctx) rounds(s *For, drop map[dropped]bool, after func(Ctx) Term) Term {
 				continue // reported below
 			}
 			c = c.close(i, at, what, "the loop", func(n int) {
-				if d := (dropped{s, k.ID, n}); !drop[d] {
+				if d := (dropped{loop: s, cell: k.ID, i: n}); !drop[d] {
 					panic(d)
 				}
 			})
@@ -2358,7 +2369,7 @@ func (c Ctx) rounds(s *For, drop map[dropped]bool, after func(Ctx) Term) Term {
 	base := append([]cell(nil), top.Held...)
 	forgot := map[int]bool{} // the counts that a round may change
 	for i, m := range top.Held {
-		if m.counts() && (drop[dropped{s, m.ID, -1}] || c.uses(s, m)) {
+		if m.counts() && (drop[dropped{loop: s, cell: m.ID, i: -1}] || c.uses(s, m)) {
 			forgot[m.ID] = true
 			top = top.recount(i, " in the loop")
 		}
@@ -2376,7 +2387,7 @@ func (c Ctx) rounds(s *For, drop map[dropped]bool, after func(Ctx) Term) Term {
 			}
 		}
 		for _, m := range tops {
-			top = top.open(top.Held[top.find(m.Ptr)], "", func(i int) bool { return drop[dropped{s, m.ID, i}] })
+			top = top.open(top.Held[top.find(m.Ptr)], "", func(i int) bool { return drop[dropped{loop: s, cell: m.ID, i: i}] })
 		}
 	}
 	check := func(c Ctx, e Expr, want Value) Value {
@@ -2428,6 +2439,9 @@ func (c Ctx) rounds(s *For, drop map[dropped]bool, after func(Ctx) Term) Term {
 				continue // it was called, and the next round can do that again
 			}
 			if i := c3.find(m.Ptr); i < 0 || c3.Held[i].Read != m.Read {
+				if i >= 0 && c3.Held[i].Frozen && !m.Read {
+					panic(dropped{s, m.ID, frozenInside, c3.Held[i].FrozenAt})
+				}
 				if isOpen(m.Type) {
 					c3.noRight(s.At, m.Ptr, "that "+c3.show(m.Ptr)+" is still open in the next round of this loop")
 				}

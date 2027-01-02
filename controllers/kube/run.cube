@@ -1,5 +1,7 @@
 package kube
 
+import apierrors "k8s.io/apimachinery/pkg/api/errors"
+
 // run.cube: what one call of Reconcile has to do with. The contracts of the client are about this.
 
 // Run is one run. No code can see it. K says what the run is about: often that's the name of an object.
@@ -23,6 +25,13 @@ proof GoneOn[S comparable, W any, K comparable](m Model[S, W], was, now Run[S, K
 	return SameRun(was, now) && mayBe(m, now.Calm, was.Now, now.Now) && (!now.Good || now.Calm)
 }
 
+// Meanwhile is GoneOn for any number of times in a row. If others change something and then change it back, then a model may
+// not allow that as one change. But if the controller hears of it, then there will be another run, and it doesn't matter.
+proof Meanwhile[S comparable, W any, K comparable](m Model[S, W], was, now Run[S, K]) bool {
+	return SameRun(was, now) && now.Now.Helped == was.Now.Helped && (!now.Calm || was.Now.State == now.Now.State) && (!now.Good || now.Calm) &&
+		(now.Now.Due || !was.Now.Due && m.May(was.Now.State, now.Now.State) && !m.Heard(was.Now.State, now.Now.State))
+}
+
 // Reached: a request has arrived. Others may have been faster.
 proof Reached[S comparable, W any, K comparable](m Model[S, W], was, now Run[S, K]) bool {
 	return SameRun(was, now) && mayBe(m, now.Calm, was.Now, now.Before)
@@ -34,7 +43,8 @@ proof Elsewhere[S comparable, K comparable](was, now Run[S, K], heard bool) bool
 	return SameRun(was, now) && now.Now.State == was.Now.State && now.Now.Helped == was.Now.Helped && (now.Now.Due || !was.Now.Due && !heard)
 }
 
-// Did is what a request did. An error can also mean that only the answer got lost.
+// Did is what a request did. An error can also mean that only the answer got lost. But a conflict is an answer: the server
+// says that it did nothing.
 proof Did[S comparable, W any, K any](m Model[S, W], now Run[S, K], w W, err error) bool {
 	if !m.Takes(now.Before.State, w) {
 		return err != nil && became(now.Now, now.Before)
@@ -42,7 +52,7 @@ proof Did[S comparable, W any, K any](m Model[S, W], now Run[S, K], w W, err err
 	if err == nil {
 		return became(now.Now, After(m, now.Before, Arrives(w)))
 	}
-	return !now.Good && (became(now.Now, now.Before) || became(now.Now, After(m, now.Before, Arrives(w))))
+	return !now.Good && (became(now.Now, now.Before) || !apierrors.IsConflict(err) && became(now.Now, After(m, now.Before, Arrives(w))))
 }
 
 proof became[S comparable](now, c World[S]) bool { return now.State == c.State && now.Due == c.Due && now.Helped == c.Helped }

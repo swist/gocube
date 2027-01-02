@@ -361,6 +361,22 @@ func TestGenericMethods(t *testing.T) {
 	}
 }
 
+// TestFreezesInLoop: each round puts the same pointer in an interface. Nobody may write to it from then on.
+func TestFreezesInLoop(t *testing.T) {
+	head := "package p\nimport \"fmt\"\n"
+	for src, want := range map[string]string{
+		`checked func F() int { n := 3; p := &n; for i := 0; i < 3; i++ { var v any = p; fmt.Println(v) }; assert *p == 3; return *p }`: "",
+		`checked func F() { n := 3; p := &n; for i := 0; i < 3; i++ { *p = i; var v any = p; fmt.Println(v) } }`:                        "can't write to n any more: it was put in an interface on line 3",
+		`checked func F() { n := 3; p := &n; for i := 0; i < 3; i++ { var v any = p; fmt.Println(v) }; *p = 4 }`:                        "can't write to n any more: it was put in an interface on line 3",
+		`checked func F(p *int) preserves owns(p) { for i := 0; i < 3; i++ { var v any = p; fmt.Println(v) } }`:                         "can't prove what is ensured here: owns(p)",
+	} {
+		err := goCheck(head + src)
+		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Errorf("%s\n%v", src, err)
+		}
+	}
+}
+
 // TestComparesInterfaces: Go panics if it compares two url.Values in interfaces. They have no String, so they're never in a
 // fmt.Stringer. But they can be in something else that is.
 func TestComparesInterfaces(t *testing.T) {

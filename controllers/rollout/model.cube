@@ -15,6 +15,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -274,6 +276,7 @@ trusted type client.SubResourceWriter interface {
 		ensures whenIs(obj, func(s *api.Website) bool { return isSite(old(*s), run.Key) || run == old(run) })
 		ensures whenIs(obj, func(s *api.Website) bool { return !isSite(old(*s), run.Key) || kube.Reached(controller(), old(run), run) })
 		ensures whenIs(obj, func(s *api.Website) bool { return !isSite(old(*s), run.Key) || kube.Did(controller(), run, Status(readyIn(patch), old(s.Status.ReadyReplicas), changesRest(run.Before.State), newVersion(run.Before.State)), err) })
+		ensures whenIs(obj, func(s *api.Website) bool { return !isSite(old(*s), run.Key) || !apierrors.IsNotFound(err) || !run.Before.State.Site.Wanted })
 		ensures whenIs(obj, func(s *api.Website) bool { return s.Name == old(s.Name) && s.Namespace == old(s.Namespace) && (!isSite(*s, run.Key) || err != nil || viewSite(*s) == run.Now.State.Site) })
 	// An Update has the version that the object was read at, so the server refuses it if that's an old one.
 	Update(ctx context.Context, obj client.Object, opts ...client.SubResourceUpdateOption) error
@@ -284,6 +287,7 @@ trusted type client.SubResourceWriter interface {
 		ensures whenIs(obj, func(s *api.Website) bool { return isSite(old(*s), run.Key) || run == old(run) })
 		ensures whenIs(obj, func(s *api.Website) bool { return !isSite(old(*s), run.Key) || kube.Reached(controller(), old(run), run) })
 		ensures whenIs(obj, func(s *api.Website) bool { return !isSite(old(*s), run.Key) || kube.Did(controller(), run, Put(old(s.Status.ReadyReplicas), old(s.ResourceVersion), changesRest(run.Before.State), newVersion(run.Before.State)), err) })
+		ensures whenIs(obj, func(s *api.Website) bool { return !isSite(old(*s), run.Key) || !apierrors.IsNotFound(err) || !run.Before.State.Site.Wanted })
 		ensures whenIs(obj, func(s *api.Website) bool { return s.Name == old(s.Name) && s.Namespace == old(s.Namespace) && (!isSite(*s, run.Key) || err != nil || viewSite(*s) == run.Now.State.Site) })
 	Create(ctx context.Context, obj client.Object, subResource client.Object, opts ...client.SubResourceCreateOption) error
 		requires false
@@ -308,6 +312,26 @@ trusted func ctrl.SetControllerReference(owner, controlled metav1.Object, scheme
 // After any other error, the controller tries again.
 trusted func reconcile.TerminalError(wrapped error) error
 	requires false
+
+// ---- Retry
+
+trusted var retry.DefaultRetry wait.Backoff ensures retry.DefaultRetry.Steps > 0
+trusted var retry.DefaultBackoff wait.Backoff ensures retry.DefaultBackoff.Steps > 0
+
+// RetryOnConflict calls fn until there's no conflict, but not forever. In a good run, there is none. As long as there is one,
+// fn hasn't changed anything here. That's so if it sends one request.
+trusted func retry.RetryOnConflict(backoff wait.Backoff, fn func() error) error {
+	assert backoff.Steps > 0
+	was := run
+	for i := 1; i < backoff.Steps; i++
+		invariant 1 <= i && (i == 1 || !run.Good) && kube.Meanwhile(controller(), was, run)
+	{
+		if err := fn(); !apierrors.IsConflict(err) {
+			return err
+		}
+	}
+	return fn()
+}
 
 // ---- What the manager listens to
 

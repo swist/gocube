@@ -130,6 +130,7 @@ The first is induction over time: `safe` holds at the start, and no event breaks
 - **Your own way to change a label or an annotation in every run**, also if it's the same each time. Check first whether it's different.
 - **Predicates** other than `GenerationChangedPredicate`. That one is fine in `website` and `hosts`. For the others, set `onlyGeneration` in the model.
 - **Deleting a child to make a new one, if an update would do.** For fields that can't be changed it's fine, with `kube.StepsToNew` and the UID in the `Delete`. See [lesson 42](../LESSON-42.md).
+- **Two requests in one `retry.RetryOnConflict`.** Give each its own, read the object again in it, and don't ignore its error. [Lesson 44](../LESSON-44.md) has the details.
 - **Requests that the model has nothing about.** Often another controller here has them.
 
 Two that look correct and aren't:
