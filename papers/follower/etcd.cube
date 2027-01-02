@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Cut down from log.go in github.com/etcd-io/raft at b34225cd4067.
+
+package follower
+
+// Log is raftLog in etcd-io/raft, in memory.
+pure type Log struct {
+	entries   []Entry
+	committed int
+}
+
+// maybeAppend is log.go in etcd-io/raft. leader and upTo are only for the proof.
+checked func (l *Log) maybeAppend(m Append, leader []Entry, upTo int) (last int, ok bool)
+	preserves owns(l)
+	requires sentBy(m, leader) && agrees(l.entries, leader, upTo) && safe(l.entries, leader, l.committed) && l.committed <= upTo
+	ensures safe(l.entries, leader, l.committed)
+	ensures agrees(l.entries, leader, upTo) && l.committed <= upTo || ok && agrees(l.entries, leader, last) && l.committed <= last
+{
+	if m.Prev > len(l.entries) || m.Prev > 0 && l.entries[m.Prev-1].Term != m.PrevTerm {
+		return 0, false
+	}
+	last = m.Prev + len(m.Entries)
+	for i, e := range m.Entries
+		invariant l.committed == old(l.committed)
+		invariant l.entries == old(l.entries)
+		invariant m.Prev + i <= upTo
+	{
+		at := m.Prev + i
+		if at >= len(l.entries) || l.entries[at].Term != e.Term {
+			if at < l.committed {
+				panic("conflict with a committed entry")
+			}
+			l.entries = replaceFrom(l.entries, at, m.Entries[i:])
+			break
+		}
+	}
+	if c := least(m.Commit, last); c > l.committed {
+		l.committed = c
+	}
+	return last, true
+}

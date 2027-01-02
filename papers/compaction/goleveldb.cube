@@ -1,0 +1,41 @@
+// Copyright (c) 2012, Suryandaru Triandana. BSD license, see github.com/syndtr/goleveldb.
+//
+// Cut down from db_compaction.go there at 126854af5e6d.
+
+package compaction
+
+// run is tableCompactionBuilder.run in goleveldb, without the cuts between tables. The reader in in and out
+// can have any key, and any snapshot that's still open.
+checked func run(in *Input, out *Output, below Levels, minSeq int)
+	preserves owns(in) && owns(out)
+	requires in.key == out.key && in.snap == out.snap && minSeq <= in.snap
+	requires !in.any && !in.seen.Any && out.seen == in.seen
+	ensures answer(out.seen, below.older(in.key)) == answer(in.seen, below.older(in.key))
+	ensures in.key == old(in.key)
+{
+	hasLast := false
+	lastKey, lastSeq := 0, 0
+	newest := true // no record of this key before, so lastSeq is keyMaxSeq
+	for
+		invariant in.key == old(in.key) && in.snap == old(in.snap) && out.key == in.key && out.snap == in.snap
+		invariant hasLast == in.any && (!hasLast || lastKey == in.last.Key && !newest && lastSeq == in.last.Seq)
+		invariant out.seen == in.seen || !out.seen.Any && in.seen.It.Delete && below.older(in.key) == 0 && hasLast && (in.key < lastKey || in.key == lastKey && lastSeq <= minSeq)
+		invariant !in.seen.Any || in.seen.It.Key == in.key && hasLast && in.key <= lastKey
+		invariant !hasLast || in.key != lastKey || lastSeq > in.snap || in.seen.Any
+		decreases in.left
+	{
+		r, ok := in.Next()
+		if !ok {
+			break
+		}
+		if !hasLast || lastKey != r.Key {
+			hasLast, lastKey, newest = true, r.Key, true
+		}
+		if !newest && lastSeq <= minSeq || r.Delete && r.Seq <= minSeq && below.baseLevelForKey(lastKey) {
+			lastSeq, newest = r.Seq, false
+			continue
+		}
+		lastSeq, newest = r.Seq, false
+		out.append(r)
+	}
+}

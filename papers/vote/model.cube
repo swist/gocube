@@ -1,0 +1,55 @@
+// Package vote is how a server in Raft remembers its vote, as the paper says it and as two Go libraries do it.
+package vote
+
+// Disk is what is left after a crash.
+pure type Disk struct {
+	Term     int // the newest term that this server has seen
+	VoteTerm int // the last term it voted in
+	VoteFor  int // for whom, or 0
+}
+
+// votedFor is the one variable that the paper has for this (Figure 2): the candidate that got the vote in
+// the current term, or 0.
+pure func votedFor(d Disk) int {
+	if d.VoteTerm == d.Term {
+		return d.VoteFor
+	}
+	return 0
+}
+
+// votes is a step of the paper. In one term, a server votes at most once, and only for the candidate that
+// asks, whose log has to be up to date. Doing nothing is fine too.
+pure func votes(before, after Disk, candidate int, upToDate bool) bool {
+	return after.Term == before.Term &&
+		(votedFor(after) == votedFor(before) || votedFor(before) == 0 && votedFor(after) == candidate && upToDate)
+}
+
+// Stable is the disk. The program can crash after every single write, so what is there then has to be a step
+// of the paper already. That's what the writes require. asking and upToDate are only for the proof.
+pure type Stable struct {
+	disk     Disk
+	asking   int
+	upToDate bool
+}
+
+pure func withVoteTerm(d Disk, term int) Disk { return Disk{Term: d.Term, VoteTerm: term, VoteFor: d.VoteFor} }
+pure func withVoteFor(d Disk, candidate int) Disk { return Disk{Term: d.Term, VoteTerm: d.VoteTerm, VoteFor: candidate} }
+
+trusted func (s *Stable) SetVoteTerm(term int) (err error)
+	preserves owns(s)
+	requires votes(s.disk, withVoteTerm(s.disk, term), s.asking, s.upToDate)
+	ensures s.asking == old(s.asking) && s.upToDate == old(s.upToDate)
+	ensures err != nil && s.disk == old(s.disk) || s.disk == withVoteTerm(old(s.disk), term)
+
+trusted func (s *Stable) SetVoteFor(candidate int) (err error)
+	preserves owns(s)
+	requires votes(s.disk, withVoteFor(s.disk, candidate), s.asking, s.upToDate)
+	ensures s.asking == old(s.asking) && s.upToDate == old(s.upToDate)
+	ensures err != nil && s.disk == old(s.disk) || s.disk == withVoteFor(old(s.disk), candidate)
+
+// SetHardState writes everything at once.
+trusted func (s *Stable) SetHardState(to Disk) (err error)
+	preserves owns(s)
+	requires votes(s.disk, to, s.asking, s.upToDate)
+	ensures s.asking == old(s.asking) && s.upToDate == old(s.upToDate)
+	ensures err != nil && s.disk == old(s.disk) || s.disk == to

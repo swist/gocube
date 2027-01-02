@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright IBM Corp. 2013, 2025
+//
+// Cut down from raft.go in github.com/hashicorp/raft at dd4346dbb127, with one change that the comment names.
+
+package follower
+
+// Raft is the part of hashicorp/raft that a follower needs here, in memory and without snapshots.
+pure type Raft struct {
+	logs        []Entry
+	commitIndex int
+}
+
+// appendEntries is raft.go in hashicorp/raft, from "Verify the last log entry" on. leader and upTo are only
+// for the proof.
+checked func (r *Raft) appendEntries(a Append, leader []Entry, upTo int) (success bool)
+	preserves owns(r)
+	requires sentBy(a, leader) && agrees(r.logs, leader, upTo) && safe(r.logs, leader, r.commitIndex) && r.commitIndex <= upTo
+	ensures safe(r.logs, leader, r.commitIndex)
+{
+	if a.Prev > 0 {
+		if a.Prev > len(r.logs) {
+			return false // failed to get previous log
+		}
+		if a.PrevTerm != r.logs[a.Prev-1].Term {
+			return false // previous log term mis-match
+		}
+	}
+
+	if len(a.Entries) > 0 {
+		lastLogIdx := len(r.logs)
+		for i, entry := range a.Entries
+			invariant r.commitIndex == old(r.commitIndex)
+			invariant r.logs == old(r.logs) && lastLogIdx == len(r.logs)
+			invariant a.Prev + i <= upTo
+		{
+			index := a.Prev + i + 1
+			if index > lastLogIdx || entry.Term != r.logs[index-1].Term {
+				r.logs = replaceFrom(r.logs, index-1, a.Entries[i:])
+				break
+			}
+		}
+	}
+
+	if a.Commit > 0 && a.Commit > r.commitIndex {
+		// The library has len(r.logs) here, its own last entry. That's issue 733 there.
+		r.commitIndex = least(a.Commit, a.Prev+len(a.Entries))
+	}
+	return true
+}

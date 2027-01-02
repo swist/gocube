@@ -1,0 +1,58 @@
+// Package follower is what a follower in Raft does with AppendEntries, as the paper says it and as two
+// Go libraries do it.
+package follower
+
+// Entry is one entry of a log. Entry number i is at log[i-1], because Raft counts from 1.
+pure type Entry struct {
+	Term, Command int
+}
+
+// Append is an AppendEntries request.
+pure type Append struct {
+	Prev, PrevTerm int // the entry right before the new ones
+	Entries        []Entry
+	Commit         int // how far the leader has committed
+}
+
+pure func least(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+// agrees is the Log Matching property of the paper (Figure 3): the follower's log is the same as the
+// leader's up to some place, and from there on no entry has the same term in both.
+proof agrees(log, leader []Entry, upTo int) bool {
+	return 0 <= upTo && upTo <= len(log) && upTo <= len(leader) &&
+		every(log, func(i int, e Entry) bool { return i >= upTo || e == leader[i] }) &&
+		every(log, func(i int, e Entry) bool { return i < upTo || i >= len(leader) || e.Term != leader[i].Term })
+}
+
+// sentBy is what any leader sends: a piece of its own log.
+proof sentBy(m Append, leader []Entry) bool {
+	return 0 <= m.Prev && m.Prev <= len(leader) && len(m.Entries) <= len(leader)-m.Prev &&
+		0 <= m.Commit && m.Commit <= len(leader) &&
+		(m.Prev == 0 || m.PrevTerm == leader[m.Prev-1].Term) &&
+		every(m.Entries, func(i int, e Entry) bool { return e == leader[m.Prev+i] })
+}
+
+// safe is what it's all for (State Machine Safety): everything that the follower has committed, and so
+// applies, is what the leader has there.
+proof safe(log, leader []Entry, commit int) bool {
+	return 0 <= commit && commit <= len(log) && commit <= len(leader) &&
+		every(log, func(i int, e Entry) bool { return i >= commit || e == leader[i] })
+}
+
+// replaceFrom drops what is in log from place at on, and puts more there.
+pure func replaceFrom(log []Entry, at int, more []Entry) []Entry
+	requires 0 <= at && at <= len(log)
+	ensures len(result) == at + len(more)
+	ensures every(result, func(i int, e Entry) bool { return i >= at || e == log[i] })
+	ensures every(result, func(i int, e Entry) bool { return i < at || e == more[i-at] })
+{
+	kept := make([]Entry, 0)
+	kept = append(kept, log[:at]...)
+	kept = append(kept, more...)
+	return kept
+}

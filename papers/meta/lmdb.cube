@@ -1,0 +1,45 @@
+package meta
+
+import "errors"
+
+pure var errFull = errors.New("no transaction numbers left")
+pure var errFatal = errors.New("this environment can't be used any more")
+
+// last is db.meta() in bbolt: the newest valid meta page, in the page cache.
+pure func last(f File) int { return newest(f.cached0, f.cached1) }
+
+// Env is LMDB. After a meta page couldn't be written, it sets MDB_FATAL_ERROR, and every later transaction fails.
+pure type Env struct {
+	file  File
+	fatal bool
+}
+
+// inStep is what has to hold between two transactions: the program and the disk agree on which one was last.
+proof inStep(db Env) bool {
+	return db.fatal || survives(db.file) && 1 <= last(db.file) && last(db.file) < 1<<30 &&
+		newest(db.file.disk0, db.file.disk1) == last(db.file) &&
+		(last(db.file)%2 == 0 && db.file.cached0 == last(db.file) && db.file.cached0 == db.file.disk0 || last(db.file)%2 != 0 && db.file.cached1 == last(db.file) && db.file.cached1 == db.file.disk1) &&
+		slot(db.file, last(db.file)+1) < last(db.file)
+}
+
+// commit is mdb_txn_commit and mdb_env_write_meta in LMDB.
+checked func (db *Env) commit() error
+	preserves owns(db)
+	preserves inStep(*db)
+{
+	if db.fatal {
+		return errFatal
+	}
+	tx := last(db.file) + 1
+	if tx >= 1<<30 {
+		return errFull
+	}
+	if err := db.file.writePages(tx); err != nil {
+		return err
+	}
+	if err := db.file.writeMeta(tx); err != nil {
+		db.fatal = true
+		return err
+	}
+	return nil
+}

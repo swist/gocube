@@ -1,0 +1,70 @@
+// Package compaction is what a compaction in an LSM tree may leave out, and what goleveldb leaves out.
+package compaction
+
+// Record is one version of a key. A newer one has a larger Seq. Delete means that the key is gone.
+pure type Record struct {
+	Key, Seq, Value int
+	Delete          bool
+}
+
+// Found is what somebody knows who looks for one key and reads records one by one, newest first.
+pure type Found struct {
+	Any bool
+	It  Record
+}
+
+// look is one record further. Snap is the snapshot that the reader has, so newer records don't count.
+pure func look(f Found, r Record, key, snap int) Found {
+	if f.Any || r.Key != key || r.Seq > snap {
+		return f
+	}
+	return Found{Any: true, It: r}
+}
+
+// answer is what the reader gets in the end. older is what the levels below say, if nothing was found here.
+// 0 is for no value.
+pure func answer(f Found, older int) int {
+	if !f.Any {
+		return older
+	}
+	if f.It.Delete {
+		return 0
+	}
+	return f.It.Value
+}
+
+// Input are the merged tables that go in. seen is what the reader has found in the records so far, and last
+// is the newest of these.
+pure type Input struct {
+	key, snap int
+	seen      Found
+	any       bool
+	last      Record
+	left      int // how many records are still to come
+} requires 0 <= left
+
+// Next gives the records sorted by key, and newest first for each key.
+trusted func (in *Input) Next() (r Record, ok bool)
+	preserves owns(in)
+	ensures in.key == old(in.key) && in.snap == old(in.snap)
+	ensures ok || in.seen == old(in.seen)
+	ensures !ok || in.left < old(in.left)
+	ensures !ok || in.any && in.last == r && in.seen == look(old(in.seen), r, in.key, in.snap)
+	ensures !ok || !old(in.any) || old(in.last).Key < r.Key || old(in.last).Key == r.Key && r.Seq < old(in.last).Seq
+
+// Output are the tables that come out, for the same reader.
+pure type Output struct {
+	key, snap int
+	seen      Found
+}
+
+trusted func (out *Output) append(r Record)
+	preserves owns(out)
+	ensures out.key == old(out.key) && out.snap == old(out.snap)
+	ensures out.seen == look(old(out.seen), r, out.key, out.snap)
+
+// Levels are the levels below the ones that are compacted. older is what they have for a key, or 0.
+trusted type Levels
+trusted pure func (l Levels) older(key int) int
+trusted func (l Levels) baseLevelForKey(key int) bool
+	ensures !result || l.older(key) == 0

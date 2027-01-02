@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright IBM Corp. 2013, 2025
+//
+// Cut down from raft.go in github.com/hashicorp/raft at dd4346dbb127, with one change that the comment names.
+
+package vote
+
+// persistVote writes the candidate first. The library writes the term first, and that's issue 746 there.
+checked func persistVote(s *Stable, term, candidate int) error
+	preserves owns(s)
+	requires s.disk.Term == term && s.asking == candidate && s.upToDate && s.disk.VoteTerm != term && candidate != 0
+	ensures s.asking == old(s.asking) && s.upToDate == old(s.upToDate)
+	ensures err != nil || votedFor(s.disk) == candidate
+{
+	if err := s.SetVoteFor(candidate); err != nil {
+		return err
+	}
+	if err := s.SetVoteTerm(term); err != nil {
+		return err
+	}
+	return nil
+}
+
+// requestVote is raft.go in hashicorp/raft, from "Check if we have voted yet" on.
+checked func requestVote(s *Stable, req Request, lastIdx, lastTerm int) (granted bool)
+	preserves owns(s)
+	requires s.disk.Term == req.Term && s.asking == req.From && s.upToDate == isUpToDate(req, lastIdx, lastTerm)
+	requires s.disk.VoteTerm != s.disk.Term || s.disk.VoteFor != 0
+	ensures !granted || votedFor(s.disk) == req.From
+{
+	if s.disk.VoteTerm == req.Term {
+		return s.disk.VoteFor == req.From
+	}
+	if lastTerm > req.LastTerm {
+		return false
+	}
+	if lastTerm == req.LastTerm && lastIdx > req.LastIndex {
+		return false
+	}
+	if err := persistVote(s, req.Term, req.From); err != nil {
+		return false
+	}
+	return true
+}
