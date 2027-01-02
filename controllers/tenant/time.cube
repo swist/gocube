@@ -16,8 +16,8 @@ proof GoesOn(c Cluster, e Event, guard guards(c, e) == true, wakes wakes(c, e) =
 		return ByLogic(goingOn(after(c, Nothing())), guard, wakes, on)
 	case Arrives(w):
 		switch w {
-		case Update(held, seen, version, last):
-			return ByLogic(goingOn(after(c, Arrives(Update(held, seen, version, last)))), guard, wakes, on)
+		case Update(held, seen, rest, version, last):
+			return ByLogic(goingOn(after(c, Arrives(Update(held, seen, rest, version, last)))), guard, wakes, on)
 		case Create():
 			return ByLogic(goingOn(after(c, Arrives(Create()))), guard, wakes, on)
 		case Delete():
@@ -42,8 +42,8 @@ proof StaysSafe(c Cluster, e Event, guard guards(c, e) == true, now safe(c) == t
 		return ByLogic(safe(after(c, Nothing())), guard, now)
 	case Arrives(w):
 		switch w {
-		case Update(held, seen, version, last):
-			return ByLogic(safe(after(c, Arrives(Update(held, seen, version, last)))), guard, now)
+		case Update(held, seen, rest, version, last):
+			return ByLogic(safe(after(c, Arrives(Update(held, seen, rest, version, last)))), guard, now)
 		case Create():
 			return ByLogic(safe(after(c, Arrives(Create()))), guard, now)
 		case Delete():
@@ -65,8 +65,8 @@ proof StaysSafe(c Cluster, e Event, guard guards(c, e) == true, now safe(c) == t
 // StillAllowed: the contracts ask before a request is sent, and others may be faster. That changes nothing.
 proof StillAllowed(c, to Cluster, w Write, may may(c, to) == true, allowed guards(c, Arrives(w)) == true) guards(others(c, to), Arrives(w)) == true {
 	switch w {
-	case Update(held, seen, version, last):
-		return ByLogic(guards(others(c, to), Arrives(Update(held, seen, version, last))), may, allowed)
+	case Update(held, seen, rest, version, last):
+		return ByLogic(guards(others(c, to), Arrives(Update(held, seen, rest, version, last))), may, allowed)
 	case Create():
 		return ByLogic(guards(others(c, to), Arrives(Create())), may, allowed)
 	case Delete():
@@ -99,8 +99,8 @@ proof CountsOn(c Cluster, e Event, guard guards(c, e) == true, does kept(c, e) =
 		return ByLogic(kube.Onward(steps(c), acts(c, Nothing()), steps(after(c, Nothing())), same(c, after(c, Nothing()))), guard, does, on)
 	case Arrives(w):
 		switch w {
-		case Update(held, seen, version, last):
-			return ByLogic(kube.Onward(steps(c), acts(c, Arrives(Update(held, seen, version, last))), steps(after(c, Arrives(Update(held, seen, version, last)))), same(c, after(c, Arrives(Update(held, seen, version, last))))), guard, does, on)
+		case Update(held, seen, rest, version, last):
+			return ByLogic(kube.Onward(steps(c), acts(c, Arrives(Update(held, seen, rest, version, last))), steps(after(c, Arrives(Update(held, seen, rest, version, last)))), same(c, after(c, Arrives(Update(held, seen, rest, version, last))))), guard, does, on)
 		case Create():
 			return ByLogic(kube.Onward(steps(c), acts(c, Arrives(Create())), steps(after(c, Arrives(Create()))), same(c, after(c, Arrives(Create())))), guard, does, on)
 		case Delete():

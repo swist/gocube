@@ -104,6 +104,7 @@ They assume that you know Go and have seen a little Lean. Many end with an exerc
 42. [Delete it, and make a new one](LESSON-42.md)
 43. [What the controller doesn't hear](LESSON-43.md), and functions on a quotient
 44. [Try again after a conflict](LESSON-44.md), and why an invariant is a preorder
+45. [Remember what you've read](LESSON-45.md), and history variables
 
 To prove something about your own Kubernetes controller, start with [this page](controllers/PROVING.md).
 

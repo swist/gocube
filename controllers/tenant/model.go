@@ -15,8 +15,10 @@ import (
 	                                         
 	"github.com/swist/gocube/controllers/kube"
 	corev1 "k8s.io/api/core/v1"
-	                                              
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -64,8 +66,8 @@ import (
 // safe says that no Namespace is left behind: if there's one, then the finalizer is on.
      func safe(c Cluster) bool { return c.Tenant.Held || !c.Space.There }
 
-type Write struct { tag int; c0 *struct{ f0 bool; f1 string; f2 string; f3 bool } }; func Update(x0 bool, x1 string, x2 string, x3 bool) Write { return Write{tag: 0, c0: &struct{ f0 bool; f1 string; f2 string; f3 bool }{x0, x1, x2, x3}} }; func Create() Write { return Write{tag: 1} }; func Delete() Write { return Write{tag: 2} }            
-                                                                                                       
+type Write struct { tag int; c0 *struct{ f0 bool; f1 string; f2 bool; f3 string; f4 bool } }; func Update(x0 bool, x1 string, x2 bool, x3 string, x4 bool) Write { return Write{tag: 0, c0: &struct{ f0 bool; f1 string; f2 bool; f3 string; f4 bool }{x0, x1, x2, x3, x4}} }; func Create() Write { return Write{tag: 1} }; func Delete() Write { return Write{tag: 2} }            
+                                                                                                                                                                 
                                                                    
                                                                                                      
  
@@ -73,7 +75,7 @@ type Write struct { tag int; c0 *struct{ f0 bool; f1 string; f2 string; f3 bool 
 // takes says whether the server does what a request asks for.
      func takes(c Cluster, w Write) bool {
 	switch cube := w ; cube.tag {
-	case 0                                 : held := cube.c0.f0; _ = held; seen := cube.c0.f1; _ = seen; version := cube.c0.f2; _ = version; last := cube.c0.f3; _ = last;
+	case 0                                       : held := cube.c0.f0; _ = held; seen := cube.c0.f1; _ = seen; rest := cube.c0.f2; _ = rest; version := cube.c0.f3; _ = version; last := cube.c0.f4; _ = last;
 		return c.Tenant.There && (seen == "" || seen == c.Tenant.Version) && (c.Tenant.Held || !held || !c.Tenant.Deleting)
 	case 1        :
 		return !c.Space.There
@@ -101,14 +103,17 @@ const onlyGeneration = false
 // heard says whether it hears of a change, also of its own.
      func heard(c, to Cluster) bool { return differs(c.Tenant, to.Tenant) || c.Space != to.Space }
 
-     func updated(t Tenant, held bool, version string, last bool) Tenant {
+     func updated(t Tenant, held, rest bool, version string, last bool) Tenant {
+	if !rest && held == t.Held {
+		return t // nothing is different, so the server does nothing, and nobody hears of it
+	}
 	return Tenant{There: held || !t.Deleting || !last, Deleting: t.Deleting, Held: held, Version: version}
 }
 
      func changed(c Cluster, w Write) Cluster {
 	switch cube := w ; cube.tag {
-	case 0                                 : held := cube.c0.f0; _ = held; seen := cube.c0.f1; _ = seen; version := cube.c0.f2; _ = version; last := cube.c0.f3; _ = last;
-		return Cluster{Tenant: updated(c.Tenant, held, version, last), Space: c.Space, Due: c.Due || differs(c.Tenant, updated(c.Tenant, held, version, last)), Running: c.Running, Added: c.Added || held && !c.Tenant.Held}
+	case 0                                       : held := cube.c0.f0; _ = held; seen := cube.c0.f1; _ = seen; rest := cube.c0.f2; _ = rest; version := cube.c0.f3; _ = version; last := cube.c0.f4; _ = last;
+		return Cluster{Tenant: updated(c.Tenant, held, rest, version, last), Space: c.Space, Due: c.Due || differs(c.Tenant, updated(c.Tenant, held, rest, version, last)), Running: c.Running, Added: c.Added || held && !c.Tenant.Held}
 	case 1        :
 		return Cluster{Tenant: c.Tenant, Space: Space{There: true, Leaving: false}, Due: true, Running: c.Running, Added: c.Added}
 	case 2        :
@@ -193,7 +198,7 @@ type Event struct { tag int; c1 *struct{ f0 Write }; c2 *struct{ f0 bool }; c3 *
 
      func guarded(c Cluster, w Write) bool {
 	switch cube := w ; cube.tag {
-	case 0                                 : held := cube.c0.f0; _ = held; seen := cube.c0.f1; _ = seen; version := cube.c0.f2; _ = version; last := cube.c0.f3; _ = last;
+	case 0                                       : held := cube.c0.f0; _ = held; seen := cube.c0.f1; _ = seen; rest := cube.c0.f2; _ = rest; version := cube.c0.f3; _ = version; last := cube.c0.f4; _ = last;
 		return held || !c.Space.There && (c.Tenant.Deleting || !c.Tenant.Held)
 	case 1        :
 		return c.Tenant.Held
@@ -360,6 +365,7 @@ type Event struct { tag int; c1 *struct{ f0 Write }; c2 *struct{ f0 bool }; c3 *
 	Name   string  // the Tenant that this is about, and its Namespace
 	Calm   bool    // nobody else changes anything
 	Good   bool    // also nothing fails, it reads what there is, and no Namespace goes while it runs
+	Alive  bool    // it has read that the Tenant isn't deleted, and hasn't tried to take a finalizer off since
 }
 
                  
@@ -381,10 +387,11 @@ const finalizer = "example.com/tenant"
 // Nobody knows these before the server answers.
                                           
                                     
+                                         
 
 // goesOn is what may have happened from one call to the next.
      func goesOn(was, now Run) bool {
-	return was.Name == now.Name && was.Calm == now.Calm && was.Good == now.Good && may(was.Now, now.Now) && was.Now.Added == now.Now.Added && (now.Now.Due || !was.Now.Due && !heard(was.Now, now.Now))
+	return was.Name == now.Name && was.Calm == now.Calm && was.Good == now.Good && (!was.Alive || now.Alive) && may(was.Now, now.Now) && was.Now.Added == now.Now.Added && (now.Now.Due || !was.Now.Due && !heard(was.Now, now.Now))
 }
 
      func same(a, b Cluster) bool { return a.Tenant == b.Tenant && a.Space == b.Space }
@@ -408,6 +415,8 @@ func _(a client.Reader, b interface { Get ( ctx context . Context , key client .
                                                                                                                                                                                    
                                                                                                                                                                               
                                                                                                                                                                                                                                      
+                                                                                                                                        
+                                                                                                                                                                                                                    
                                                                                                                                                                      
                                                                                                                                                      
                                                                                                                                                                                                     
@@ -427,7 +436,7 @@ func _(a client.Reader, b interface { Get ( ctx context . Context , key client .
 		still(now.Calm, now.Good, was.Now, now.Before)
 }
 
-// did says what a request did. An error can also mean that only the answer got lost.
+// did says what a request did. An error can also mean that only the answer got lost. But a conflict is an answer.
      func did(now Run, w Write, err error) bool {
 	if !takes(now.Before, w) {
 		return err != nil && became(now.Now, now.Before)
@@ -435,7 +444,7 @@ func _(a client.Reader, b interface { Get ( ctx context . Context , key client .
 	if err == nil {
 		return became(now.Now, changed(now.Before, w))
 	}
-	return !now.Good && (became(now.Now, now.Before) || became(now.Now, changed(now.Before, w)))
+	return !now.Good && (became(now.Now, now.Before) || !apierrors.IsConflict(err) && became(now.Now, changed(now.Before, w)))
 }
 
      func became(now, c Cluster) bool { return same(now, c) && now.Due == c.Due && now.Added == c.Added }
@@ -455,13 +464,15 @@ func _(a client.Writer, b interface { Create ( ctx context . Context , obj clien
                                    
                                                                        
                                                  
-                                                                                                                                           
+                                                                                                                                                  
     
                                                                                                                                                 
                                                                                 
                                                 
-                                                                                                                                                            
+                                                                                                                                                                                     
     
+                                                                                                                                       
+                                                                                                                                                                                 
                                                                                                  
                                                                                   
                                    
@@ -502,6 +513,26 @@ var _ func(*metav1.Time) (bool) = (*metav1.Time).IsZero
 // After any other error, the controller tries again.
 var _ func(error) (error) = reconcile.TerminalError                                                          
                
+
+// ---- Retry
+
+var _ wait.Backoff = retry.DefaultRetry                                                                                 
+var _ wait.Backoff = retry.DefaultBackoff                                                                                     
+
+// RetryOnConflict calls fn until there's no conflict, but not forever. In a good run, there is none. As long as there is one,
+// fn hasn't changed anything here. That's so if it sends one request.
+var _ func(wait.Backoff, func() error) (error) = retry.RetryOnConflict                                                                                  
+                         
+           
+                                   
+                                                                                                              
+  
+                                              
+             
+   
+  
+            
+ 
 
 // ---- What the manager listens to
 

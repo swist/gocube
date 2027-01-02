@@ -66,8 +66,8 @@ import (
 // safe says that no child is left behind: if there's one, then the finalizer is on.
      func safe(c State) bool { return c.Site.Held || !c.Child.There }
 
-type Write struct { tag int; c0 *struct{ f0 bool; f1 string; f2 string; f3 bool }; c1 *struct{ f0 bool; f1 string }; c2 *struct{ f0 bool; f1 string; f2 string } }; func Update(x0 bool, x1 string, x2 string, x3 bool) Write { return Write{tag: 0, c0: &struct{ f0 bool; f1 string; f2 string; f3 bool }{x0, x1, x2, x3}} }; func Create(x0 bool, x1 string) Write { return Write{tag: 1, c1: &struct{ f0 bool; f1 string }{x0, x1}} }; func Change(x0 bool, x1 string, x2 string) Write { return Write{tag: 2, c2: &struct{ f0 bool; f1 string; f2 string }{x0, x1, x2}} }; func Delete() Write { return Write{tag: 3} }            
-                                                                                                        
+type Write struct { tag int; c0 *struct{ f0 bool; f1 string; f2 bool; f3 string; f4 bool }; c1 *struct{ f0 bool; f1 string }; c2 *struct{ f0 bool; f1 string; f2 string } }; func Update(x0 bool, x1 string, x2 bool, x3 string, x4 bool) Write { return Write{tag: 0, c0: &struct{ f0 bool; f1 string; f2 bool; f3 string; f4 bool }{x0, x1, x2, x3, x4}} }; func Create(x0 bool, x1 string) Write { return Write{tag: 1, c1: &struct{ f0 bool; f1 string }{x0, x1}} }; func Change(x0 bool, x1 string, x2 string) Write { return Write{tag: 2, c2: &struct{ f0 bool; f1 string; f2 string }{x0, x1, x2}} }; func Delete() Write { return Write{tag: 3} }            
+                                                                                                                                                                  
                                                                 
                                                                    
                                                                 
@@ -76,7 +76,7 @@ type Write struct { tag int; c0 *struct{ f0 bool; f1 string; f2 string; f3 bool 
 // takes says whether the server does what a request asks for.
      func takes(c State, w Write) bool {
 	switch cube := w ; cube.tag {
-	case 0                                 : held := cube.c0.f0; _ = held; seen := cube.c0.f1; _ = seen; version := cube.c0.f2; _ = version; last := cube.c0.f3; _ = last;
+	case 0                                       : held := cube.c0.f0; _ = held; seen := cube.c0.f1; _ = seen; rest := cube.c0.f2; _ = rest; version := cube.c0.f3; _ = version; last := cube.c0.f4; _ = last;
 		return c.Site.There && (seen == "" || seen == c.Site.Version) && (c.Site.Held || !held || !c.Site.Deleting)
 	case 1                     : ours := cube.c1.f0; _ = ours; version := cube.c1.f1; _ = version;
 		return !c.Child.There
@@ -91,7 +91,10 @@ type Write struct { tag int; c0 *struct{ f0 bool; f1 string; f2 string; f3 bool 
 // change or after it. A child that is deleted is gone at once. We assume that nobody puts a finalizer on it.
      func changed(c State, w Write) State {
 	switch cube := w ; cube.tag {
-	case 0                                 : held := cube.c0.f0; _ = held; seen := cube.c0.f1; _ = seen; version := cube.c0.f2; _ = version; last := cube.c0.f3; _ = last;
+	case 0                                       : held := cube.c0.f0; _ = held; seen := cube.c0.f1; _ = seen; rest := cube.c0.f2; _ = rest; version := cube.c0.f3; _ = version; last := cube.c0.f4; _ = last;
+		if !rest && held == c.Site.Held {
+			return c // nothing is different, so the server does nothing, and nobody hears of it
+		}
 		return State{Site: Site{There: held || !c.Site.Deleting || !last, Deleting: c.Site.Deleting, Held: held, Version: version}, Child: c.Child}
 	case 1                     : ours := cube.c1.f0; _ = ours; version := cube.c1.f1; _ = version;
 		return State{Site: c.Site, Child: Child{There: true, Ours: ours, Version: version}}
@@ -124,7 +127,7 @@ const onlyGeneration = false
 // a child, and the child is gone before the finalizer comes off.
      func fine(c State, w Write) bool {
 	switch cube := w ; cube.tag {
-	case 0                                 : held := cube.c0.f0; _ = held; seen := cube.c0.f1; _ = seen; version := cube.c0.f2; _ = version; last := cube.c0.f3; _ = last;
+	case 0                                       : held := cube.c0.f0; _ = held; seen := cube.c0.f1; _ = seen; rest := cube.c0.f2; _ = rest; version := cube.c0.f3; _ = version; last := cube.c0.f4; _ = last;
 		return held || !c.Child.There && (c.Site.Deleting || !c.Site.Held)
 	case 1                     : ours := cube.c1.f0; _ = ours; version := cube.c1.f1; _ = version;
 		return c.Site.Held
@@ -163,8 +166,8 @@ const onlyGeneration = false
                          
                                                                                                                  
              
-                                          
-                                                                                                                                                                                         
+                                                
+                                                                                                                                                                                                           
                               
                                                                                                                                                      
                                     
@@ -178,8 +181,8 @@ const onlyGeneration = false
     
                                                                                                                 
              
-                                          
-                                                                                                                                                   
+                                                
+                                                                                                                                                               
                               
                                                                                                                            
                                     
@@ -242,6 +245,7 @@ var _ func(types.NamespacedName) (string) = nameOf
 
 // Nobody knows these before the server answers.
                                         
+                                       
                                   
 
 func _(a client.Reader, b interface { Get ( ctx context . Context , key client . ObjectKey , obj client . Object , opts ... client . GetOption ) error ; } ) { b = a }                                       
@@ -257,6 +261,8 @@ func _(a client.Reader, b interface { Get ( ctx context . Context , key client .
                                                                                                                                                                                        
                                                                                                                                                                                       
                                                                                                                                                                                                                                          
+                                                                                                                                        
+                                                                                                                                                                                                                        
                                                                                                                                                                          
                                                                                                                                                          
                                                                                                                                                                                                           
@@ -295,14 +301,15 @@ func _(a client.Writer, b interface { Create ( ctx context . Context , obj clien
                      
                                    
                                                   
-                                                                                                                                                            
+                                                                                                                                                                   
     
                                                                                                                                                                              
                                                                                                                     
                                                  
-                                                                                                                                                                                                
+                                                                                                                                                                                                                               
     
                                                                                                                                                  
+                                                                                                                                                                                       
                                                                                                                                                                                                  
                                                                                                                                        
                                                                                                               

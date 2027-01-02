@@ -14,6 +14,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -62,7 +64,7 @@ pure func settled(c Cluster) bool {
 pure func safe(c Cluster) bool { return c.Tenant.Held || !c.Space.There }
 
 data Write {
-	Update(held bool, seen, version string, last bool) // to the Tenant. last: no other finalizer is on it
+	Update(held bool, seen string, rest bool, version string, last bool) // to the Tenant. rest: something else is different, too. last: no other finalizer is on it
 	Create()                                          // the Namespace
 	Delete()                                          // the Namespace. It takes a while until it's gone
 }
@@ -70,7 +72,7 @@ data Write {
 // takes says whether the server does what a request asks for.
 pure func takes(c Cluster, w Write) bool {
 	switch w {
-	case Update(held, seen, version, last):
+	case Update(held, seen, rest, version, last):
 		return c.Tenant.There && (seen == "" || seen == c.Tenant.Version) && (c.Tenant.Held || !held || !c.Tenant.Deleting)
 	case Create():
 		return !c.Space.There
@@ -98,14 +100,17 @@ pure func differs(t, to Tenant) bool {
 // heard says whether it hears of a change, also of its own.
 pure func heard(c, to Cluster) bool { return differs(c.Tenant, to.Tenant) || c.Space != to.Space }
 
-pure func updated(t Tenant, held bool, version string, last bool) Tenant {
+pure func updated(t Tenant, held, rest bool, version string, last bool) Tenant {
+	if !rest && held == t.Held {
+		return t // nothing is different, so the server does nothing, and nobody hears of it
+	}
 	return Tenant{There: held || !t.Deleting || !last, Deleting: t.Deleting, Held: held, Version: version}
 }
 
 pure func changed(c Cluster, w Write) Cluster {
 	switch w {
-	case Update(held, seen, version, last):
-		return Cluster{Tenant: updated(c.Tenant, held, version, last), Space: c.Space, Due: c.Due || differs(c.Tenant, updated(c.Tenant, held, version, last)), Running: c.Running, Added: c.Added || held && !c.Tenant.Held}
+	case Update(held, seen, rest, version, last):
+		return Cluster{Tenant: updated(c.Tenant, held, rest, version, last), Space: c.Space, Due: c.Due || differs(c.Tenant, updated(c.Tenant, held, rest, version, last)), Running: c.Running, Added: c.Added || held && !c.Tenant.Held}
 	case Create():
 		return Cluster{Tenant: c.Tenant, Space: Space{There: true, Leaving: false}, Due: true, Running: c.Running, Added: c.Added}
 	case Delete():
@@ -190,7 +195,7 @@ pure func guards(c Cluster, e Event) bool {
 
 pure func guarded(c Cluster, w Write) bool {
 	switch w {
-	case Update(held, seen, version, last):
+	case Update(held, seen, rest, version, last):
 		return held || !c.Space.There && (c.Tenant.Deleting || !c.Tenant.Held)
 	case Create():
 		return c.Tenant.Held
@@ -357,6 +362,7 @@ pure type Run struct {
 	Name   string  // the Tenant that this is about, and its Namespace
 	Calm   bool    // nobody else changes anything
 	Good   bool    // also nothing fails, it reads what there is, and no Namespace goes while it runs
+	Alive  bool    // it has read that the Tenant isn't deleted, and hasn't tried to take a finalizer off since
 }
 
 proof var run Run
@@ -378,10 +384,11 @@ pure func viewSpace(n corev1.Namespace) Space { return Space{There: true, Leavin
 // Nobody knows these before the server answers.
 trusted proof newVersion(c Cluster) string
 trusted proof isLast(c Cluster) bool
+trusted proof changesRest(c Cluster) bool
 
 // goesOn is what may have happened from one call to the next.
 pure func goesOn(was, now Run) bool {
-	return was.Name == now.Name && was.Calm == now.Calm && was.Good == now.Good && may(was.Now, now.Now) && was.Now.Added == now.Now.Added && (now.Now.Due || !was.Now.Due && !heard(was.Now, now.Now))
+	return was.Name == now.Name && was.Calm == now.Calm && was.Good == now.Good && (!was.Alive || now.Alive) && may(was.Now, now.Now) && was.Now.Added == now.Now.Added && (now.Now.Due || !was.Now.Due && !heard(was.Now, now.Now))
 }
 
 pure func same(a, b Cluster) bool { return a.Tenant == b.Tenant && a.Space == b.Space }
@@ -405,6 +412,8 @@ trusted type client.Reader interface {
 		ensures key.Name != run.Name || whenIs(obj, func(t *api.Tenant) bool { return err != nil || !has(t.Finalizers, finalizer) || t.DeletionTimestamp != nil || run.Now.Tenant.Held })
 		ensures key.Name != run.Name || whenIs(obj, func(t *api.Tenant) bool { return err != nil || t.DeletionTimestamp == nil || run.Now.Tenant.Deleting || !run.Now.Tenant.Held })
 		ensures key.Name != run.Name || whenIs(obj, func(t *api.Tenant) bool { return err != nil || t.DeletionTimestamp == nil || has(t.Finalizers, finalizer) || !run.Now.Tenant.Held }) // nobody can add one to an object that's deleted
+		ensures key.Name != run.Name || whenIs(obj, func(t *api.Tenant) bool { return err != nil || t.DeletionTimestamp != nil || run.Alive })
+		ensures key.Name != run.Name || whenIs(obj, func(t *api.Tenant) bool { return err != nil || !old(run.Alive) || !has(t.Finalizers, finalizer) || run.Now.Tenant.Held }) // what it reads is never older than before
 		ensures key.Name != run.Name || whenIs(obj, func(t *api.Tenant) bool { return err != nil || !run.Calm || (t.DeletionTimestamp != nil) == run.Now.Tenant.Deleting })
 		ensures key.Name != run.Name || whenIs(obj, func(t *api.Tenant) bool { return !apierrors.IsNotFound(err) || run.Now.Due || !run.Now.Tenant.There })
 		ensures key.Name != run.Name || whenIs(obj, func(t *api.Tenant) bool { return !run.Good || err == nil && viewTenant(*t) == run.Now.Tenant || apierrors.IsNotFound(err) && !run.Now.Tenant.There })
@@ -424,7 +433,7 @@ pure func reached(was, now Run) bool {
 		still(now.Calm, now.Good, was.Now, now.Before)
 }
 
-// did says what a request did. An error can also mean that only the answer got lost.
+// did says what a request did. An error can also mean that only the answer got lost. But a conflict is an answer.
 pure func did(now Run, w Write, err error) bool {
 	if !takes(now.Before, w) {
 		return err != nil && became(now.Now, now.Before)
@@ -432,7 +441,7 @@ pure func did(now Run, w Write, err error) bool {
 	if err == nil {
 		return became(now.Now, changed(now.Before, w))
 	}
-	return !now.Good && (became(now.Now, now.Before) || became(now.Now, changed(now.Before, w)))
+	return !now.Good && (became(now.Now, now.Before) || !apierrors.IsConflict(err) && became(now.Now, changed(now.Before, w)))
 }
 
 pure func became(now, c Cluster) bool { return same(now, c) && now.Due == c.Due && now.Added == c.Added }
@@ -452,13 +461,15 @@ trusted type client.Writer interface {
 		preserves owns(obj) && owns(&run)
 		requires whenIs(obj, func(n *corev1.Namespace) bool { return false })
 		requires whenIs(obj, func(t *api.Tenant) bool {
-			return t.Name != run.Name || allowed(run, Update(has(t.Finalizers, finalizer), t.ResourceVersion, newVersion(run.Now), isLast(run.Now)))
+			return t.Name != run.Name || allowed(run, Update(has(t.Finalizers, finalizer), t.ResourceVersion, false, newVersion(run.Now), isLast(run.Now)))
 		})
 		ensures whenIs(obj, func(t *api.Tenant) bool { return t.Name == run.Name && reached(old(run), run) || t.Name != run.Name && run == old(run) })
 		ensures whenIs(obj, func(t *api.Tenant) bool { return t.Name == old(t.Name) })
 		ensures whenIs(obj, func(t *api.Tenant) bool {
-			return t.Name != run.Name || did(run, Update(old(has(t.Finalizers, finalizer)), old(t.ResourceVersion), newVersion(run.Before), isLast(run.Before)), err)
+			return t.Name != run.Name || did(run, Update(old(has(t.Finalizers, finalizer)), old(t.ResourceVersion), changesRest(run.Before), newVersion(run.Before), isLast(run.Before)), err)
 		})
+		ensures whenIs(obj, func(t *api.Tenant) bool { return t.Name != run.Name || !apierrors.IsNotFound(err) || !run.Before.Tenant.There })
+		ensures whenIs(obj, func(t *api.Tenant) bool { return t.Name != run.Name || !old(run.Alive) || !old(has(t.Finalizers, finalizer)) && !apierrors.IsConflict(err) || run.Alive })
 	// It always asks the server. A Namespace that is on its way gives an error, but not IsNotFound.
 	Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error
 		requires obj != nil && reads(obj)
@@ -499,6 +510,26 @@ trusted func (t *metav1.Time) IsZero() bool
 // After any other error, the controller tries again.
 trusted func reconcile.TerminalError(wrapped error) error
 	requires false
+
+// ---- Retry
+
+trusted var retry.DefaultRetry wait.Backoff ensures retry.DefaultRetry.Steps > 0
+trusted var retry.DefaultBackoff wait.Backoff ensures retry.DefaultBackoff.Steps > 0
+
+// RetryOnConflict calls fn until there's no conflict, but not forever. In a good run, there is none. As long as there is one,
+// fn hasn't changed anything here. That's so if it sends one request.
+trusted func retry.RetryOnConflict(backoff wait.Backoff, fn func() error) error {
+	assert backoff.Steps > 0
+	was := run
+	for i := 1; i < backoff.Steps; i++
+		invariant 1 <= i && (i == 1 || !run.Good) && goesOn(was, run) && still(run.Calm, run.Good, was.Now, run.Now)
+	{
+		if err := fn(); !apierrors.IsConflict(err) {
+			return err
+		}
+	}
+	return fn()
+}
 
 // ---- What the manager listens to
 

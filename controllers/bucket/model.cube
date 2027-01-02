@@ -210,6 +210,8 @@ trusted type client.Reader interface {
 		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return err != nil || !has(s.Finalizers, finalizer) || s.DeletionTimestamp != nil || run.Now.State.Site.Mine })
 		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return err != nil || s.DeletionTimestamp == nil || run.Now.State.Site.Deleting || !run.Now.State.Site.Mine })
 		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return err != nil || s.DeletionTimestamp == nil || has(s.Finalizers, finalizer) || !run.Now.State.Site.Mine }) // nobody can add one to an object that's deleted
+		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return err != nil || s.DeletionTimestamp != nil || run.Alive })
+		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return err != nil || !old(run.Alive) || !has(s.Finalizers, finalizer) || run.Now.State.Site.Mine }) // what it reads is never older than before
 		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return err != nil || !run.Calm || (s.DeletionTimestamp != nil) == run.Now.State.Site.Deleting && othersIn(s.Finalizers) == run.Now.State.Site.Others })
 		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return !apierrors.IsNotFound(err) || run.Now.Due || !run.Now.State.Site.There })
 		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return !run.Good || err == nil && viewSite(*s) == run.Now.State.Site || apierrors.IsNotFound(err) && !run.Now.State.Site.There })
@@ -272,6 +274,7 @@ trusted type client.Writer interface {
 			return !isIt(*s, run.Key) || kube.Did(controller(), run, update(old(*s), run.Before.State), err)
 		})
 		ensures whenIs(obj, func(s *api.Website) bool { return !isIt(*s, run.Key) || !apierrors.IsNotFound(err) || !run.Before.State.Site.There })
+		ensures whenIs(obj, func(s *api.Website) bool { return !isIt(*s, run.Key) || !old(run.Alive) || !old(has(s.Finalizers, finalizer)) && !apierrors.IsConflict(err) || run.Alive })
 		ensures whenIs(obj, func(s *api.Website) bool { return !isIt(*s, run.Key) || err != nil || has(s.Finalizers, finalizer) == run.Now.State.Site.Mine && (!run.Now.State.Site.There || viewSite(*s) == run.Now.State.Site) }) // it's what the server has now
 	Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error
 		requires false
@@ -283,6 +286,7 @@ trusted type client.Writer interface {
 		ensures whenIs(obj, func(s *api.Website) bool { return s.Name == old(s.Name) && s.Namespace == old(s.Namespace) })
 		ensures whenIs(obj, func(s *api.Website) bool { return !isIt(*s, run.Key) || kube.Did(controller(), run, merge(old(*s), patch, run.Before.State), err) })
 		ensures whenIs(obj, func(s *api.Website) bool { return !isIt(*s, run.Key) || !apierrors.IsNotFound(err) || !run.Before.State.Site.There })
+		ensures whenIs(obj, func(s *api.Website) bool { return !isIt(*s, run.Key) || !old(run.Alive) || !old(has(s.Finalizers, finalizer)) && !apierrors.IsConflict(err) || run.Alive })
 		ensures whenIs(obj, func(s *api.Website) bool { return !isIt(*s, run.Key) || err != nil || has(s.Finalizers, finalizer) == run.Now.State.Site.Mine && (!run.Now.State.Site.There || viewSite(*s) == run.Now.State.Site) })
 	DeleteAllOf(ctx context.Context, obj client.Object, opts ...client.DeleteAllOfOption) error
 		requires false

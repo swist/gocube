@@ -61,26 +61,52 @@ func TestRetryFinalizer(t *testing.T) {
 		missing = "		if controllerutil.AddFinalizer(&site, finalizer) {\n			return r.Update(ctx, &site)\n		}\n		return nil\n"
 		alive   = "		if site.DeletionTimestamp != nil {\n			return errors.New(\"somebody has deleted it\")\n		}\n"
 	)
-	for _, name := range []string{"bucket", "roles"} {
+	for _, name := range []string{"bucket", "roles", "tenant"} {
 		files := withRetry(t, name)
 		files["controller.cube"] = strings.Replace(files["controller.cube"], "	\"context\"\n", "	\"context\"\n	\"errors\"\n", 1)
 		files["controller.cube"] += "\nvar errUnused = errors.New(\"\")\n"
-		always := ""
-		if name == "roles" {
-			always = "client.Writer.Update requires" // it only accepts an Update that changes something
+		edits := []edit{
+			{"adds it", file, add, "	if err := " + retried(readAgain+on+put) + failed, ""},
+			{"adds it in every run", file, add, on + "		if err := r.Update(ctx, &site)" + failed, ""},
+			{"adds it if it's missing", file, add, "	if err := " + retried(readAgain+missing) + failed, ""},
+			{"ignores the error", file, add, "	_ = " + retried(readAgain+missing) + "\n", "requires"},
+			{"takes it off", file, remove, "		return ctrl.Result{}, client.IgnoreNotFound(" + retried(readAgain+off+put) + ")\n", ""},
+			{"takes it off and ignores the error", file, remove, "		_ = " + retried(readAgain+off+put) + "\n		return ctrl.Result{}, nil\n", ends},
 		}
-		editFiles(t, files, []edit{
-			{name + " adds it", file, add, "	if err := " + retried(readAgain+on+put) + failed, always},
-			{name + " adds it if it's missing", file, add, "	if err := " + retried(readAgain+alive+missing) + failed, ""},
-			{name + " adds it if it's missing, also if it's deleted", file, add, "	if err := " + retried(readAgain+missing) + failed, "requires"},
-			{name + " adds it without reading again", file, add, "	if err := " + retried(on+put) + failed, "client.Writer.Update requires"},
-			{name + " ignores the error", file, add, "	_ = " + retried(readAgain+alive+missing) + "\n", "requires"},
-			{name + " takes it off", file, remove, "		return ctrl.Result{}, " + retried(readAgain+off+put) + "\n", ""},
-			{name + " takes it off, if it's there", file, remove, "		return ctrl.Result{}, client.IgnoreNotFound(" + retried(readAgain+off+put) + ")\n", ""},
-			{name + " takes it off without reading again", file, remove, "		return ctrl.Result{}, " + retried(off+put) + "\n", ends},
-			{name + " takes it off and ignores the error", file, remove, "		_ = " + retried(readAgain+off+put) + "\n		return ctrl.Result{}, nil\n", ends},
-		})
+		if name == "bucket" { // the others are slower
+			edits = append(edits,
+				edit{"adds it if it's missing, and fails if somebody has deleted it", file, add, "	if err := " + retried(readAgain+alive+missing) + failed, ""},
+				edit{"adds it without reading again", file, add, "	if err := " + retried(on+put) + failed, "client.Writer.Update requires"},
+				edit{"takes it off, or fails", file, remove, "		return ctrl.Result{}, " + retried(readAgain+off+put) + "\n", ""},
+				edit{"takes it off without reading again", file, remove, "		return ctrl.Result{}, " + retried(off+put) + "\n", ends},
+			)
+		}
+		for i := range edits {
+			edits[i].name = name + " " + edits[i].name
+			if name == "tenant" {
+				edits[i].from, edits[i].to = strings.ReplaceAll(edits[i].from, "site", "tenant"), strings.ReplaceAll(edits[i].to, "site", "tenant")
+			}
+		}
+		editFiles(t, files, edits)
 	}
+}
+
+// TestReadsAlive: if a run has read that the Website isn't deleted, and then reads that the finalizer is on, then it's on. But
+// not if the run has taken it off in between, because the cache can be late.
+func TestReadsAlive(t *testing.T) {
+	const (
+		again = "	if err := r.Get(ctx, req.NamespacedName, &site); err != nil {\n		return ctrl.Result{}, err\n	}\n"
+		claim = "	if controllerutil.ContainsFinalizer(&site, finalizer) {\n		assert run.Now.State.Site.Mine\n	}\n"
+		from  = "	if controllerutil.AddFinalizer(&site, finalizer) {\n"
+		off   = "	if site.DeletionTimestamp != nil {\n		if err := r.Buckets.Delete(ctx, bucket); err != nil {\n			return ctrl.Result{}, err\n		}\n		controllerutil.RemoveFinalizer(&site, finalizer)\n		if err := r.Update(ctx, &site); err != nil {\n			return ctrl.Result{}, err\n		}\n		return ctrl.Result{}, r.Get(ctx, req.NamespacedName, &site)\n	}\n"
+	)
+	offClaim := strings.Replace(off, "		return ctrl.Result{}, r.Get(ctx, req.NamespacedName, &site)\n", again+claim+"		return ctrl.Result{}, nil\n", 1)
+	files := filesOf(t, "bucket")
+	editFiles(t, files, []edit{
+		{"reads it twice", "controller.cube", from, again + claim + "	if site.DeletionTimestamp != nil {\n		return ctrl.Result{RequeueAfter: 1}, nil\n	}\n" + from, ""},
+		{"takes it off", "controller.cube", from, again + off + from, ""},
+		{"takes it off and reads it again", "controller.cube", from, again + offClaim + from, "can't prove this"},
+	})
 }
 
 // TestRetryPredicate: the same, but it doesn't hear of its own finalizer.

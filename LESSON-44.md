@@ -18,7 +18,7 @@ err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 return ctrl.Result{}, client.IgnoreNotFound(err)
 ```
 
-gocube refused this, because no model said what `RetryOnConflict` does. Now all of them do, but for [`tenant`](controllers/tenant). It works for a status, for a finalizer and for a child.
+gocube refused this, because no model said what `RetryOnConflict` does. Now they do. It works for a status, for a finalizer and for a child.
 
 ## What the model says
 
@@ -116,19 +116,9 @@ Still refused, though correct:
 
 - **Two requests in one retry**, if the first one changes something. The invariant says that a conflict has changed nothing, so each request needs its own retry.
 - **`retry.OnError`**, and your own `Backoff` if gocube can't see that `Steps` is positive.
-- **Adding a finalizer only if it's missing**, without looking whether the object is being deleted:
-
-  ```go
-  if controllerutil.AddFinalizer(&site, finalizer) {
-  	return r.Update(ctx, &site)
-  }
-  return nil
-  ```
-
-  The model doesn't know that a second `Get` is never older than the first one. In `bucket`, leave the `if` out. In `roles`, which wants an `Update` to change something, return an error if `site.DeletionTimestamp != nil`.
 
 It's slower, because your func is checked twice, in the loop and after it. `roles` with one retry took up to three and a half minutes in the tests, where several run at once. The others took about half a minute.
 
 ## Does it work?
 
-There are 34 new variants: for a status, a finalizer and a Deployment. The simulated cluster ran three of `rollout`. The two that gocube accepts got there. The third has the predicate and an early return in its retry, and went wrong.
+There are new variants for a status, a finalizer and a Deployment, some in [lesson 45](LESSON-45.md). The simulated cluster ran three of `rollout`. The two that gocube accepts got there. The third has the predicate and an early return in its retry, and went wrong.

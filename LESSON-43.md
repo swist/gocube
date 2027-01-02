@@ -142,9 +142,8 @@ Go panics if you compare two interfaces that have the same type inside, if value
 Still refused, though correct:
 
 - `Status().Update` with options, and for a Website in the other models. They have no status.
-- In `roles` and `tenant`, an `Update` of the parent in every run.
 
-[Lesson 44](LESSON-44.md) has `retry.RetryOnConflict`.
+[Lesson 44](LESSON-44.md) has `retry.RetryOnConflict`, and [lesson 45](LESSON-45.md) has an `Update` of the parent in every run for `roles` and `tenant`.
 
 ## Does it work?
 

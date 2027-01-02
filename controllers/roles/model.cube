@@ -64,7 +64,7 @@ pure func ours(c State) bool { return c.Child.There && c.Child.Ours }
 pure func safe(c State) bool { return c.Site.Held || !c.Child.There }
 
 data Write {
-	Update(held bool, seen, version string, last bool) // to the Website. last: no other finalizer is on it
+	Update(held bool, seen string, rest bool, version string, last bool) // to the Website. rest: something else is different, too. last: no other finalizer is on it
 	Create(ours bool, version string)                  // the child
 	Change(ours bool, seen, version string)            // to the child
 	Delete()                                           // the child
@@ -73,7 +73,7 @@ data Write {
 // takes says whether the server does what a request asks for.
 pure func takes(c State, w Write) bool {
 	switch w {
-	case Update(held, seen, version, last):
+	case Update(held, seen, rest, version, last):
 		return c.Site.There && (seen == "" || seen == c.Site.Version) && (c.Site.Held || !held || !c.Site.Deleting)
 	case Create(ours, version):
 		return !c.Child.There
@@ -88,7 +88,10 @@ pure func takes(c State, w Write) bool {
 // change or after it. A child that is deleted is gone at once. We assume that nobody puts a finalizer on it.
 pure func changed(c State, w Write) State {
 	switch w {
-	case Update(held, seen, version, last):
+	case Update(held, seen, rest, version, last):
+		if !rest && held == c.Site.Held {
+			return c // nothing is different, so the server does nothing, and nobody hears of it
+		}
 		return State{Site: Site{There: held || !c.Site.Deleting || !last, Deleting: c.Site.Deleting, Held: held, Version: version}, Child: c.Child}
 	case Create(ours, version):
 		return State{Site: c.Site, Child: Child{There: true, Ours: ours, Version: version}}
@@ -121,7 +124,7 @@ pure func heard(c, to State) bool { return differs(c.Site, to.Site) || (ours(c) 
 // a child, and the child is gone before the finalizer comes off.
 pure func fine(c State, w Write) bool {
 	switch w {
-	case Update(held, seen, version, last):
+	case Update(held, seen, rest, version, last):
 		return held || !c.Child.There && (c.Site.Deleting || !c.Site.Held)
 	case Create(ours, version):
 		return c.Site.Held
@@ -160,8 +163,8 @@ proof guard() kube.Guard[State, Write, controller()] {
 		Safe: safe, Fine: fine,
 		Request: func(s State, w Write) kube.StaysSafe(safe(s), fine(s, w), takes(s, w), safe(changed(s, w))) == true {
 			switch w {
-			case Update(held, seen, version, last):
-				return ByLogic(kube.StaysSafe(safe(s), fine(s, Update(held, seen, version, last)), takes(s, Update(held, seen, version, last)), safe(changed(s, Update(held, seen, version, last)))))
+			case Update(held, seen, rest, version, last):
+				return ByLogic(kube.StaysSafe(safe(s), fine(s, Update(held, seen, rest, version, last)), takes(s, Update(held, seen, rest, version, last)), safe(changed(s, Update(held, seen, rest, version, last)))))
 			case Create(ours, version):
 				return ByLogic(kube.StaysSafe(safe(s), fine(s, Create(ours, version)), takes(s, Create(ours, version)), safe(changed(s, Create(ours, version)))))
 			case Change(ours, seen, version):
@@ -175,8 +178,8 @@ proof guard() kube.Guard[State, Write, controller()] {
 		},
 		Later: func(from, to State, w Write) kube.StaysSafe(fine(from, w), may(from, to), true, fine(to, w)) == true {
 			switch w {
-			case Update(held, seen, version, last):
-				return ByLogic(kube.StaysSafe(fine(from, Update(held, seen, version, last)), may(from, to), true, fine(to, Update(held, seen, version, last))))
+			case Update(held, seen, rest, version, last):
+				return ByLogic(kube.StaysSafe(fine(from, Update(held, seen, rest, version, last)), may(from, to), true, fine(to, Update(held, seen, rest, version, last))))
 			case Create(ours, version):
 				return ByLogic(kube.StaysSafe(fine(from, Create(ours, version)), may(from, to), true, fine(to, Create(ours, version))))
 			case Change(ours, seen, version):
@@ -239,6 +242,7 @@ proof isBinding(name string, r kube.Run[State, Which]) bool { return ownerOf(nam
 
 // Nobody knows these before the server answers.
 trusted proof newVersion(c State) string
+trusted proof changesRest(c State) bool
 trusted proof isLast(c State) bool
 
 trusted type client.Reader interface {
@@ -254,6 +258,8 @@ trusted type client.Reader interface {
 		ensures key != run.Key.Site || whenIs(obj, func(s *api.Website) bool { return err != nil || !has(s.Finalizers, finalizer) || s.DeletionTimestamp != nil || run.Now.State.Site.Held })
 		ensures key != run.Key.Site || whenIs(obj, func(s *api.Website) bool { return err != nil || s.DeletionTimestamp == nil || run.Now.State.Site.Deleting || !run.Now.State.Site.Held })
 		ensures key != run.Key.Site || whenIs(obj, func(s *api.Website) bool { return err != nil || s.DeletionTimestamp == nil || has(s.Finalizers, finalizer) || !run.Now.State.Site.Held }) // nobody can add one to an object that's deleted
+		ensures key != run.Key.Site || whenIs(obj, func(s *api.Website) bool { return err != nil || s.DeletionTimestamp != nil || run.Alive })
+		ensures key != run.Key.Site || whenIs(obj, func(s *api.Website) bool { return err != nil || !old(run.Alive) || !has(s.Finalizers, finalizer) || run.Now.State.Site.Held }) // what it reads is never older than before
 		ensures key != run.Key.Site || whenIs(obj, func(s *api.Website) bool { return err != nil || !run.Calm || (s.DeletionTimestamp != nil) == run.Now.State.Site.Deleting })
 		ensures key != run.Key.Site || whenIs(obj, func(s *api.Website) bool { return !apierrors.IsNotFound(err) || run.Now.Due || !run.Now.State.Site.There })
 		ensures key != run.Key.Site || whenIs(obj, func(s *api.Website) bool { return !run.Good || err == nil && viewSite(*s) == run.Now.State.Site || apierrors.IsNotFound(err) && !run.Now.State.Site.There })
@@ -292,14 +298,15 @@ trusted type client.Writer interface {
 		requires obj != nil
 		preserves owns(obj) && owns(&run)
 		requires whenIs(obj, func(s *api.Website) bool {
-			return !isIt(*s, run.Key.Site) || allowed(run, Update(has(s.Finalizers, finalizer), s.ResourceVersion, newVersion(run.Now.State), isLast(run.Now.State)))
+			return !isIt(*s, run.Key.Site) || allowed(run, Update(has(s.Finalizers, finalizer), s.ResourceVersion, false, newVersion(run.Now.State), isLast(run.Now.State)))
 		})
 		ensures whenIs(obj, func(s *api.Website) bool { return isIt(*s, run.Key.Site) && kube.Reached(controller(), old(run), run) || !isIt(*s, run.Key.Site) && run == old(run) })
 		ensures whenIs(obj, func(s *api.Website) bool { return s.Name == old(s.Name) && s.Namespace == old(s.Namespace) })
 		ensures whenIs(obj, func(s *api.Website) bool {
-			return !isIt(*s, run.Key.Site) || kube.Did(controller(), run, Update(old(has(s.Finalizers, finalizer)), old(s.ResourceVersion), newVersion(run.Before.State), isLast(run.Before.State)), err)
+			return !isIt(*s, run.Key.Site) || kube.Did(controller(), run, Update(old(has(s.Finalizers, finalizer)), old(s.ResourceVersion), changesRest(run.Before.State), newVersion(run.Before.State), isLast(run.Before.State)), err)
 		})
 		ensures whenIs(obj, func(s *api.Website) bool { return !isIt(*s, run.Key.Site) || !apierrors.IsNotFound(err) || !run.Before.State.Site.There })
+		ensures whenIs(obj, func(s *api.Website) bool { return !isIt(*s, run.Key.Site) || !old(run.Alive) || !old(has(s.Finalizers, finalizer)) && !apierrors.IsConflict(err) || run.Alive })
 		requires whenIs(obj, func(r *rbacv1.ClusterRole) bool { return !isRole(r.Name, run) || expected(run, Change(siteOf(r.Labels) == run.Key.Site, r.ResourceVersion, newVersion(run.Now.State))) })
 		ensures whenIs(obj, func(r *rbacv1.ClusterRole) bool { return ownerOf(old(r.Name)) != old(run.Key.Site) || !run.Good || err == nil })
 		ensures whenIs(obj, func(r *rbacv1.ClusterRole) bool { return old(isRole(r.Name, run)) || run == old(run) })

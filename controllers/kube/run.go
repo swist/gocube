@@ -14,6 +14,7 @@ package kube
 	Key    K
 	Calm   bool // nobody else changes anything, and the caches know what others did before
 	Good   bool // also nothing fails, and what it reads is what there is
+	Alive  bool // it has read that its object isn't deleted, and hasn't tried to take a finalizer off since
 }
 
                                                                                                                          
@@ -25,13 +26,13 @@ package kube
 
 // GoneOn: now is the same run as was, a bit later, and it hasn't sent a request in between.
                                                                                          
-                                                                                            
+                                                                                                                         
  
 
 // Meanwhile is GoneOn for any number of times in a row. If others change something and then change it back, then a model may
 // not allow that as one change. But if the controller hears of it, then there will be another run, and it doesn't matter.
                                                                                             
-                                                                                                                                            
+                                                                                                                                                                         
                                                                                                                 
  
 
@@ -43,7 +44,7 @@ package kube
 // Elsewhere: a request about another child. It changes nothing here. But if it did something and the controller hears of
 // that, then there will be another run.
                                                                                   
-                                                                                                                                          
+                                                                                                                                                                       
  
 
 // Did is what a request did. An error can also mean that only the answer got lost. But a conflict is an answer: the server
