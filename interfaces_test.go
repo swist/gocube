@@ -38,6 +38,7 @@ func TestInterfaces(t *testing.T) {
 	for _, src := range []string{
 		`checked func F() { p := &P{X: 1}; use(p); fmt.Println(p.X); assert p.X == 1 }`,
 		`checked func F() { p := &P{X: 1}; use(p); go use(p); use(p) }`,
+		`checked func F() { p := &P{X: 1}; for i := 0; i < 2; i++ { use(p) } }`,
 		`checked func F() { q := &Q{}; b := make([]byte, 3); n, _ := fill(q, b); q.N = 3; fmt.Println(n) }`,
 		`checked func F() { use(NewC()) }`,
 		`checked func F() { c := NewC(); use(c); go use(c); c.M() }`,
@@ -93,8 +94,7 @@ func TestInterfaces(t *testing.T) {
 		{`pure type D struct { X int }; checked func F() { var v any = D{1}; s := v.(P) }`, `can't prove that this is a P. Otherwise this panics, and wit`},
 		{`pure type G int; checked func F() { var v any = G(1); _, ok := v.(int); assert ok }`, `can't prove this`},
 		{`checked func F() { var s Sized = P{X: -1}; assert s.Size() >= 0 }`, `P can't be used as Sized, because its method Size doesn't ke`},
-		{`checked func F() { p := &P{X: 1}; for i := 0; i < 2; i++ { p.X = i; use(p) } }`, `can't prove that the next round of this loop still holds p`},
-		{`checked func F() { p := &P{X: 1}; for i := 0; i < 2; i++ { use(p) } }`, `can't prove that the next round of this loop still holds p`},
+		{`checked func F() { p := &P{X: 1}; for i := 0; i < 2; i++ { p.X = i; use(p) } }`, `can't write to p any more: it was put in an interface on lin`},
 		{`checked func F() { xs := []any{1}; xs[0] = &P{}; p := xs[0].(*P); p.X = 3 }`, `can't write to p any more: it was put in an interface on lin`},
 		{`checked func F() { p := &P{}; xs := []any{p}; p.X = 3; fmt.Println(xs) }`, `can't write to p any more: it was put in an interface on lin`},
 		{`checked func F() { p := &P{}; m := map[string]any{"a": p}; p.X = 3; fmt.Println(m) }`, `can't write to p any more: it was put in an interface on lin`},
