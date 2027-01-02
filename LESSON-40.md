@@ -13,6 +13,8 @@ gocube refused a few common ways to write a controller, though nothing is wrong 
 | an `Update` in every run, also if nothing is different | `bucket` |
 | `Patch` with `client.MergeFrom`, for finalizers | `bucket`, [`publish`](controllers/publish) |
 | two finalizers of your own | `publish` |
+| only listening to changes of the spec, with `GenerationChangedPredicate` | set `onlyGeneration` in the model of one of these three |
+| one child in each run: delete one, return, and go on when that starts the next run | [`hosts`](controllers/hosts), `grants` |
 | children found by their labels, with `List` and `DeleteAllOf` | [`grants`](controllers/grants) |
 
 All of it is in `.cube` files. The checker only got one new line, about who may describe `DeepCopy`.
@@ -59,6 +61,26 @@ gocube has no pairs for this, so [`theorem.cube`](controllers/kube/theorem.cube)
 |---|---|---|---|
 | `leftOf(steps, helped)` | the pair as one number | `Prod.Lex`, the order on pairs | none |
 | `Helped` in `World` | something that only the proof knows | a `ghost` field, as in Verus | none |
+
+## With a predicate, one step isn't enough
+
+Many controllers only want to hear of a Website if its spec changes:
+
+```go
+For(&api.Website{}, builder.WithPredicates(predicate.GenerationChangedPredicate{}))
+```
+
+The server gives an object a new generation if its spec changes, and also if somebody deletes it. A finalizer doesn't change it. So this, which was fine a moment ago, now stops too early:
+
+```go
+if controllerutil.AddFinalizer(&site, finalizer) {
+	return ctrl.Result{}, r.Update(ctx, &site) // refused: nobody will start the next run
+}
+```
+
+The controller adds its finalizer, hears nothing, and never makes the bucket. It's `kube.Wakes` that can't be proved here. Do both in one run, or come back with `RequeueAfter`.
+
+For the predicate, set `const onlyGeneration = true` in `model.cube`. If you forget that, `Complete` is refused. `predicate.Or` with another one is fine too, if this one is one of the first two. Any other predicate is refused, because the model doesn't know what it leaves out.
 
 ## A patch can take off somebody else's finalizer
 
@@ -130,22 +152,37 @@ These are refused:
 
 For hosts that aren't wanted any more, `List` and `Delete` is fine. If the list was too old, the controller hears of the new ClusterRole, and there's another run.
 
+## One child in each run
+
+```go
+for i := range all.Items {
+	...
+	return ctrl.Result{}, r.Delete(ctx, role) // the next one is for the next run
+}
+```
+
+The proof is about one child, whichever you like. If a run deletes another child and returns, then this one isn't any closer. So why does its turn come? Because each `Delete` brings some child closer, and there are only so many of them. After that, a run can only stop at this one.
+
+The models say it like this: in a good run, nothing is left to do for the others. So a good run never gets to a `Delete` of another child from the list. A run that does still has to show that there will be another one.
+
+It's only like that for `Create` and `Delete`. An `Update` could go on forever, so stopping after the `Update` of one child is still refused.
+
 ## What isn't proved, and what is trusted
 
-- **`object.cube` is believed**: when the server takes an Update or a merge patch, and that nothing happens if nothing is different. If a write only changes the order of the finalizers, then it says that nothing happens, which isn't quite true.
+- **That the other children come to rest** is an argument, and not a proof. It uses that the same proof goes for each of them. gocube doesn't check the step from one child to all of them.
+- **`object.cube` is believed**, and so is what the predicate leaves out: when the server takes an Update or a merge patch, and that nothing happens if nothing is different. If a write only changes the order of the finalizers, then it says that nothing happens, which isn't quite true.
 - **Others leave your labels alone**, and don't make ClusterRoles with your names. If somebody takes the labels off, then `grants` leaves that one behind.
 - **The finalizers of others.** A merge patch without a lock can take those off as well. gocube only looks at yours.
 
 Still refused, though correct:
 
-- **One child in each run.** The proof is about one child. If a run deletes another one and returns, then nothing has moved for this one.
 - **Both finalizers off in one run, with two patches without a lock.** The first patch could reach a new Website with the same name. With a lock on the first one, it goes through.
-- **Predicates**, such as `GenerationChangedPredicate`, and an `Update` in every run in `roles` and `tenant`. Their models don't use `object.cube` yet.
+- **Predicates, and an `Update` in every run, in the other controllers.** Their models don't use `object.cube` yet.
 
 It's slower: `publish` takes 50 seconds, because of all the ways in which two finalizers can be on or off. `grants` takes 25, and `bucket` 5.
 
 ## Does it work?
 
-- `bucket` has 12 new variants, and `publish` and `grants` have 20 together. 10 of these 32 are fine and go through. The others are wrong, or the ones from above, and are refused.
+- `bucket` has 12 new variants, and `publish` and `grants` have 20 together. Another ten have the predicate. Twelve stop after one child. 20 of these 54 are fine and go through. The others are wrong, or the ones from above, and are refused.
 - `kube` is broken in four new places, such as a run that counts as helpful when it starts. All of them are refused.
 - The simulated cluster from [lesson 26](LESSON-26.md) doesn't have these controllers, so nobody has checked the new models from outside.

@@ -87,8 +87,11 @@ pure func may(c, to State) bool {
 		(!c.Site.Mine || to.Site.There && (!c.Site.Deleting || to.Site.Deleting)) && (c.There || !to.There)
 }
 
+// onlyGeneration: set this to true if For has a GenerationChangedPredicate.
+const onlyGeneration = false
+
 // The controller hears of a change to the Website, and of one to a ClusterRole whose labels name it.
-pure func heard(c, to State) bool { return c.Site != to.Site || c.There != to.There }
+pure func heard(c, to State) bool { return kube.Differs(c.Site, to.Site, onlyGeneration) || c.Wanted != to.Wanted || c.There != to.There }
 
 // ---- What the controller has to do
 
@@ -246,6 +249,10 @@ proof knows(r kube.Run[State, Names], s api.Website) bool {
 // done: nothing is left to do for this name, or the controller will be called again.
 proof done(r kube.Run[State, Names]) bool { return settled(r.Now.State) || r.Now.Due && !r.Good }
 
+// listed says that another name was in a list of this run. If there's no such ClusterRole any more, then the controller
+// will hear of that. In a good run, there is one.
+trusted proof listed(names Names, name string) bool
+
 trusted type client.Reader interface {
 	// It reads from a cache, which may be behind. It's never behind on what this controller read before,
 	// and the controller only takes the finalizer off after it has read that the Website is deleted.
@@ -254,10 +261,11 @@ trusted type client.Reader interface {
 		preserves owns(obj) && owns(&run)
 		ensures kube.GoneOn(controller(), old(run), run) && safe(run.Now.State)
 		ensures whenIs(obj, func(s *api.Website) bool { return err != nil || s.Name == key.Name && s.Namespace == key.Namespace && 0 < timeOf(s.ResourceVersion) })
-		ensures key != run.Key.Site || whenIs(obj, func(s *api.Website) bool { return err != nil || run.Now.Due || viewSite(*s) == run.Now.State.Site && isHost(*s, run.Key.Site, run.Key.Child) == run.Now.State.Wanted })
+		ensures key != run.Key.Site || whenIs(obj, func(s *api.Website) bool { return err != nil || run.Now.Due || !kube.Differs(viewSite(*s), run.Now.State.Site, onlyGeneration) && isHost(*s, run.Key.Site, run.Key.Child) == run.Now.State.Wanted })
 		ensures key != run.Key.Site || whenIs(obj, func(s *api.Website) bool { return err != nil || viewSite(*s) == run.Now.State.Site || 0 < timeOf(s.ResourceVersion) && timeOf(s.ResourceVersion) < run.Now.State.Site.Version }) // or it's an old one
 		ensures key != run.Key.Site || whenIs(obj, func(s *api.Website) bool { return err != nil || !has(s.Finalizers, finalizer) || s.DeletionTimestamp != nil || run.Now.State.Site.Mine })
 		ensures key != run.Key.Site || whenIs(obj, func(s *api.Website) bool { return err != nil || s.DeletionTimestamp == nil || run.Now.State.Site.Deleting || !run.Now.State.Site.Mine })
+		ensures key != run.Key.Site || whenIs(obj, func(s *api.Website) bool { return err != nil || s.DeletionTimestamp == nil || has(s.Finalizers, finalizer) || !run.Now.State.Site.Mine }) // nobody can add one to an object that's deleted
 		ensures key != run.Key.Site || whenIs(obj, func(s *api.Website) bool { return err != nil || !run.Calm || (s.DeletionTimestamp != nil) == run.Now.State.Site.Deleting && othersIn(s.Finalizers) == run.Now.State.Site.Others && contentOf(*s) == run.Now.State.Site.Content && isHost(*s, run.Key.Site, run.Key.Child) == run.Now.State.Wanted && (s.DeletionTimestamp != nil || run.Now.State.Site.There) })
 		ensures key != run.Key.Site || whenIs(obj, func(s *api.Website) bool { return !apierrors.IsNotFound(err) || run.Now.Due || !run.Now.State.Site.There })
 		ensures key != run.Key.Site || whenIs(obj, func(s *api.Website) bool { return !run.Good || err == nil && viewSite(*s) == run.Now.State.Site && isHost(*s, run.Key.Site, run.Key.Child) == run.Now.State.Wanted || apierrors.IsNotFound(err) && !run.Now.State.Site.There })
@@ -271,6 +279,9 @@ trusted type client.Reader interface {
 		ensures whenIs(list, func(l *rbacv1.ClusterRoleList) bool {
 			return err != nil || run.Now.Due && !run.Good || !lists(opts, run.Key.Site) || run.Now.State.There == !every(l.Items, func(i int, r rbacv1.ClusterRole) bool { return r.Name != run.Key.Child })
 		})
+		ensures whenIs(list, func(l *rbacv1.ClusterRoleList) bool {
+			return err != nil || !lists(opts, run.Key.Site) || every(l.Items, func(i int, r rbacv1.ClusterRole) bool { return siteOf(r.Labels) == run.Key.Site && (r.Name == run.Key.Child || listed(run.Key, r.Name)) })
+		})
 	...
 }
 
@@ -281,15 +292,17 @@ proof update(s api.Website, c State) Write {
 
 // A request that isn't in this model says requires false, so no code here may send it.
 trusted type client.Writer interface {
-	// A proof is about one name. It believes that the requests about the other ones succeed in a good run. It can,
-	// because the same proof also goes for those, and there this is what it has to show.
+	// A proof is about one name. In a good run, nothing is left to do for the other ones, so a Create finds that it's there
+	// already. There will be such a run: the same proof goes for the other names, so each Create or Delete that does
+	// something brings one of them closer, and there are only so many. That's an argument, and not a proof.
 	Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error
 		requires obj != nil
 		preserves owns(obj) && owns(&run)
 		requires whenIs(obj, func(s *api.Website) bool { return false })
 		requires whenIs(obj, func(r *rbacv1.ClusterRole) bool { return r.Name != run.Key.Child || siteOf(r.Labels) == run.Key.Site && allowed(run, Create()) })
 		ensures !run.Good || err == nil || apierrors.IsAlreadyExists(err)
-		ensures whenIs(obj, func(r *rbacv1.ClusterRole) bool { return old(r.Name) == run.Key.Child || run == old(run) })
+		ensures whenIs(obj, func(r *rbacv1.ClusterRole) bool { return old(r.Name) == run.Key.Child || !run.Good || err != nil })
+		ensures whenIs(obj, func(r *rbacv1.ClusterRole) bool { return old(r.Name) == run.Key.Child || kube.Elsewhere(old(run), run, err == nil && siteOf(old(r.Labels)) == run.Key.Site) })
 		ensures whenIs(obj, func(r *rbacv1.ClusterRole) bool { return old(r.Name) != run.Key.Child || kube.Reached(controller(), old(run), run) && kube.Did(controller(), run, Create(), err) })
 		ensures whenIs(obj, func(r *rbacv1.ClusterRole) bool { return old(r.Name) != run.Key.Child || !apierrors.IsAlreadyExists(err) || run.Before.State.There })
 	Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error
@@ -310,7 +323,9 @@ trusted type client.Writer interface {
 		requires whenIs(obj, func(s *api.Website) bool { return false })
 		requires whenIs(obj, func(r *rbacv1.ClusterRole) bool { return r.Name != run.Key.Child || allowed(run, Delete()) })
 		ensures !run.Good || err == nil || apierrors.IsNotFound(err)
-		ensures whenIs(obj, func(r *rbacv1.ClusterRole) bool { return r.Name == old(run).Key.Child || run == old(run) })
+		ensures whenIs(obj, func(r *rbacv1.ClusterRole) bool { return r.Name == old(run).Key.Child || kube.Elsewhere(old(run), run, err == nil && siteOf(r.Labels) == run.Key.Site) })
+		ensures whenIs(obj, func(r *rbacv1.ClusterRole) bool { return r.Name == run.Key.Child || !run.Good || err != nil && !listed(run.Key, r.Name) })
+		ensures whenIs(obj, func(r *rbacv1.ClusterRole) bool { return r.Name == run.Key.Child || !apierrors.IsNotFound(err) || !listed(run.Key, r.Name) || run.Now.Due })
 		ensures whenIs(obj, func(r *rbacv1.ClusterRole) bool { return r.Name != old(run).Key.Child || kube.Reached(controller(), old(run), run) && kube.Did(controller(), run, Delete(), err) })
 		ensures whenIs(obj, func(r *rbacv1.ClusterRole) bool { return r.Name != old(run).Key.Child || !apierrors.IsNotFound(err) || !run.Before.State.There })
 	Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error
@@ -384,12 +399,38 @@ trusted func handler.EnqueueRequestsFromMapFunc(fn handler.MapFunc) handler.Even
 		})
 	ensures result != nil && asksForSite(result)
 
-// With options, it may leave out some changes.
+// lets says that a predicate lets through whatever comes, goes, is deleted or has a new spec.
+trusted proof lets(p predicate.Predicate) bool
+trusted proof allLet(p builder.Predicates) bool
+
+proof isGeneration(p predicate.Predicate) bool {
+	_, ok := p.(predicate.GenerationChangedPredicate)
+	return ok || lets(p)
+}
+
+// With Or, it's enough if one of them does. This only looks at the first two.
+trusted func predicate.Or(predicates ...predicate.Predicate) predicate.Predicate
+	ensures result != nil
+	ensures len(predicates) < 1 || !isGeneration(predicates[0]) || lets(result)
+	ensures len(predicates) < 2 || !isGeneration(predicates[1]) || lets(result)
+
+trusted func builder.WithPredicates(predicates ...predicate.Predicate) builder.Predicates
+	ensures !every(predicates, func(i int, p predicate.Predicate) bool { return isGeneration(p) }) || allLet(result)
+
+proof byGeneration(opts []builder.ForOption) bool {
+	if len(opts) != 1 {
+		return false
+	}
+	p, ok := opts[0].(builder.Predicates)
+	return ok && allLet(p)
+}
+
+// With other options, it may leave out some changes.
 trusted func (b *builder.Builder) For(object client.Object, opts ...builder.ForOption) *builder.Builder
 	requires object != nil && reads(object)
 	preserves owns(b)
 	ensures result == b
-	ensures len(opts) != 0 || whenIs(object, func(s *api.Website) bool { return hearsSites(*b) })
+	ensures len(opts) != 0 && !(onlyGeneration && byGeneration(opts)) || whenIs(object, func(s *api.Website) bool { return hearsSites(*b) })
 	ensures hearsRoles(*b) == old(hearsRoles(*b))
 trusted func (b *builder.Builder) Watches(object client.Object, eventHandler handler.EventHandler, opts ...builder.WatchesOption) *builder.Builder
 	requires object != nil && reads(object) && eventHandler != nil

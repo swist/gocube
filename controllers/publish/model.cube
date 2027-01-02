@@ -95,8 +95,11 @@ pure func may(c, to State) bool {
 	return c.Site.Mine == to.Site.Mine && c.Site.Version <= to.Site.Version && (none(c.Site.Mine) || to.Site.There && (!c.Site.Deleting || to.Site.Deleting)) && c.Bucket == to.Bucket && c.Record == to.Record
 }
 
+// onlyGeneration: set this to true if For has a GenerationChangedPredicate.
+const onlyGeneration = false
+
 // The controller hears of a change to the Website, and never of one to the bucket or the record.
-pure func heard(from, to State) bool { return from.Site != to.Site }
+pure func heard(from, to State) bool { return kube.Differs(from.Site, to.Site, onlyGeneration) }
 
 // ---- What the controller has to do
 
@@ -226,7 +229,7 @@ trusted type client.Reader interface {
 		preserves owns(obj) && owns(&run)
 		ensures kube.GoneOn(controller(), old(run), run) && safe(run.Now.State)
 		ensures whenIs(obj, func(s *api.Website) bool { return err != nil || s.Name == key.Name && s.Namespace == key.Namespace })
-		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return err != nil || run.Now.Due || viewSite(*s) == run.Now.State.Site })
+		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return err != nil || run.Now.Due || !kube.Differs(viewSite(*s), run.Now.State.Site, onlyGeneration) })
 		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return err != nil || viewSite(*s) == run.Now.State.Site || 0 < timeOf(s.ResourceVersion) && timeOf(s.ResourceVersion) < run.Now.State.Site.Version }) // or it's an old one
 		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return err != nil || s.DeletionTimestamp != nil || !more(held(s.Finalizers), run.Now.State.Site.Mine) })
 		ensures key != run.Key || whenIs(obj, func(s *api.Website) bool { return err != nil || s.DeletionTimestamp == nil || run.Now.State.Site.Deleting || none(run.Now.State.Site.Mine) })
@@ -386,12 +389,38 @@ pure type Records interface {
 
 trusted proof hearsSites(b builder.Builder) bool
 
-// With options, it may leave out some changes.
+// lets says that a predicate lets through whatever comes, goes, is deleted or has a new spec.
+trusted proof lets(p predicate.Predicate) bool
+trusted proof allLet(p builder.Predicates) bool
+
+proof isGeneration(p predicate.Predicate) bool {
+	_, ok := p.(predicate.GenerationChangedPredicate)
+	return ok || lets(p)
+}
+
+// With Or, it's enough if one of them does. This only looks at the first two.
+trusted func predicate.Or(predicates ...predicate.Predicate) predicate.Predicate
+	ensures result != nil
+	ensures len(predicates) < 1 || !isGeneration(predicates[0]) || lets(result)
+	ensures len(predicates) < 2 || !isGeneration(predicates[1]) || lets(result)
+
+trusted func builder.WithPredicates(predicates ...predicate.Predicate) builder.Predicates
+	ensures !every(predicates, func(i int, p predicate.Predicate) bool { return isGeneration(p) }) || allLet(result)
+
+proof byGeneration(opts []builder.ForOption) bool {
+	if len(opts) != 1 {
+		return false
+	}
+	p, ok := opts[0].(builder.Predicates)
+	return ok && allLet(p)
+}
+
+// With other options, it may leave out some changes.
 trusted func (b *builder.Builder) For(object client.Object, opts ...builder.ForOption) *builder.Builder
 	requires object != nil && reads(object)
 	preserves owns(b)
 	ensures result == b
-	ensures len(opts) != 0 || whenIs(object, func(s *api.Website) bool { return hearsSites(*b) })
+	ensures len(opts) != 0 && !(onlyGeneration && byGeneration(opts)) || whenIs(object, func(s *api.Website) bool { return hearsSites(*b) })
 trusted func (b *builder.Builder) WithEventFilter(p predicate.Predicate) *builder.Builder
 	requires false
 

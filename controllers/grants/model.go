@@ -90,8 +90,11 @@ type Write struct { tag int; c0 *struct{ f0 bool; f1 string; f2 string; f3 int; 
 		(!c.Site.Mine || to.Site.There && (!c.Site.Deleting || to.Site.Deleting)) && (c.There || !to.There)
 }
 
+// onlyGeneration: set this to true if For has a GenerationChangedPredicate.
+const onlyGeneration = false
+
 // The controller hears of a change to the Website, and of one to a ClusterRole whose labels name it.
-     func heard(c, to State) bool { return c.Site != to.Site || c.There != to.There }
+     func heard(c, to State) bool { return kube.Differs[bool](c.Site, to.Site, onlyGeneration) || c.Wanted != to.Wanted || c.There != to.There }
 
 // ---- What the controller has to do
 
@@ -249,6 +252,10 @@ var _ func(types.NamespacedName, string) (string) = nameOf
 // done: nothing is left to do for this name, or the controller will be called again.
                                                                                                  
 
+// listed says that another name was in a list of this run. If there's no such ClusterRole any more, then the controller
+// will hear of that. In a good run, there is one.
+                                                   
+
 func _(a client.Reader, b interface { Get ( ctx context . Context , key client . ObjectKey , obj client . Object , opts ... client . GetOption ) error ; List ( ctx context . Context , list client . ObjectList , opts ... client . ListOption ) error ; } ) { b = a }                                       
                                                                                                       
                                                                                                   
@@ -257,10 +264,11 @@ func _(a client.Reader, b interface { Get ( ctx context . Context , key client .
                                    
                                                                          
                                                                                                                                                              
-                                                                                                                                                                                                                     
+                                                                                                                                                                                                                                                  
                                                                                                                                                                                                                                                     
                                                                                                                                                                                        
                                                                                                                                                                                       
+                                                                                                                                                                                                                                         
                                                                                                                                                                                                                                                                                                                                                                                                               
                                                                                                                                                          
                                                                                                                                                                                                                                                                              
@@ -274,6 +282,9 @@ func _(a client.Reader, b interface { Get ( ctx context . Context , key client .
                                                              
                                                                                                                                                                                                    
     
+                                                             
+                                                                                                                                                                                                                
+    
     
  
 
@@ -284,15 +295,17 @@ func _(a client.Reader, b interface { Get ( ctx context . Context , key client .
 
 // A request that isn't in this model says requires false, so no code here may send it.
 func _(a client.Writer, b interface { Create ( ctx context . Context , obj client . Object , opts ... client . CreateOption ) error ; Update ( ctx context . Context , obj client . Object , opts ... client . UpdateOption ) error ; Delete ( ctx context . Context , obj client . Object , opts ... client . DeleteOption ) error ; Patch ( ctx context . Context , obj client . Object , patch client . Patch , opts ... client . PatchOption ) error ; DeleteAllOf ( ctx context . Context , obj client . Object , opts ... client . DeleteAllOfOption ) error ; } ) { b = a }                                       
-                                                                                                                
-                                                                                      
+                                                                                                                         
+                                                                                                                  
+                                                                                                         
                                                                                   
                      
                                    
                                                                   
                                                                                                                                                          
                                                                    
-                                                                                                                  
+                                                                                                                          
+                                                                                                                                                                                     
                                                                                                                                                                                           
                                                                                                                                                             
                                                                                   
@@ -313,7 +326,9 @@ func _(a client.Writer, b interface { Create ( ctx context . Context , obj clien
                                                                   
                                                                                                                      
                                                               
-                                                                                                                  
+                                                                                                                                                                                
+                                                                                                                                                 
+                                                                                                                                                                   
                                                                                                                                                                                           
                                                                                                                                                         
                                                                                                     
@@ -387,12 +402,38 @@ var _ func(handler.MapFunc) (handler.EventHandler) = handler.EnqueueRequestsFrom
     
                                              
 
-// With options, it may leave out some changes.
+// lets says that a predicate lets through whatever comes, goes, is deleted or has a new spec.
+                                              
+                                               
+
+                                                
+                                                  
+                     
+ 
+
+// With Or, it's enough if one of them does. This only looks at the first two.
+var _ func(...predicate.Predicate) (predicate.Predicate) = predicate.Or                                                                                 
+                      
+                                                                            
+                                                                            
+
+var _ func(...predicate.Predicate) (builder.Predicates) = builder.WithPredicates                                                                                          
+                                                                                                                 
+
+                                                   
+                    
+              
+  
+                                      
+                       
+ 
+
+// With other options, it may leave out some changes.
 var _ func(*builder.Builder, client.Object, ...builder.ForOption) (*builder.Builder) = (*builder.Builder).For                                                                                                        
                                         
                   
                     
-                                                                                              
+                                                                                                                                         
                                               
 var _ func(*builder.Builder, client.Object, handler.EventHandler, ...builder.WatchesOption) (*builder.Builder) = (*builder.Builder).Watches                                                                                                                                                   
                                                                

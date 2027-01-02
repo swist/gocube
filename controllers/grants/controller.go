@@ -2,7 +2,7 @@
 
 //line controller.cube:1:1
 // Package grants is a controller with children that it finds by their labels, and deletes with one request. See
-// lesson 37.
+// lesson 40.
 package grants
 
 import (

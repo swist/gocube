@@ -90,3 +90,81 @@ func TestGrants(t *testing.T) {
 `, update},
 	})
 }
+
+// TestPredicates only listens to a Website when its generation changes. That leaves out the finalizers.
+func TestPredicates(t *testing.T) {
+	const (
+		file  = "controller.cube"
+		only  = "predicate.GenerationChangedPredicate{}"
+		label = "predicate.LabelChangedPredicate{}"
+		asks  = "Complete requires"
+		ends  = "what is ensured here"
+	)
+	with := func(name string) map[string]string {
+		files := filesOf(t, name)
+		for _, c := range [][3]string{
+			{"model.cube", "const onlyGeneration = false", "const onlyGeneration = true"},
+			{file, "For(&api.Website{})", "For(&api.Website{}, builder.WithPredicates(" + only + "))"},
+			{file, "	\"sigs.k8s.io/controller-runtime/pkg/client\"\n", "	\"sigs.k8s.io/controller-runtime/pkg/builder\"\n	\"sigs.k8s.io/controller-runtime/pkg/client\"\n	\"sigs.k8s.io/controller-runtime/pkg/predicate\"\n"},
+		} {
+			if strings.Count(files[c[0]], c[1]) != 1 {
+				t.Fatalf("%s: %q isn't there once", name, c[1])
+			}
+			files[c[0]] = strings.Replace(files[c[0]], c[1], c[2], 1)
+		}
+		return files
+	}
+	step := "		if err := r.Update(ctx, &site); err != nil {\n			return ctrl.Result{}, err\n		}\n"
+	editFiles(t, with("bucket"), []edit{
+		{"bucket", file, only, only, ""},
+		{"one of two", file, only, "predicate.Or(" + label + ", " + only + ")", ""},
+		{"both", file, only, only + ", " + label, asks},
+		{"only labels", file, only, label, asks},
+		{"none", file, ", builder.WithPredicates(" + only + ")", "", ""},
+		{"the model doesn't know", "model.cube", "const onlyGeneration = true", "const onlyGeneration = false", asks},
+		// Nobody tells the controller that its own finalizer is on now. So the next run never comes.
+		{"one step in each run", file, step, "		return ctrl.Result{}, r.Update(ctx, &site)\n", ends},
+		{"one step, and it comes back", file, step, step + "		return ctrl.Result{RequeueAfter: 1000}, nil\n", ""},
+	})
+	one := "		return ctrl.Result{}, r.Update(ctx, &site)\n	}\n\n	for"
+	editFiles(t, with("grants"), []edit{
+		{"grants does one step", file, one, one, ends},
+		{"grants does all", file, one, step + "	}\n\n	for", ""},
+	})
+}
+
+// TestOneChild deletes or makes one child in each run, and leaves the others to the next one.
+func TestOneChild(t *testing.T) {
+	const (
+		file = "controller.cube"
+		ends = "what is ensured here"
+		stop = "		return ctrl.Result{}, nil\n"
+	)
+	remove := func(name string) (all string, edits []edit) {
+		all = "		if err := r.Delete(ctx, " + name + "); client.IgnoreNotFound(err) != nil {\n			return ctrl.Result{}, err\n		}\n"
+		return all, []edit{
+			{"one Delete", file, all, "		return ctrl.Result{}, r.Delete(ctx, " + name + ")\n", ""},
+			{"one Delete, if it's there", file, all, "		gone := r.Delete(ctx, " + name + ")\n		return ctrl.Result{}, client.IgnoreNotFound(gone)\n", ""},
+			{"no Delete", file, all, stop, ends},
+			{"ignores the error", file, all, "		_ = r.Delete(ctx, " + name + ")\n" + stop, ends},
+		}
+	}
+	t.Run("hosts", func(t *testing.T) {
+		_, edits := remove("d")
+		// An Update of the first one could go on forever.
+		loop := "		}); err != nil {\n			return ctrl.Result{}, err\n		}\n"
+		editPackage(t, "hosts", append(edits, edit{"one Update", file, loop, strings.Replace(loop, "err != nil {", "err != nil || site.Name != \"\" {", 1), ends}))
+	})
+	t.Run("grants", func(t *testing.T) {
+		all, edits := remove("role")
+		const (
+			has  = "if hasHost(site, req.NamespacedName, role.Name) {\n			continue\n		}\n"
+			make = "		if err := r.Create(ctx, role); err != nil && !apierrors.IsAlreadyExists(err) {\n			return ctrl.Result{}, err\n		}\n"
+		)
+		editPackage(t, "grants", append(edits,
+			edit{"one Create", file, make, "		err := r.Create(ctx, role)\n		if err == nil {\n	" + stop + "		}\n		if !apierrors.IsAlreadyExists(err) {\n			return ctrl.Result{}, err\n		}\n", ""},
+			edit{"stops at the first one", file, make, make + "		if role.Name != \"\" {\n	" + stop + "		}\n", ends},
+			edit{"one Delete of any", file, has + all, "if role.Name != \"\" {\n			return ctrl.Result{}, r.Delete(ctx, role)\n		}\n", "Delete requires"},
+		))
+	})
+}

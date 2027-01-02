@@ -28,6 +28,12 @@ proof Reached[S comparable, W any, K comparable](m Model[S, W], was, now Run[S, 
 	return SameRun(was, now) && mayBe(m, now.Calm, was.Now, now.Before)
 }
 
+// Elsewhere: a request about another child. It changes nothing here. But if it did something and the controller hears of
+// that, then there will be another run.
+proof Elsewhere[S comparable, K comparable](was, now Run[S, K], heard bool) bool {
+	return SameRun(was, now) && now.Now.State == was.Now.State && now.Now.Helped == was.Now.Helped && (now.Now.Due || !was.Now.Due && !heard)
+}
+
 // Did is what a request did. An error can also mean that only the answer got lost.
 proof Did[S comparable, W any, K any](m Model[S, W], now Run[S, K], w W, err error) bool {
 	if !m.Takes(now.Before.State, w) {
